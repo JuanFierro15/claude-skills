@@ -53,11 +53,16 @@ respaldo, desde el 03-12-2026):
 - **Presupuesto diario de Gemini** (ver "Reparto de cuota" en el `CLAUDE.md`
   global) = (lo que queda de la semanal − `reservaRevision`) ÷ días que
   faltan para que se renueve.
-  - Con `respaldo` en `ciclo.json`, el script lo evalúa al empezar el bloque
-    y, si ya se gastó, corre el bloque entero con el respaldo.
-  - Todo bloque nuevo lleva `respaldo`.
-  - `node scripts/ciclo.mjs --presupuesto` muestra el presupuesto del día
-    sin lanzar nada.
+  - Con `respaldo` en `ciclo.json`, el script lo evalúa al empezar el
+    bloque: suma lo gastado hoy, lo que reservaron los bloques en curso y el
+    costo estimado de este bloque (`costoEstimadoBloque`). Si no alcanza,
+    corre el bloque entero con el respaldo; si alcanza, deja su reserva hasta
+    terminar, para que los bloques en paralelo no se pasen entre todos.
+  - Todo bloque nuevo lleva `respaldo`. Sin él, el bloque no cuenta en el
+    presupuesto del día (el log lo dice).
+  - `node scripts/ciclo.mjs --presupuesto [--costo <fracción>]` muestra el
+    presupuesto del día, lo reservado y los bloques en curso sin lanzar nada.
+    Un hook lo corre al abrir cada sesión de Claude Code.
 - Pendiente de medir (03-12-2026): en el primer bloque con el respaldo, Opus
   verificando costó 1,90 USD y Sonnet implementando 0,54 (3,5 veces). Con
   tres o cuatro bloques más con el respaldo, Opus compara los `consumo` de
@@ -132,6 +137,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `verificador` | sí | `{ "motor": "claude", "modelo": "sonnet", "effort": "high" }` (`"medium"` en bloques mecánicos), salvo que el proyecto diga otra cosa. Cualquier rol acepta un texto (agy) o un objeto `{ motor, modelo, effort }` con `motor` `agy` o `claude`; `effort` solo vale con `claude`. Nunca el mismo motor y modelo que el implementador |
 | `respaldo` | no (sin respaldo) | Par de Claude Code para cuando no hay presupuesto de Gemini: `{ "implementador": <rol>, "verificador": <rol> }`, los dos con `motor` `claude` y modelos distintos (ver "Modelos del par"). Sin él, el script se comporta como antes del 03-12-2026 |
 | `reservaRevision` | no (0.15) | Fracción de la semanal de Gemini (mayor que 0 y menor que 1) reservada para revisar PR: el presupuesto diario no la toca |
+| `costoEstimadoBloque` | no (0.02) | Fracción de la semanal de Gemini (mayor que 0 y menor que 1) que se estima que gasta el bloque. Se suma al decidir el par y queda reservada mientras corre. Subirla en bloques grandes con Neon: el de las reservas gastó 0,037 (03-12-2026) |
 | `permitidos` | sí | Globs relativos al repo (`*` dentro de una carpeta, `**` a cualquier profundidad). Incluye todo archivo que un criterio obliga a tocar, como una prueba existente que hay que ajustar: si falta, el bloque escala `FUERA_DE_PERMITIDOS` después de hacer todo el trabajo, y la pasada se paga dos veces (le pasó al primer bloque del presupuesto, el 03-12-2026) |
 | `pruebasVerificador` | no (`null`) | Carpeta del verificador. El implementador no la puede tocar y el verificador no puede tocar nada fuera de ella |
 | `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch) |
@@ -162,10 +168,18 @@ node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloq
 1. Valida la configuración (sin lanzar nada si algo falta).
 2. Si hay `respaldo` y el par principal usa agy, elige el par con la primera
    lectura de `agy usage`. Usa el respaldo si la cuota de 5 h está bajo
-   `cuotaMinima`, si la semanal está dentro de `reservaRevision` o si ya se
-   gastó el presupuesto del día. El par elegido no cambia dentro del bloque.
-   - Lo que quedaba al empezar el día se guarda en
+   `cuotaMinima`, si la semanal está dentro de `reservaRevision` o si lo
+   gastado hoy, más lo reservado por los bloques en curso, más
+   `costoEstimadoBloque` llega al presupuesto del día. El par elegido no
+   cambia dentro del bloque.
+   - Lo que quedaba al empezar el día y las reservas se guardan en
      `estado/cuota-gemini.json` (o en la ruta de `CICLO_ESTADO_CUOTA`).
+     Se leen y escriben bajo el candado `<estado>.lock`: si no lo logra en
+     30 s, evalúa sin reservas y lo anota en el log. Un candado de más de
+     10 s se da por abandonado.
+   - Con el par principal anota su reserva (`bloque`, `pid`, `inicioMs`,
+     `fraccion`) y la quita al terminar, salga como salga. Las reservas de
+     procesos que ya no existen o de más de 24 h se descartan.
    - Si `agy usage` falla, usa el par principal.
 3. Antes de cada turno de agy lee `agy usage`: si la cuota semanal del grupo
    del modelo está por debajo de `cuotaMinima`, escala `SIN_CUOTA`; si lo
@@ -220,7 +234,7 @@ bloque:
   agy).
 - `parUsado`: `"principal"` o `"respaldo"` (`null` si terminó en error de
   configuración).
-- `presupuestoGemini`: `{ presupuestoDia, gastadoHoy, disponible, motivo }`
+- `presupuestoGemini`: `{ presupuestoDia, gastadoHoy, reservado, costoEstimado, disponible, motivo }`
   con lo que decidió el par, o `null` si no se evaluó (sin `respaldo`, o el
   par principal no usa agy).
 
@@ -299,18 +313,30 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
   Los cambios de texto de las skills los hace Opus directo, con un commit
   por cambio. Sin `.bak`: el historial está en git.
 - El script tiene sus pruebas en `scripts/ciclo.test.mjs`, y las de los
-  verificadores que aprobaron sus cambios en `scripts/pruebas-verificador/` y
-  `scripts/pruebas-verificador-presupuesto/` (cerca de un minuto cada una).
-  Si se cambia el script, correr las tres. Usan agentes falsos
+  verificadores que aprobaron sus cambios en `scripts/pruebas-verificador/`,
+  `scripts/pruebas-verificador-presupuesto/` y
+  `scripts/pruebas-verificador-reservas/` (cerca de un minuto cada una). Si
+  se cambia el script, correr las cuatro. Usan agentes falsos
   (`scripts/pruebas/agy-falso.mjs` y `claude-falso.mjs`, elegidos con
   `CICLO_AGY` y `CICLO_CLAUDE`); `CICLO_POLL_CUOTA_MS` acorta la espera
   entre lecturas de cuota. Para el presupuesto, `CICLO_ESTADO_CUOTA` apunta a
   un archivo de estado temporal y `CICLO_AHORA_MS` fija la hora: ninguna
-  prueba escribe en `estado/`.
-- El presupuesto se decide una vez por bloque: un bloque que empieza con
-  presupuesto puede pasarse de él. Si Gemini se usa fuera del ciclo (Carbon,
-  agy a mano) antes de la primera lectura del día, ese gasto no cuenta para
-  el día; por eso Opus corre `--presupuesto` al empezar.
+  prueba escribe en `estado/`. `CICLO_CANDADO_ESPERA_MS` y
+  `CICLO_CANDADO_EXPIRA_MS` acortan las esperas del candado.
+- Una prueba cuyo agy falso toca git corre el script con `cwd` fuera de todo
+  repositorio: el script también llama a agy desde su carpeta actual (para
+  `agy usage`), y la prueba C8 llegó a cambiar la rama del repositorio
+  desde donde se corrían las pruebas.
+- El presupuesto se decide una vez por bloque, con un costo estimado: un
+  bloque que gasta más que `costoEstimadoBloque` puede pasar el presupuesto
+  del día. Mientras un bloque corre, lo que ya gastó cuenta dos veces (en lo
+  gastado hoy y en su reserva); el error va hacia el lado de usar Claude. Si
+  Gemini se usa fuera del ciclo (Carbon, agy a mano) antes de la primera
+  lectura del día, ese gasto no cuenta para el día; por eso un hook corre
+  `--presupuesto` al abrir cada sesión.
+- Si un proceso muere con el candado tomado y dos ciclos lo encuentran
+  abandonado en el mismo instante, los dos pueden entrar a la vez. Es muy
+  improbable y lo peor que pasa es una reserva que no se cuenta.
 - El verificador de Claude Code corre con `--permission-mode auto`: si el
   clasificador le niega un comando, debe decirlo en su veredicto. Los
   archivos que toca los sigue controlando el script.
