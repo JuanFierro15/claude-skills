@@ -112,7 +112,10 @@ function crearEntornoVerif(t, opciones = {}) {
 }
 
 function correr(bloque, escenario, extraEnv = {}) {
+  // cwd fuera de todo repositorio: el agy falso de C8 cambia de rama en su carpeta actual, y el script
+  // tambien lo llama para leer la cuota; desde la carpeta de las pruebas cambiaria la rama del repo real.
   const res = spawnSync(process.execPath, [RUTA_CICLO, bloque], {
+    cwd: path.dirname(bloque),
     encoding: 'utf8',
     windowsHide: true,
     env: {

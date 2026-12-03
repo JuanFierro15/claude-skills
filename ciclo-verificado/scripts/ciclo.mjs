@@ -12,8 +12,13 @@ const EFFORTS_CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CUOTA_MINIMA_DEFECTO = 0.1;
 const ESPERA_CUOTA_MAX_MINUTOS_DEFECTO = 300;
 const RESERVA_REVISION_DEFECTO = 0.15;
+const COSTO_ESTIMADO_BLOQUE_DEFECTO = 0.02;
 const MOTIVO_RESERVA_INVALIDA = 'configuracion: reservaRevision debe ser un numero > 0 y < 1';
+const MOTIVO_COSTO_INVALIDO = 'configuracion: costoEstimadoBloque debe ser un numero > 0 y < 1';
 const MS_POR_DIA = 86400000;
+const CANDADO_REINTENTO_MS = 50;
+const CANDADO_EXPIRA_MS = 10000;
+const CANDADO_ESPERA_MAX_MS = 30000;
 const TEXTO_MODO_EJECUTOR_CLAUDE =
   'Modo ejecutor: te lanzo el script del ciclo verificado. Haz solo la tarea del mensaje. No delegues: no lances agy, subagentes, workflows ni otras sesiones. Git solo para leer: nada de commit, push, merge, rebase, reset, checkout, switch, stash ni worktree. No preguntes ni esperes respuesta. Modifica solo los archivos que la tarea permite y cierra todo servidor que levantes. Las reglas de delegacion y orquestacion de tus instrucciones globales no aplican aqui.';
 
@@ -671,6 +676,14 @@ function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
     reservaRevision = cfg.reservaRevision;
   }
 
+  let costoEstimadoBloque = COSTO_ESTIMADO_BLOQUE_DEFECTO;
+  if (cfg.costoEstimadoBloque !== undefined) {
+    if (!esFraccionValida(cfg.costoEstimadoBloque)) {
+      return { ok: false, motivo: MOTIVO_COSTO_INVALIDO };
+    }
+    costoEstimadoBloque = cfg.costoEstimadoBloque;
+  }
+
   let cuotaMinima = CUOTA_MINIMA_DEFECTO;
   if (cfg.cuotaMinima !== undefined) {
     if (!esFraccionValida(cfg.cuotaMinima)) {
@@ -759,6 +772,7 @@ function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
       verificador: roles.verificador,
       respaldo,
       reservaRevision,
+      costoEstimadoBloque,
       cuotaMinima,
       esperaCuotaMaxMinutos,
       permitidos: cfg.permitidos,
@@ -1108,12 +1122,22 @@ function fechaLocal(ms) {
  * Gemini: (cuota semanal al empezar el dia - reserva) / dias que faltan para el reset.
  * Los numeros que una regla no alcanza a calcular quedan en null.
  */
-export function evaluarPresupuestoGemini({ lectura, ahoraMs, reserva, minima, estadoDia }) {
+export function evaluarPresupuestoGemini({
+  lectura,
+  ahoraMs,
+  reserva,
+  minima,
+  estadoDia,
+  reservado = 0,
+  costoEstimado = 0,
+}) {
   const resultado = {
     usarRespaldo: false,
     motivo: '',
     presupuestoDia: null,
     gastadoHoy: null,
+    reservado,
+    costoEstimado,
     disponible: null,
     estadoDia,
   };
@@ -1125,12 +1149,16 @@ export function evaluarPresupuestoGemini({ lectura, ahoraMs, reserva, minima, es
   const fecha = fechaLocal(ahoraMs);
   if (!estadoDia || estadoDia.fecha !== fecha || estadoDia.reset !== semanal.reset) {
     const resetMs = typeof semanal.reset === 'string' ? Date.parse(semanal.reset) : Number.NaN;
-    resultado.estadoDia = {
+    const nuevo = {
       fecha,
       reset: semanal.reset,
       inicioDia: semanal.fraccion,
       diasRestantes: Number.isFinite(resetMs) ? Math.max(1, Math.ceil((resetMs - ahoraMs) / MS_POR_DIA)) : null,
     };
+    if (Array.isArray(estadoDia?.reservas)) {
+      nuevo.reservas = [...estadoDia.reservas];
+    }
+    resultado.estadoDia = nuevo;
   }
 
   const { cincoHoras } = lectura;
@@ -1158,11 +1186,160 @@ export function evaluarPresupuestoGemini({ lectura, ahoraMs, reserva, minima, es
 
   resultado.presupuestoDia = (inicioDia - reserva) / diasRestantes;
   resultado.gastadoHoy = inicioDia - semanal.fraccion;
-  const cifras = `gastado hoy ${porcentaje(resultado.gastadoHoy)} de ${porcentaje(resultado.presupuestoDia)}`;
-  if (resultado.gastadoHoy >= resultado.presupuestoDia - 1e-9) {
+  const proyectado = resultado.gastadoHoy + reservado + costoEstimado;
+  const cifras = `gastado hoy ${porcentaje(resultado.gastadoHoy)}, reservado ${porcentaje(reservado)} y este bloque ${porcentaje(costoEstimado)} de ${porcentaje(resultado.presupuestoDia)}`;
+  if (proyectado >= resultado.presupuestoDia - 1e-9) {
     return { ...resultado, usarRespaldo: true, motivo: `presupuesto diario de Gemini agotado: ${cifras}` };
   }
   return { ...resultado, motivo: `presupuesto diario de Gemini: ${cifras}` };
+}
+
+function esReservaValida(valor) {
+  return (
+    esObjetoPlano(valor) &&
+    typeof valor.bloque === 'string' &&
+    valor.bloque.length > 0 &&
+    Number.isInteger(valor.pid) &&
+    valor.pid > 0 &&
+    typeof valor.inicioMs === 'number' &&
+    Number.isFinite(valor.inicioMs) &&
+    esFraccionValida(valor.fraccion)
+  );
+}
+
+function procesoExiste(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * Descarta reservas mal formadas, de procesos muertos o con mas de 24 h de antiguedad.
+ */
+export function limpiarReservas(reservas, ahoraMs, existeProceso = procesoExiste) {
+  if (reservas === undefined) return { activas: [], cambio: false };
+  if (!Array.isArray(reservas)) return { activas: [], cambio: true };
+  const activas = [];
+  let cambio = false;
+  for (const r of reservas) {
+    if (!esReservaValida(r) || ahoraMs - r.inicioMs > MS_POR_DIA || !existeProceso(r.pid)) {
+      cambio = true;
+      continue;
+    }
+    activas.push({
+      bloque: r.bloque,
+      pid: r.pid,
+      inicioMs: r.inicioMs,
+      fraccion: r.fraccion,
+    });
+  }
+  return { activas, cambio };
+}
+
+function estadoConReservas(estadoBase, reservas) {
+  const { reservas: _prev, ...base } = estadoBase;
+  return reservas.length > 0 ? { ...base, reservas } : base;
+}
+
+function resolverRutaEstadoCuota() {
+  return process.env.CICLO_ESTADO_CUOTA || RUTA_ESTADO_CUOTA_DEFECTO;
+}
+
+function resolverAhoraMs() {
+  const ahoraCrudo = process.env.CICLO_AHORA_MS;
+  return ahoraCrudo && Number.isFinite(Number(ahoraCrudo)) ? Number(ahoraCrudo) : Date.now();
+}
+
+function resolverEnteroEnv(nombreEnv, defecto) {
+  const crudo = process.env[nombreEnv];
+  if (crudo !== undefined && crudo !== '') {
+    const n = Number(crudo);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  }
+  return defecto;
+}
+
+async function adquirirCandado(rutaCandado, { esperaMaxMs, expiraMs, reintentoMs }) {
+  try {
+    fs.mkdirSync(path.dirname(rutaCandado), { recursive: true });
+  } catch {
+    return null;
+  }
+  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const limite = Date.now() + esperaMaxMs;
+
+  while (true) {
+    try {
+      const fd = fs.openSync(rutaCandado, 'wx');
+      try {
+        fs.writeSync(fd, token);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return token;
+    } catch (err) {
+      if (err?.code !== 'EEXIST' && err?.code !== 'EPERM' && err?.code !== 'EACCES') {
+        return null;
+      }
+      let borroAbandonado = false;
+      try {
+        const st = fs.statSync(rutaCandado);
+        if (st.isFile() && Date.now() - st.mtimeMs > expiraMs) {
+          try {
+            fs.unlinkSync(rutaCandado);
+            borroAbandonado = true;
+          } catch {
+            // Otro proceso pudo borrarlo o retenerlo; seguir esperando hasta el limite
+          }
+        }
+      } catch (statErr) {
+        if (err.code === 'EEXIST' && statErr?.code === 'ENOENT' && Date.now() < limite) {
+          continue;
+        }
+      }
+      if (borroAbandonado && Date.now() < limite) {
+        continue;
+      }
+      const restante = limite - Date.now();
+      if (restante <= 0) return null;
+      await dormir(Math.min(reintentoMs, restante));
+    }
+  }
+}
+
+function soltarCandado(rutaCandado, token) {
+  try {
+    if (fs.readFileSync(rutaCandado, 'utf8') === token) {
+      fs.unlinkSync(rutaCandado);
+    }
+  } catch {
+    // El candado ya no existe o no se pudo quitar
+  }
+}
+
+/**
+ * Ejecuta `fn` bajo el candado exclusivo `<rutaEstado>.lock`.
+ * Reintenta cada 50 ms hasta 30 s, borra candados abandonados (> 10 s) y lo suelta siempre.
+ */
+export async function conCandadoEstado(rutaEstado, fn, opciones = {}) {
+  const rutaCandado = `${rutaEstado}.lock`;
+  const esperaMaxMs = opciones.esperaMaxMs ?? resolverEnteroEnv('CICLO_CANDADO_ESPERA_MS', CANDADO_ESPERA_MAX_MS);
+  const expiraMs = opciones.expiraMs ?? resolverEnteroEnv('CICLO_CANDADO_EXPIRA_MS', CANDADO_EXPIRA_MS);
+  const reintentoMs = opciones.reintentoMs ?? CANDADO_REINTENTO_MS;
+  const token = await adquirirCandado(rutaCandado, { esperaMaxMs, expiraMs, reintentoMs });
+  if (token === null) {
+    return { tomado: false, valor: undefined };
+  }
+  try {
+    const valor = await fn();
+    return { tomado: true, valor };
+  } finally {
+    soltarCandado(rutaCandado, token);
+  }
 }
 
 // Un archivo que falta, ilegible o sin la forma esperada cuenta como "sin estado".
@@ -1196,24 +1373,98 @@ function guardarEstadoCuota(ruta, estado) {
 }
 
 /**
- * Evalua el presupuesto contra el estado del dia en disco y lo guarda si cambio.
+ * Evalua el presupuesto contra el estado del dia en disco dentro del candado,
+ * limpia reservas vencidas, agrega la reserva si corresponde y guarda si cambio.
  * CICLO_AHORA_MS fija la hora (solo para el presupuesto).
  */
-function evaluarPresupuestoConEstado({ lectura, reserva, minima }) {
-  const ruta = process.env.CICLO_ESTADO_CUOTA || RUTA_ESTADO_CUOTA_DEFECTO;
-  const ahoraCrudo = process.env.CICLO_AHORA_MS;
-  const ahoraMs = ahoraCrudo && Number.isFinite(Number(ahoraCrudo)) ? Number(ahoraCrudo) : Date.now();
-  const previo = leerEstadoCuota(ruta);
-  const evaluacion = evaluarPresupuestoGemini({ lectura, ahoraMs, reserva, minima, estadoDia: previo });
-  const errorEstado =
-    evaluacion.estadoDia && evaluacion.estadoDia !== previo ? guardarEstadoCuota(ruta, evaluacion.estadoDia) : null;
-  return {
-    evaluacion,
-    avisoEstado: errorEstado ? `no se pudo guardar el estado de la cuota en ${ruta}: ${errorEstado}` : null,
-  };
+async function evaluarPresupuestoConEstado({ lectura, reserva, minima, costoEstimado = 0, reservar = null }) {
+  const ruta = resolverRutaEstadoCuota();
+  const ahoraMs = resolverAhoraMs();
+
+  const dentro = await conCandadoEstado(ruta, () => {
+    const previo = leerEstadoCuota(ruta);
+    const { activas, cambio: cambioReservas } = limpiarReservas(previo?.reservas, ahoraMs);
+    const reservado = activas.reduce((acc, r) => acc + r.fraccion, 0);
+    const estadoParaEval = previo && cambioReservas ? estadoConReservas(previo, activas) : previo;
+    const evaluacion = evaluarPresupuestoGemini({
+      lectura,
+      ahoraMs,
+      reserva,
+      minima,
+      estadoDia: estadoParaEval,
+      reservado,
+      costoEstimado,
+    });
+
+    let activasFinal = activas;
+    let reservo = false;
+    if (reservar && !evaluacion.usarRespaldo && evaluacion.estadoDia) {
+      activasFinal = [
+        ...activas,
+        {
+          bloque: reservar.bloque,
+          pid: reservar.pid,
+          inicioMs: ahoraMs,
+          fraccion: costoEstimado,
+        },
+      ];
+      reservo = true;
+    }
+
+    const cambioEstado = evaluacion.estadoDia !== null && (evaluacion.estadoDia !== previo || cambioReservas || reservo);
+    let errorEstado = null;
+    if (cambioEstado) {
+      errorEstado = guardarEstadoCuota(ruta, estadoConReservas(evaluacion.estadoDia, activasFinal));
+      if (errorEstado) reservo = false;
+    }
+
+    return {
+      evaluacion,
+      bloquesEnCurso: activas.length,
+      reservo,
+      avisos: errorEstado ? [`no se pudo guardar el estado de la cuota en ${ruta}: ${errorEstado}`] : [],
+    };
+  });
+
+  if (!dentro.tomado) {
+    const previo = leerEstadoCuota(ruta);
+    const evaluacion = evaluarPresupuestoGemini({
+      lectura,
+      ahoraMs,
+      reserva,
+      minima,
+      estadoDia: previo,
+      reservado: 0,
+      costoEstimado,
+    });
+    return {
+      evaluacion,
+      bloquesEnCurso: 0,
+      reservo: false,
+      avisos: ['presupuesto de Gemini: no se pudo tomar el candado del estado; evaluo sin reservas'],
+    };
+  }
+
+  return dentro.valor;
 }
 
-// Modo `--presupuesto [--reserva <fraccion>]`: informa el presupuesto del dia sin correr un bloque.
+async function quitarReservaEstado({ bloque, pid }) {
+  const ruta = resolverRutaEstadoCuota();
+  const res = await conCandadoEstado(ruta, () => {
+    const estado = leerEstadoCuota(ruta);
+    if (!estado || !Array.isArray(estado.reservas)) return null;
+    const restantes = estado.reservas.filter((r) => !(esObjetoPlano(r) && r.bloque === bloque && r.pid === pid));
+    if (restantes.length === estado.reservas.length) return null;
+    const errorEstado = guardarEstadoCuota(ruta, estadoConReservas(estado, restantes));
+    return errorEstado ? `no se pudo guardar el estado de la cuota al quitar la reserva en ${ruta}: ${errorEstado}` : null;
+  });
+  if (!res.tomado) {
+    return `no se pudo quitar la reserva del estado de la cuota en ${ruta}: no se pudo tomar el candado`;
+  }
+  return res.valor;
+}
+
+// Modo `--presupuesto [--reserva <fraccion>] [--costo <fraccion>]`: informa el presupuesto del dia sin correr un bloque.
 async function mostrarPresupuesto(args) {
   const responder = (objeto, exitCode) => {
     process.stdout.write(`${JSON.stringify(objeto, null, 2)}\n`);
@@ -1221,31 +1472,43 @@ async function mostrarPresupuesto(args) {
   };
 
   let reserva = RESERVA_REVISION_DEFECTO;
+  let costoEstimado = COSTO_ESTIMADO_BLOQUE_DEFECTO;
   for (let i = 0; i < args.length; i += 2) {
-    if (args[i] !== '--reserva') {
+    if (args[i] === '--reserva') {
+      if (i + 1 >= args.length) return responder({ error: MOTIVO_RESERVA_INVALIDA }, 2);
+      reserva = Number(args[i + 1]);
+      if (!esFraccionValida(reserva)) return responder({ error: MOTIVO_RESERVA_INVALIDA }, 2);
+    } else if (args[i] === '--costo') {
+      if (i + 1 >= args.length) return responder({ error: MOTIVO_COSTO_INVALIDO }, 2);
+      costoEstimado = Number(args[i + 1]);
+      if (!esFraccionValida(costoEstimado)) return responder({ error: MOTIVO_COSTO_INVALIDO }, 2);
+    } else {
       return responder({ error: `configuracion: argumento no reconocido: ${args[i]}` }, 2);
     }
-    reserva = Number(args[i + 1]);
-    if (!esFraccionValida(reserva)) return responder({ error: MOTIVO_RESERVA_INVALIDA }, 2);
   }
 
   const lectura = await leerCuotaAgy('gemini');
   if (!lectura.ok) return responder({ error: lectura.motivo }, 1);
 
-  const { evaluacion, avisoEstado } = evaluarPresupuestoConEstado({
+  const { evaluacion, bloquesEnCurso, avisos } = await evaluarPresupuestoConEstado({
     lectura,
     reserva,
     minima: CUOTA_MINIMA_DEFECTO,
+    costoEstimado,
+    reservar: null,
   });
-  if (avisoEstado) process.stderr.write(`[ciclo ] ${avisoEstado}\n`);
+  for (const aviso of avisos) process.stderr.write(`[ciclo ] ${aviso}\n`);
   return responder(
     {
       semanal: lectura.semanal?.fraccion ?? null,
       cincoHoras: lectura.cincoHoras?.fraccion ?? null,
       reset: lectura.semanal?.reset ?? null,
       reserva,
+      costoEstimado,
       presupuestoDia: evaluacion.presupuestoDia,
       gastadoHoy: evaluacion.gastadoHoy,
+      reservado: evaluacion.reservado,
+      bloquesEnCurso,
       disponible: evaluacion.disponible,
       usarRespaldo: evaluacion.usarRespaldo,
       motivo: evaluacion.motivo,
@@ -1355,6 +1618,7 @@ export async function main() {
   };
 
   let usaAgy = false;
+  let reservaActiva = false;
 
   const construirResultado = (estado, codigo, motivo) => ({
     bloque: bloqueNombre,
@@ -1386,6 +1650,15 @@ export async function main() {
       : null;
 
   const finalizar = async (estado, codigo, motivo, exitCode, escribirArchivo = true) => {
+    if (reservaActiva) {
+      reservaActiva = false;
+      try {
+        const avisoQuitar = await quitarReservaEstado({ bloque: bloqueDir, pid: process.pid });
+        if (avisoQuitar) log(avisoQuitar);
+      } catch (err) {
+        log(`no se pudo quitar la reserva del estado de la cuota: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     if (estadoCiclo.cicloIniciado && usaAgy) {
       try {
         estadoCiclo.cuotaFin = fraccionesGemini(await leerCuotaAgy('gemini'));
@@ -1429,14 +1702,17 @@ export async function main() {
       if (!lecturaInicial.ok) {
         log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso el par principal`);
       } else {
-        const { evaluacion, avisoEstado } = evaluarPresupuestoConEstado({
+        const { evaluacion, reservo, avisos } = await evaluarPresupuestoConEstado({
           lectura: lecturaInicial,
           reserva: cfg.reservaRevision,
           minima: cfg.cuotaMinima,
+          costoEstimado: cfg.costoEstimadoBloque,
+          reservar: { bloque: bloqueDir, pid: process.pid },
         });
-        if (avisoEstado) log(avisoEstado);
-        const { usarRespaldo, motivo, presupuestoDia, gastadoHoy, disponible } = evaluacion;
-        estadoCiclo.presupuestoGemini = { presupuestoDia, gastadoHoy, disponible, motivo };
+        reservaActiva = reservo;
+        for (const aviso of avisos) log(aviso);
+        const { usarRespaldo, motivo, presupuestoDia, gastadoHoy, reservado, costoEstimado, disponible } = evaluacion;
+        estadoCiclo.presupuestoGemini = { presupuestoDia, gastadoHoy, reservado, costoEstimado, disponible, motivo };
         if (usarRespaldo) {
           Object.assign(cfg, cfg.respaldo);
           estadoCiclo.modelos = etiquetasPar(cfg);
@@ -1446,6 +1722,8 @@ export async function main() {
           log(`uso el par principal: ${motivo}`);
         }
       }
+    } else if (usaAgy) {
+      log('sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini');
     }
 
     const logsDir = path.join(bloqueDir, 'logs');

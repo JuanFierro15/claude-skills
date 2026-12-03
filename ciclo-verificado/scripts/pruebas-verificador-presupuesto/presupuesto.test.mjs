@@ -166,10 +166,10 @@ describe('V-C3 evaluarPresupuestoGemini limites', () => {
     const igual = evaluar({ estadoDia, semanal: 0.55 });
     assert.equal(igual.estadoDia, estadoDia);
     assert.equal(igual.usarRespaldo, true);
-    assert.equal(igual.motivo, 'presupuesto diario de Gemini agotado: gastado hoy 20 % de 20 %');
+    assert.equal(igual.motivo, 'presupuesto diario de Gemini agotado: gastado hoy 20 %, reservado 0 % y este bloque 0 % de 20 %');
     const menos = evaluar({ estadoDia, semanal: 0.551 });
     assert.equal(menos.usarRespaldo, false);
-    assert.equal(menos.motivo, 'presupuesto diario de Gemini: gastado hoy 19.9 % de 20 %');
+    assert.equal(menos.motivo, 'presupuesto diario de Gemini: gastado hoy 19.9 %, reservado 0 % y este bloque 0 % de 20 %');
   });
 
   test('disponible exactamente 0 con otra reserva usa respaldo', () => {
@@ -209,7 +209,16 @@ describe('V-C3 evaluarPresupuestoGemini limites', () => {
       const r = evaluar({ estadoDia: previo });
       assert.notEqual(r.estadoDia, previo);
       assert.equal(fs.existsSync(ruta), false);
-      assert.deepEqual(Object.keys(r).sort(), ['disponible', 'estadoDia', 'gastadoHoy', 'motivo', 'presupuestoDia', 'usarRespaldo']);
+      assert.deepEqual(Object.keys(r).sort(), [
+        'costoEstimado',
+        'disponible',
+        'estadoDia',
+        'gastadoHoy',
+        'motivo',
+        'presupuestoDia',
+        'reservado',
+        'usarRespaldo',
+      ]);
     } finally {
       if (prev === undefined) delete process.env.CICLO_ESTADO_CUOTA;
       else process.env.CICLO_ESTADO_CUOTA = prev;
@@ -337,7 +346,10 @@ describe('V-C5/C7 flujo con respaldo', () => {
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.parUsado, 'respaldo');
-    assert.equal(r.resultado.presupuestoGemini.motivo, 'presupuesto diario de Gemini agotado: gastado hoy 20 % de 20 %');
+    assert.equal(
+      r.resultado.presupuestoGemini.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 20 %, reservado 0 % y este bloque 2 % de 20 %',
+    );
     assert.equal(fs.readFileSync(env.estado, 'utf8'), texto);
     assert.equal(fs.statSync(env.estado).mtimeMs, antes);
   });
@@ -349,7 +361,7 @@ describe('V-C5/C7 flujo con respaldo', () => {
         { escribir: { 'src/a.js': '1' }, salida: { conversation_id: 'c', status: 'SUCCESS' } },
         { salida: { conversation_id: 'v', status: 'SUCCESS', structured_output: veredicto('APROBADO', { C1: true, C2: true }) } },
       ],
-      usos: [usage({ semanal: 1, reset: '2099-01-01T00:00:00Z' })],
+      usos: [usage({ semanal: 1, reset: new Date(Date.now() + 4 * DIA).toISOString() })],
       extraEnv: { CICLO_AHORA_MS: 'abc' },
     });
     assert.equal(r.status, 0, r.stderr);
@@ -405,9 +417,22 @@ describe('V-C4/C8 modo --presupuesto', () => {
     });
     assert.equal(res.status, 0, res.stderr);
     const salida = JSON.parse(res.stdout);
-    assert.deepEqual(Object.keys(salida), ['semanal', 'cincoHoras', 'reset', 'reserva', 'presupuestoDia', 'gastadoHoy', 'disponible', 'usarRespaldo', 'motivo']);
+    assert.deepEqual(Object.keys(salida), [
+      'semanal',
+      'cincoHoras',
+      'reset',
+      'reserva',
+      'costoEstimado',
+      'presupuestoDia',
+      'gastadoHoy',
+      'reservado',
+      'bloquesEnCurso',
+      'disponible',
+      'usarRespaldo',
+      'motivo',
+    ]);
     assert.equal(salida.cincoHoras, 0.5);
-    assert.equal(salida.motivo, 'presupuesto diario de Gemini: gastado hoy 0 % de 10 %');
+    assert.equal(salida.motivo, 'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 2 % de 10 %');
     assert.equal(JSON.parse(fs.readFileSync(ruta, 'utf8')).inicioDia, 0.55);
   });
 
