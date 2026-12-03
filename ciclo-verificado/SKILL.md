@@ -5,8 +5,9 @@ description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloqu
 
 # Ciclo verificado
 
-Cada bloque que agy implementa lo prueba otro agente, independiente y de otro
-modelo, contra criterios de aceptación escritos antes de empezar. Si falla, los
+Cada bloque delegado (a agy o a Claude Code) lo prueba otro agente,
+independiente y de otro modelo, contra criterios de aceptación escritos antes
+de empezar. Si falla, los
 hallazgos vuelven al mismo implementador, en su misma conversación; corrige y
 el mismo verificador vuelve a probar. Un script corre el ciclo completo: el
 orquestador no revisa cada ronda, solo recibe el resultado o lo que no
@@ -22,6 +23,9 @@ cosa, manda el proyecto.
   repositorio o config.
 - No se usa para explorar, para correr pruebas sueltas ni para revisar un PR
   (eso sigue la regla de revisión del PR del `CLAUDE.md`).
+- Depurar no es un bloque: Sonnet (u Opus, si se resiste) busca la causa
+  fuera del ciclo. El arreglo va como bloque del ciclo, salvo que sea un
+  cambio trivial de una o dos líneas que hace Opus.
 
 ## Roles
 
@@ -54,6 +58,10 @@ respaldo, desde el 03-12-2026):
   - Todo bloque nuevo lleva `respaldo`.
   - `node scripts/ciclo.mjs --presupuesto` muestra el presupuesto del día
     sin lanzar nada.
+- Pendiente de medir (03-12-2026): en el primer bloque con el respaldo, Opus
+  verificando costó 1,90 USD y Sonnet implementando 0,54 (3,5 veces). Con
+  tres o cuatro bloques más con el respaldo, Opus compara los `consumo` de
+  sus `resultado.json` y le propone a Juan si conviene cambiar ese par.
 - Por qué Sonnet de Claude Code: el verificador lee tanto como el
   implementador y se llevaba del 76 al 89 % del gasto de Gemini de cada
   bloque. Con Sonnet, Gemini solo paga al implementador; Sonnet gasta la
@@ -124,7 +132,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `verificador` | sí | `{ "motor": "claude", "modelo": "sonnet", "effort": "high" }` (`"medium"` en bloques mecánicos), salvo que el proyecto diga otra cosa. Cualquier rol acepta un texto (agy) o un objeto `{ motor, modelo, effort }` con `motor` `agy` o `claude`; `effort` solo vale con `claude`. Nunca el mismo motor y modelo que el implementador |
 | `respaldo` | no (sin respaldo) | Par de Claude Code para cuando no hay presupuesto de Gemini: `{ "implementador": <rol>, "verificador": <rol> }`, los dos con `motor` `claude` y modelos distintos (ver "Modelos del par"). Sin él, el script se comporta como antes del 03-12-2026 |
 | `reservaRevision` | no (0.15) | Fracción de la semanal de Gemini (mayor que 0 y menor que 1) reservada para revisar PR: el presupuesto diario no la toca |
-| `permitidos` | sí | Globs relativos al repo (`*` dentro de una carpeta, `**` a cualquier profundidad) |
+| `permitidos` | sí | Globs relativos al repo (`*` dentro de una carpeta, `**` a cualquier profundidad). Incluye todo archivo que un criterio obliga a tocar, como una prueba existente que hay que ajustar: si falta, el bloque escala `FUERA_DE_PERMITIDOS` después de hacer todo el trabajo, y la pasada se paga dos veces (le pasó al primer bloque del presupuesto, el 03-12-2026) |
 | `pruebasVerificador` | no (`null`) | Carpeta del verificador. El implementador no la puede tocar y el verificador no puede tocar nada fuera de ella |
 | `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch) |
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`) |
@@ -220,11 +228,21 @@ bloque:
   `detalles` baratos se arreglan en la misma entrega.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
-    equivocado, corregirlo y relanzar. Si no, subir un escalón y relanzar el
-    bloque con un `retoma.md`: de Hydrogen `medium` a Hydrogen `high` (y el
-    verificador a Sonnet `high`); de Hydrogen `high` a Neon `high`. Si ya
-    era Neon, o si implementaba Sonnet (respaldo), lo toma Opus. Si es una
-    decisión de Juan, consultarle.
+    equivocado, corregirlo y relanzar. Si es una decisión de Juan,
+    consultarle. Si no, subir un escalón y relanzar el bloque con un
+    `retoma.md`:
+
+    | Implementaba | Siguiente par |
+    |---|---|
+    | Hydrogen `medium` | Hydrogen `high` con Sonnet `high` |
+    | Hydrogen `high` | Neon `high` con Sonnet `high` |
+    | Sonnet `medium` (respaldo) | Sonnet `high` con Opus `high` |
+    | Neon `high` o Sonnet `high` | Opus `high` implementa y Sonnet `high` verifica, los dos en Claude Code |
+    | Opus `high` | Lo toma el orquestador o se consulta a Juan |
+
+    Al relanzar, el escalón del par principal vuelve a pasar por el
+    presupuesto. Si no alcanza, el script usa el respaldo, que es el escalón
+    de Claude Code equivalente.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
     avisar a Juan.
@@ -270,6 +288,16 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
 
 - Los archivos ignorados por git (`.env`, builds) no entran en los controles de
   archivos.
+- Las skills propias (`ciclo-verificado` y `planificacion-por-etapas`) están
+  en un repositorio git local en `~/.claude/skills`, que ignora las demás.
+  Para cambiar el script:
+  - se trabaja en un worktree (`~/.claude/skills-worktrees/<nombre>`, con
+    su rama), nunca sobre la carpeta viva;
+  - el bloque pasa por el ciclo verificado, con el `repo` en el worktree;
+  - se fusiona cuando pasan las pruebas.
+
+  Los cambios de texto de las skills los hace Opus directo, con un commit
+  por cambio. Sin `.bak`: el historial está en git.
 - El script tiene sus pruebas en `scripts/ciclo.test.mjs`, y las de los
   verificadores que aprobaron sus cambios en `scripts/pruebas-verificador/` y
   `scripts/pruebas-verificador-presupuesto/` (cerca de un minuto cada una).

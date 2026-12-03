@@ -1,23 +1,23 @@
 ---
 name: planificacion-por-etapas
-description: "Usar en cualquier proyecto de Juan al empezar una tarea nueva, una etapa, un plan, una delegación a agy o un reporte: organiza todo en planificacion/ (fuera del repositorio) por etapas numeradas con PLAN.md, REPORTE.md, bloques/ y logs/, y mantiene el índice en planificacion/README.md. También para arrancar esa estructura en un proyecto que no la tiene."
+description: "Usar en cualquier proyecto de Juan al empezar una tarea nueva, una etapa, un plan, una delegación (a agy o a Claude Code) o un reporte: organiza todo en planificacion/ (fuera del repositorio) por etapas numeradas con PLAN.md, REPORTE.md, bloques/ y logs/, y mantiene el índice en planificacion/README.md. También para arrancar esa estructura en un proyecto que no la tiene."
 ---
 
 # Planificación por etapas
 
-Juan trabaja todos sus proyectos con la misma estructura: cada pedido es una etapa con su plan, sus instrucciones para agy, sus logs y su reporte, guardados en `planificacion/`, que nunca entra al repositorio. Así cualquier sesión (Claude Code, Claude web o Antigravity) puede retomar leyendo solo el índice y los reportes.
+Juan trabaja todos sus proyectos con la misma estructura: cada pedido es una etapa con su plan, las instrucciones de sus bloques, sus logs y su reporte, guardados en `planificacion/`, que nunca entra al repositorio. Así cualquier sesión (Claude Code, Claude web o Antigravity) puede retomar leyendo solo el índice y los reportes.
 
-Si un archivo del proyecto (`CLAUDE.md`, `GEMINI.md`, `planificacion/README.md`) fija otra cosa, manda el proyecto.
+Si un archivo del proyecto (`CLAUDE.md`, `GEMINI.md`, `planificacion/README.md`) fija otra cosa, manda el proyecto. Por eso esos archivos no copian las reglas globales (modelos, cuotas, cómo se lanza un bloque): remiten al `CLAUDE.md` global y a las skills, y guardan solo lo propio del proyecto. Una copia queda vieja con el siguiente cambio global y, como manda el proyecto, gana la regla vieja.
 
 ## Estructura
 
 ```
 planificacion/
-├── README.md               índice corto: estructura, tabla de etapas, cómo lanzar agy
-├── INDICE-BLOQUES.md       una fila por bloque de agy (se consulta solo cuando hace falta)
+├── README.md               índice corto: estructura, tabla de etapas, comando del ciclo y lo propio del proyecto
+├── INDICE-BLOQUES.md       una fila por bloque (se consulta solo cuando hace falta)
 ├── DESIGN_SYSTEM.md        (si el proyecto lo tiene)
 ├── comun/
-│   └── base.md             contexto, stack, convenciones y reglas: va al inicio de toda instrucción de agy
+│   └── base.md             empieza con [MODO EJECUTOR]; contexto, stack, convenciones y reglas: va al inicio de toda instrucción de bloque
 ├── etapas/
 │   └── <n>-<nombre-corto>/ numeración cronológica: 1-fase-1, 2-ajustes, ...
 │       ├── PLAN.md         plan (dice si está aprobado)
@@ -33,7 +33,7 @@ planificacion/
 │       │       ├── verificacion.md          la genera el script del ciclo
 │       │       ├── hallazgos-r<n>.md        los genera el script en cada corrección
 │       │       ├── resultado.json           resultado del ciclo
-│       │       ├── logs/                    salida de cada turno de agy y de la prueba final
+│       │       ├── logs/                    salida de cada turno y de la prueba final
 │       │       ├── retoma.md                solo si hubo que relanzar
 │       │       └── instruccion-intento1.md  primer intento conservado
 │       └── logs/           salida de gradle, builds y lo que no sea de un bloque
@@ -41,7 +41,7 @@ planificacion/
 └── herramientas/           scripts de apoyo y su venv
 ```
 
-En `.gitignore`: `planificacion/`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.claude/`, `.env` y `.env.*` (con `!.env.example`).
+En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los archivos de los agentes (`CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `AGENTS.md`, `.claude/`, `.mcp.json`) van en `.git/info/exclude`, que no se publica: así ningún archivo del repositorio, tampoco el `.gitignore`, nombra herramientas de IA. Si el proyecto versiona su `CLAUDE.md` para el equipo (como gestor-resmas), manda el proyecto.
 
 ## Flujo de una etapa
 
@@ -67,41 +67,46 @@ En `.gitignore`: `planificacion/`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, 
    - las pruebas que hay que ajustar;
    - los criterios de aceptación del bloque.
 
-   Armar `instruccion.md = comun/base.md + tarea.md` en UTF-8 sin BOM; debe empezar con `[MODO EJECUTOR]`. Escribir `criterios.md` y `ciclo.json` como dice la skill `ciclo-verificado` (sección 2) y agregar la fila del bloque a `INDICE-BLOQUES.md`.
+   Armar `instruccion.md = comun/base.md + tarea.md` en UTF-8 sin BOM. Empieza con `[MODO EJECUTOR]` porque `base.md` empieza así; el script rechaza la instrucción que no la tenga. Escribir `criterios.md` y `ciclo.json` como dice la skill `ciclo-verificado` (sección 2) y agregar la fila del bloque a `INDICE-BLOQUES.md`.
 4. **Lanzar el ciclo** en segundo plano, un proceso por bloque:
 
    ```
    node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloque>
    ```
 
-   - El script lanza al implementador y al verificador con `[MODO EJECUTOR]`, `--model` y `--mode accept-edits`. Nunca `--dangerously-skip-permissions` sin que Juan lo autorice.
-   - Si hay que lanzar agy a mano (explorar, por ejemplo), el prompt corto va sin tildes ni comillas internas y apunta a un archivo UTF-8. Nunca pasar el contenido con `$(cat ...)` ni `$(Get-Content ... -Raw)`: PowerShell 5.1 parte el argumento en las comillas y daña las tildes.
-   - El modelo lo dice el proyecto, si no el CLAUDE.md global.
+   - El script lanza al implementador y al verificador con `[MODO EJECUTOR]` y el modelo fijado: agy con `--mode accept-edits` y Claude Code con `--permission-mode auto`. Nunca `--dangerously-skip-permissions` sin que Juan lo autorice.
+   - Los modelos y el reparto de cuota los fija el `CLAUDE.md` global. `ciclo.json` siempre lleva `respaldo`: el script elige el par según el presupuesto de Gemini del día.
+   - Si hay que lanzar agy a mano fuera del ciclo (revisar un PR, por ejemplo), el prompt corto va sin tildes ni comillas internas y apunta a un archivo UTF-8. Nunca pasar el contenido con `$(cat ...)` ni `$(Get-Content ... -Raw)`: PowerShell 5.1 parte el argumento en las comillas y daña las tildes.
 
    Ciclos de una misma ola en paralelo según la memoria libre (500 MB por agente; cada ciclo ocupa uno a la vez). Ciclos en paralelo sobre el mismo repositorio van cada uno en su worktree.
 5. **Revisar el resultado del ciclo.** Leer `resultado.json` de cada bloque, no el diff de cada ronda (el script ya controla `HEAD`, los archivos permitidos y la prueba final):
    - `APROBADO`: anotar veredicto y correcciones en `INDICE-BLOQUES.md`; arreglar los `detalles` baratos.
    - `ESCALADO`: actuar según el `codigo` (skill `ciclo-verificado`, sección 5). Si `HEAD` cambió, parar y avisar.
 6. **Cerrar.**
-   - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado.
+   - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado. Las pruebas las corre Haiku con `claude -p` y devuelve solo las fallas (regla "Ejecutar pruebas con Haiku" del `CLAUDE.md` global).
    - Revisión dirigida (skill `ciclo-verificado`, sección 6): reportes de los ciclos, puntos donde se conectan los bloques, alto riesgo a fondo y lo que ningún criterio cubría. Probar en la app real cuando el cambio es visual.
    - Hacer los commits como diga el plan, sin trailers, y push.
-   - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo de agy, verificación con números, pendientes manuales y cambios en la forma de trabajar.
+   - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar.
    - Cerrar la fila de la etapa en el README.
-7. **Reglas que cambian en la sesión** (por ejemplo, cómo lanzar agy) se corrigen en `CLAUDE.md`, `GEMINI.md`, `comun/base.md` y el README a la vez, y se anotan en el reporte.
+7. **Reglas que cambian en la sesión:**
+   - Si son del proyecto, se corrigen en su `CLAUDE.md`, `GEMINI.md`, `comun/base.md` y README a la vez, y se anotan en el reporte.
+   - Si son globales (modelos, cuotas, cómo se lanza un bloque), se corrigen solo en el `CLAUDE.md` global, el `GEMINI.md` global y la skill. Los archivos del proyecto no se tocan, porque solo remiten a ellas.
+   - Las reglas de calidad sí se copian en `comun/base.md`, porque los compañeros no tienen el `CLAUDE.md` global.
 
 ## Mantener el README corto
 
-`README.md` se lee al empezar cada sesión, así que solo lleva la estructura, la tabla de etapas (una fila por etapa) y cómo lanzar agy. El detalle de cada bloque (contenido, commits, log) va en `INDICE-BLOQUES.md`, que se abre solo cuando hace falta ubicar un bloque. Si la tabla de etapas pasa de unas 40 filas, mover las más antiguas a `ETAPAS-ANTERIORES.md` y dejar una línea que lo diga.
+`README.md` se lee al empezar cada sesión, así que solo lleva la estructura, la tabla de etapas (una fila por etapa), el comando del ciclo y lo propio del proyecto (por ejemplo, Engram o el formato de los PR). No lleva modelos, cuotas ni comandos de agy: esos están en el `CLAUDE.md` global. El detalle de cada bloque (contenido, commits, log) va en `INDICE-BLOQUES.md`, que se abre solo cuando hace falta ubicar un bloque. Si la tabla de etapas pasa de unas 40 filas, mover las más antiguas a `ETAPAS-ANTERIORES.md` y dejar una línea que lo diga.
 
 ## Arrancar la estructura en un proyecto nuevo
 
-Crear `planificacion/README.md` (estructura, tabla de etapas vacía y el comando de lanzamiento), `planificacion/INDICE-BLOQUES.md` vacío, `comun/base.md` con el contexto y las reglas del proyecto, la primera etapa y las entradas de `.gitignore`. Ningún plan, prompt ni reporte va en la raíz del proyecto.
+Crear `planificacion/README.md` (estructura, tabla de etapas vacía y el comando del ciclo), `planificacion/INDICE-BLOQUES.md` vacío, `comun/base.md` (empieza con `[MODO EJECUTOR]`) con el contexto y las reglas del proyecto, la primera etapa, las entradas de `.gitignore` y las de `.git/info/exclude`. Ningún plan, prompt ni reporte va en la raíz del proyecto.
 
 ## Mantener `comun/base.md` vigente
 
-`base.md` va al inicio de toda instrucción de agy, así que no debe tener nada desactualizado. Al abrir cada etapa, revisarlo contra `CLAUDE.md`. Debe:
+`base.md` va al inicio de toda instrucción de bloque, así que no debe tener nada desactualizado. Al abrir cada etapa, revisarlo contra `CLAUDE.md`. Debe:
 
+- empezar con la línea `[MODO EJECUTOR]`;
+- no copiar reglas globales de delegación (modelos, cuotas, comandos de agy);
 - no nombrar documentos que ya no existan;
 - no atarse a una fase concreta ("Eres el desarrollador de un bloque del proyecto", no "de la fase 1");
 - remitir a "la parte del plan que va copiada en tu tarea" y no a un archivo de plan;
