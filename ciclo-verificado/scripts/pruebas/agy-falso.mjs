@@ -44,6 +44,8 @@ async function escribirSalidaPartida(cfg) {
   await escribirChunkStdout(buf.subarray(corte));
 }
 
+const RESET_SEMANAL_DEFECTO = new Date(Date.now() + 7 * 86400000).toISOString();
+
 const USAGE_POR_DEFECTO = {
   status: 'SUCCESS',
   command: {
@@ -53,14 +55,14 @@ const USAGE_POR_DEFECTO = {
         {
           name: 'Gemini Models',
           buckets: [
-            { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1, reset_time: '2099-01-01T00:00:00Z' },
+            { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1, reset_time: RESET_SEMANAL_DEFECTO },
             { id: 'gemini-5h', window: '5h', remaining_fraction: 1, reset_time: '2099-01-01T00:00:00Z' },
           ],
         },
         {
           name: 'Claude and GPT models',
           buckets: [
-            { id: 'claude-weekly', window: 'weekly', remaining_fraction: 1, reset_time: '2099-01-01T00:00:00Z' },
+            { id: 'claude-weekly', window: 'weekly', remaining_fraction: 1, reset_time: RESET_SEMANAL_DEFECTO },
             { id: 'claude-5h', window: '5h', remaining_fraction: 1, reset_time: '2099-01-01T00:00:00Z' },
           ],
         },
@@ -187,8 +189,15 @@ async function main() {
     process.stderr.write(paso.stderr);
   }
 
-  if (Number.isFinite(paso.esperarMs) && paso.esperarMs > 0) {
-    await esperar(paso.esperarMs);
+  const retrasoEnv = Number(process.env.AGY_FALSO_RETRASO_MS);
+  const esperaMs =
+    Number.isFinite(paso.esperarMs) && paso.esperarMs > 0
+      ? paso.esperarMs
+      : Number.isFinite(retrasoEnv) && retrasoEnv > 0
+        ? retrasoEnv
+        : 0;
+  if (esperaMs > 0) {
+    await esperar(esperaMs);
   }
 
   if (paso.salidaPartida !== undefined) {

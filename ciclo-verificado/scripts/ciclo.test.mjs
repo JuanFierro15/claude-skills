@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   coincideAlgunGlob,
   coincideGlob,
+  conCandadoEstado,
   decidirVeredicto,
   diferenciaInstantaneas,
   estaEnCarpeta,
@@ -16,6 +17,7 @@ import {
   extraerIdsCriterios,
   generarHallazgosMd,
   generarVerificacionMd,
+  limpiarReservas,
   normalizarSalidaClaude,
   parsearPorcelain,
   parsearSalidaAgy,
@@ -1960,8 +1962,17 @@ function lecturaCuota({ semanal = 0.55, cinco = 1, reset = RESET } = {}) {
 }
 
 function evaluar(opciones = {}) {
-  const { ahoraMs = AHORA, reserva = 0.15, minima = 0.1, estadoDia = null, ...lectura } = opciones;
-  return evaluarPresupuestoGemini({ lectura: lecturaCuota(lectura), ahoraMs, reserva, minima, estadoDia });
+  const { ahoraMs = AHORA, reserva = 0.15, minima = 0.1, estadoDia = null, reservado, costoEstimado, ...lectura } =
+    opciones;
+  return evaluarPresupuestoGemini({
+    lectura: lecturaCuota(lectura),
+    ahoraMs,
+    reserva,
+    minima,
+    estadoDia,
+    ...(reservado !== undefined ? { reservado } : {}),
+    ...(costoEstimado !== undefined ? { costoEstimado } : {}),
+  });
 }
 
 function estadoDe(extras = {}) {
@@ -2064,11 +2075,14 @@ describe('evaluarPresupuestoGemini', () => {
     casiIgual(exacto.gastadoHoy, 0.1);
     casiIgual(exacto.disponible, 0.3);
     assert.equal(exacto.usarRespaldo, true);
-    assert.equal(exacto.motivo, 'presupuesto diario de Gemini agotado: gastado hoy 10 % de 10 %');
+    assert.equal(
+      exacto.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 10 %, reservado 0 % y este bloque 0 % de 10 %',
+    );
 
     const antes = evaluar({ estadoDia: estadoDe(), semanal: 0.451 });
     assert.equal(antes.usarRespaldo, false);
-    assert.equal(antes.motivo, 'presupuesto diario de Gemini: gastado hoy 9.9 % de 10 %');
+    assert.equal(antes.motivo, 'presupuesto diario de Gemini: gastado hoy 9.9 %, reservado 0 % y este bloque 0 % de 10 %');
 
     // 0.35 - 0.25 queda por debajo de (0.35 - 0.15) / 2 solo por el redondeo binario.
     const redondeo = evaluar({ estadoDia: estadoDe({ inicioDia: 0.35, diasRestantes: 2 }), semanal: 0.25 });
@@ -2087,6 +2101,84 @@ describe('evaluarPresupuestoGemini', () => {
     assert.equal(r.usarRespaldo, false);
     assert.equal(r.estadoDia, previo);
     assert.deepEqual([r.presupuestoDia, r.gastadoHoy, r.disponible], [null, null, null]);
+  });
+
+  test('P8. evaluarPresupuestoGemini suma reservado y costoEstimado con limites exactos y orden de claves', () => {
+    const base = evaluar({ estadoDia: estadoDe(), semanal: 0.55 });
+    assert.deepEqual(Object.keys(base), [
+      'usarRespaldo',
+      'motivo',
+      'presupuestoDia',
+      'gastadoHoy',
+      'reservado',
+      'costoEstimado',
+      'disponible',
+      'estadoDia',
+    ]);
+    assert.equal(base.reservado, 0);
+    assert.equal(base.costoEstimado, 0);
+
+    // Limite alcanzado por combinacion: gastado 0.05 + reservado 0.03 + costo 0.02 = 0.10
+    const combExacto = evaluar({ estadoDia: estadoDe(), semanal: 0.5, reservado: 0.03, costoEstimado: 0.02 });
+    assert.equal(combExacto.usarRespaldo, true);
+    assert.equal(combExacto.reservado, 0.03);
+    assert.equal(combExacto.costoEstimado, 0.02);
+    assert.equal(
+      combExacto.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 5 %, reservado 3 % y este bloque 2 % de 10 %',
+    );
+
+    const combDebajo = evaluar({ estadoDia: estadoDe(), semanal: 0.501, reservado: 0.03, costoEstimado: 0.02 });
+    assert.equal(combDebajo.usarRespaldo, false);
+    assert.equal(
+      combDebajo.motivo,
+      'presupuesto diario de Gemini: gastado hoy 4.9 %, reservado 3 % y este bloque 2 % de 10 %',
+    );
+
+    // Limite alcanzado solo por reservado
+    const soloResExacto = evaluar({ estadoDia: estadoDe(), semanal: 0.55, reservado: 0.1, costoEstimado: 0 });
+    assert.equal(soloResExacto.usarRespaldo, true);
+    assert.equal(
+      soloResExacto.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 0 %, reservado 10 % y este bloque 0 % de 10 %',
+    );
+    const soloResDebajo = evaluar({ estadoDia: estadoDe(), semanal: 0.55, reservado: 0.099, costoEstimado: 0 });
+    assert.equal(soloResDebajo.usarRespaldo, false);
+    assert.equal(
+      soloResDebajo.motivo,
+      'presupuesto diario de Gemini: gastado hoy 0 %, reservado 9.9 % y este bloque 0 % de 10 %',
+    );
+
+    // Limite alcanzado solo por costoEstimado
+    const soloCostoExacto = evaluar({ estadoDia: estadoDe(), semanal: 0.55, reservado: 0, costoEstimado: 0.1 });
+    assert.equal(soloCostoExacto.usarRespaldo, true);
+    assert.equal(
+      soloCostoExacto.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 0 %, reservado 0 % y este bloque 10 % de 10 %',
+    );
+    const soloCostoDebajo = evaluar({ estadoDia: estadoDe(), semanal: 0.55, reservado: 0, costoEstimado: 0.099 });
+    assert.equal(soloCostoDebajo.usarRespaldo, false);
+    assert.equal(
+      soloCostoDebajo.motivo,
+      'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 9.9 % de 10 %',
+    );
+  });
+
+  test('P9. evaluarPresupuestoGemini conserva reservas al crear estadoDia nuevo por fecha o reset', () => {
+    const reservas = [{ bloque: '/tmp/b1', pid: 1234, inicioMs: AHORA, fraccion: 0.03 }];
+    const previo = Object.freeze({ ...estadoDe(), reservas: Object.freeze(reservas) });
+
+    const otroDia = evaluar({ estadoDia: previo, semanal: 0.5, ahoraMs: AHORA + DIA_MS });
+    assert.equal(otroDia.estadoDia.fecha, '2026-12-04');
+    assert.equal(otroDia.estadoDia.inicioDia, 0.5);
+    assert.deepEqual(otroDia.estadoDia.reservas, reservas);
+    assert.notEqual(otroDia.estadoDia.reservas, reservas);
+
+    const otroReset = new Date(AHORA + 7 * DIA_MS).toISOString();
+    const renovado = evaluar({ estadoDia: previo, semanal: 0.9, reset: otroReset });
+    assert.equal(renovado.estadoDia.reset, otroReset);
+    assert.equal(renovado.estadoDia.inicioDia, 0.9);
+    assert.deepEqual(renovado.estadoDia.reservas, reservas);
   });
 });
 
@@ -2148,7 +2240,7 @@ describe('Par de respaldo en el ciclo completo', () => {
       usage: [bucketsUsage({ semanal: 0.45, resetSemanal: RESET })],
       extraEnv: envAhora(),
     });
-    const motivo = 'presupuesto diario de Gemini agotado: gastado hoy 10 % de 10 %';
+    const motivo = 'presupuesto diario de Gemini agotado: gastado hoy 10 %, reservado 0 % y este bloque 2 % de 10 %';
 
     assert.equal(res.status, 0);
     assert.equal(res.resultado.correcciones, 1);
@@ -2158,7 +2250,14 @@ describe('Par de respaldo en el ciclo completo', () => {
     assert.ok(res.stderr.includes(`uso el par de respaldo: ${motivo}\n`));
     assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
     assert.equal(res.resultado.parUsado, 'respaldo');
-    assert.deepEqual(Object.keys(res.resultado.presupuestoGemini), ['presupuestoDia', 'gastadoHoy', 'disponible', 'motivo']);
+    assert.deepEqual(Object.keys(res.resultado.presupuestoGemini), [
+      'presupuestoDia',
+      'gastadoHoy',
+      'reservado',
+      'costoEstimado',
+      'disponible',
+      'motivo',
+    ]);
     assert.equal(res.resultado.presupuestoGemini.motivo, motivo);
     casiIgual(res.resultado.presupuestoGemini.presupuestoDia, 0.1);
     assert.equal(fs.readFileSync(estado.ruta, 'utf8'), estado.texto);
@@ -2228,7 +2327,10 @@ describe('Par de respaldo en el ciclo completo', () => {
       assert.equal(res.llamadasClaude.length, 0);
       assert.equal(res.resultado.parUsado, 'principal');
       assert.deepEqual(res.resultado.modelos, MODELOS_PRINCIPAL);
-      assert.equal(res.resultado.presupuestoGemini.motivo, 'presupuesto diario de Gemini: gastado hoy 0 % de 10 %');
+      assert.equal(
+        res.resultado.presupuestoGemini.motivo,
+        'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 2 % de 10 %',
+      );
       assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')), estadoDe());
     }
   });
@@ -2329,8 +2431,11 @@ describe('Modo --presupuesto', () => {
       'cincoHoras',
       'reset',
       'reserva',
+      'costoEstimado',
       'presupuestoDia',
       'gastadoHoy',
+      'reservado',
+      'bloquesEnCurso',
       'disponible',
       'usarRespaldo',
       'motivo',
@@ -2343,7 +2448,10 @@ describe('Modo --presupuesto', () => {
 
     const segunda = env.correr();
     assert.equal(segunda.salida.usarRespaldo, true);
-    assert.equal(segunda.salida.motivo, 'presupuesto diario de Gemini agotado: gastado hoy 10 % de 10 %');
+    assert.equal(
+      segunda.salida.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 10 %, reservado 0 % y este bloque 2 % de 10 %',
+    );
     assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')), estadoDe());
 
     // Al dia siguiente (segun CICLO_AHORA_MS) el estado empieza de nuevo.
@@ -2386,5 +2494,529 @@ describe('Modo --presupuesto', () => {
     assert.equal(raro.status, 2);
     assert.deepEqual(raro.salida, { error: 'configuracion: argumento no reconocido: --reserva=0.2' });
     assert.equal(fs.existsSync(`${env.usagePath}.n`), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reservas concurrentes y candado del presupuesto de Gemini
+// ---------------------------------------------------------------------------
+
+function obtenerPidMuerto() {
+  const proc = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  assert.ok(Number.isInteger(proc.pid) && proc.pid > 0);
+  assert.throws(() => process.kill(proc.pid, 0), { code: 'ESRCH' });
+  return proc.pid;
+}
+
+function ejecutarCicloAsync(bloqueDir, escenarioPath, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [RUTA_CICLO, bloqueDir], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        CICLO_AGY: RUTA_AGY_FALSO,
+        CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+        AGY_FALSO_ESCENARIO: escenarioPath,
+        ...extraEnv,
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status) => {
+      const resultadoPath = path.join(bloqueDir, 'resultado.json');
+      const resultado = fs.existsSync(resultadoPath)
+        ? JSON.parse(fs.readFileSync(resultadoPath, 'utf8'))
+        : null;
+      resolve({ status, stdout, stderr, resultado });
+    });
+  });
+}
+
+describe('Reservas y candado del presupuesto de Gemini', () => {
+  test('Q1. costoEstimadoBloque invalido sale con codigo 2 y motivo exacto; 0.001 y 0.999 se aceptan', (t) => {
+    const motivoCosto = 'configuracion: costoEstimadoBloque debe ser un numero > 0 y < 1';
+    for (const valor of [0, 1, -0.1, '0.02', null]) {
+      const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO, costoEstimadoBloque: valor }, pasos: [] });
+      const res = correrMixto(env);
+      assert.equal(res.status, 2, String(valor));
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, motivoCosto);
+      assert.equal(res.llamadas.length + res.llamadasClaude.length + res.llamadasUsage.length, 0);
+    }
+
+    // 0.001 valido -> cabe en presupuesto 0.1 -> principal
+    const envMin = crearEntorno(t, {
+      ciclo: { respaldo: RESPALDO, costoEstimadoBloque: 0.001 },
+      pasos: pasosAgyOk(),
+    });
+    const rMin = correrMixto(envMin, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rMin.status, 0, rMin.stderr);
+    assert.equal(rMin.resultado.parUsado, 'principal');
+    assert.equal(rMin.resultado.presupuestoGemini.costoEstimado, 0.001);
+    assert.equal(
+      rMin.resultado.presupuestoGemini.motivo,
+      'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 0.1 % de 10 %',
+    );
+
+    // 0.999 valido -> supera presupuesto 0.1 -> respaldo
+    const envMax = crearEntorno(t, {
+      ciclo: { respaldo: RESPALDO, costoEstimadoBloque: 0.999 },
+      pasos: [],
+    });
+    const rMax = correrMixto(envMax, {
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rMax.status, 0, rMax.stderr);
+    assert.equal(rMax.resultado.parUsado, 'respaldo');
+    assert.equal(rMax.resultado.presupuestoGemini.costoEstimado, 0.999);
+    assert.equal(
+      rMax.resultado.presupuestoGemini.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 0 %, reservado 0 % y este bloque 99.9 % de 10 %',
+    );
+  });
+
+  test('Q2. limpiarReservas descarta vencidas (> 24 h exactas), procesos muertos y entradas mal formadas', () => {
+    assert.deepEqual(limpiarReservas(undefined, AHORA), { activas: [], cambio: false });
+    assert.deepEqual(limpiarReservas('basura', AHORA), { activas: [], cambio: true });
+
+    const vivaExacta = { bloque: '/b/exacta', pid: 100, inicioMs: AHORA - DIA_MS, fraccion: 0.02 };
+    const vencida1ms = { bloque: '/b/vencida', pid: 101, inicioMs: AHORA - DIA_MS - 1, fraccion: 0.02 };
+    const muerta = { bloque: '/b/muerta', pid: 102, inicioMs: AHORA, fraccion: 0.02 };
+    const malFormadas = [
+      null,
+      {},
+      { bloque: '', pid: 100, inicioMs: AHORA, fraccion: 0.02 },
+      { bloque: '/b/x', pid: 0, inicioMs: AHORA, fraccion: 0.02 },
+      { bloque: '/b/x', pid: 100, inicioMs: 'hoy', fraccion: 0.02 },
+      { bloque: '/b/x', pid: 100, inicioMs: AHORA, fraccion: 0 },
+      { bloque: '/b/x', pid: 100, inicioMs: AHORA, fraccion: 1 },
+    ];
+
+    const res = limpiarReservas(
+      [vivaExacta, vencida1ms, muerta, ...malFormadas],
+      AHORA,
+      (pid) => pid === 100 || pid === 101,
+    );
+    assert.equal(res.cambio, true);
+    assert.deepEqual(res.activas, [vivaExacta]);
+
+    const sinCambio = limpiarReservas([vivaExacta], AHORA, () => true);
+    assert.equal(sinCambio.cambio, false);
+    assert.deepEqual(sinCambio.activas, [vivaExacta]);
+  });
+
+  test('Q3. ciclo descarta reservas vencidas/muertas/mal formadas y suma las activas conservandolas', (t) => {
+    const pidMuerto = obtenerPidMuerto();
+
+    // 1. Solo vencidas, muertas y mal formadas -> descartadas, reservado 0, corre principal y limpia estado
+    const envLimpiar = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: pasosAgyOk() });
+    sembrarEstado(envLimpiar.raiz, {
+      ...estadoDe(),
+      reservas: [
+        { bloque: '/otro/muerto', pid: pidMuerto, inicioMs: AHORA, fraccion: 0.09 },
+        { bloque: '/otro/viejo', pid: process.pid, inicioMs: AHORA - DIA_MS - 1, fraccion: 0.09 },
+        { bloque: 123, pid: 'no' },
+      ],
+    });
+    const rLimpiar = correrMixto(envLimpiar, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rLimpiar.status, 0, rLimpiar.stderr);
+    assert.equal(rLimpiar.resultado.parUsado, 'principal');
+    assert.equal(rLimpiar.resultado.presupuestoGemini.reservado, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(envLimpiar.raiz), 'utf8')), estadoDe());
+
+    // 2. Reserva activa que agota presupuesto -> respaldo, no reserva y conserva la reserva ajena
+    const reservaAjena = { bloque: '/otro/en-curso', pid: process.pid, inicioMs: AHORA, fraccion: 0.08 };
+    const envRespaldo = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: [] });
+    const sembrado = sembrarEstado(envRespaldo.raiz, { ...estadoDe(), reservas: [reservaAjena] });
+    const rResp = correrMixto(envRespaldo, {
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rResp.status, 0, rResp.stderr);
+    assert.equal(rResp.resultado.parUsado, 'respaldo');
+    assert.equal(rResp.resultado.presupuestoGemini.reservado, 0.08);
+    assert.equal(rResp.resultado.presupuestoGemini.costoEstimado, 0.02);
+    assert.equal(
+      rResp.resultado.presupuestoGemini.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 0 %, reservado 8 % y este bloque 2 % de 10 %',
+    );
+    assert.equal(fs.readFileSync(sembrado.ruta, 'utf8'), sembrado.texto);
+
+    // 3. Reserva activa que deja espacio -> principal, suma reservado y al cerrar solo quita su propia reserva
+    const reservaChica = { bloque: '/otro/chico', pid: process.pid, inicioMs: AHORA, fraccion: 0.03 };
+    const envCabe = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: pasosAgyOk() });
+    sembrarEstado(envCabe.raiz, { ...estadoDe(), reservas: [reservaChica] });
+    const rCabe = correrMixto(envCabe, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rCabe.status, 0, rCabe.stderr);
+    assert.equal(rCabe.resultado.parUsado, 'principal');
+    assert.equal(rCabe.resultado.presupuestoGemini.reservado, 0.03);
+    assert.equal(
+      rCabe.resultado.presupuestoGemini.motivo,
+      'presupuesto diario de Gemini: gastado hoy 0 %, reservado 3 % y este bloque 2 % de 10 %',
+    );
+    assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(envCabe.raiz), 'utf8')), {
+      ...estadoDe(),
+      reservas: [reservaChica],
+    });
+  });
+
+  test('Q4. conCandadoEstado reintenta, borra candado abandonado (> 10 s) y suelta siempre en finally', async (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-lock-'));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const estado = path.join(tmp, 'cuota.json');
+    const candado = `${estado}.lock`;
+
+    // 1. Reintenta cada 50 ms hasta que el candado se libera
+    fs.writeFileSync(candado, 'ajeno', 'utf8');
+    setTimeout(() => {
+      fs.rmSync(candado, { force: true });
+    }, 120);
+    const rEspera = await conCandadoEstado(estado, () => 'entro', { esperaMaxMs: 2000 });
+    assert.deepEqual(rEspera, { tomado: true, valor: 'entro' });
+    assert.equal(fs.existsSync(candado), false);
+
+    // 2. Candado fresco (<= 10 s) no se borra y expira al vencer esperaMaxMs
+    fs.writeFileSync(candado, 'fresco', 'utf8');
+    const rFresco = await conCandadoEstado(estado, () => 'no-entra', { esperaMaxMs: 150 });
+    assert.deepEqual(rFresco, { tomado: false, valor: undefined });
+    assert.equal(fs.existsSync(candado), true);
+
+    // 3. Candado abandonado (> 10 s) se borra y se adquiere de inmediato
+    const hace11s = new Date(Date.now() - 11000);
+    fs.utimesSync(candado, hace11s, hace11s);
+    const rAbandonado = await conCandadoEstado(estado, () => 'recuperado', { esperaMaxMs: 1000 });
+    assert.deepEqual(rAbandonado, { tomado: true, valor: 'recuperado' });
+    assert.equal(fs.existsSync(candado), false);
+
+    // 4. Error dentro de la funcion igual suelta el candado en finally
+    await assert.rejects(
+      () =>
+        conCandadoEstado(estado, () => {
+          assert.equal(fs.existsSync(candado), true);
+          throw new Error('fallo-en-candado');
+        }),
+      { message: 'fallo-en-candado' },
+    );
+    assert.equal(fs.existsSync(candado), false);
+  });
+
+  test('Q5. si no logra tomar el candado evalua sin reservas, no toca el estado y lo anota en el log', (t) => {
+    const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: pasosAgyOk() });
+    const reservaAjena = { bloque: '/otro/en-curso', pid: process.pid, inicioMs: AHORA, fraccion: 0.09 };
+    const sembrado = sembrarEstado(env.raiz, { ...estadoDe(), reservas: [reservaAjena] });
+    fs.writeFileSync(`${sembrado.ruta}.lock`, 'ocupado', 'utf8');
+
+    const res = correrMixto(env, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: { ...envAhora(), CICLO_CANDADO_ESPERA_MS: '150' },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.resultado.presupuestoGemini.reservado, 0);
+    assert.equal(
+      res.resultado.presupuestoGemini.motivo,
+      'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 2 % de 10 %',
+    );
+    assert.ok(
+      res.stderr.includes('presupuesto de Gemini: no se pudo tomar el candado del estado; evaluo sin reservas\n'),
+    );
+    assert.equal(fs.readFileSync(sembrado.ruta, 'utf8'), sembrado.texto);
+  });
+
+  test('Q6. quita su reserva al terminar por APROBADO, ESCALADO y ERROR_INTERNO, y no falla si no puede quitarla', (t) => {
+    // 1. ESCALADO (FUERA_DE_PERMITIDOS)
+    const envEsc = crearEntorno(t, {
+      ciclo: { respaldo: RESPALDO },
+      pasos: [{ escribir: { 'otro/ilegal.js': 'no' }, salida: { conversation_id: 'ci', status: 'SUCCESS' } }],
+    });
+    const rEsc = correrMixto(envEsc, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rEsc.status, 1);
+    assert.equal(rEsc.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(rEsc.resultado.parUsado, 'principal');
+    assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(envEsc.raiz), 'utf8')), estadoDe());
+
+    // 2. ESCALADO (NO_CONVERGE)
+    const envNoConv = crearEntorno(t, {
+      ciclo: { respaldo: RESPALDO, maxCorrecciones: 0 },
+      pasos: [
+        pasoImpl(),
+        pasoVerifAgy(
+          hacerVeredicto('CAMBIOS', {
+            hallazgos: [{ archivo: 'src/app.js', criterio: 'C1', bloqueante: true, descripcion: 'Falla' }],
+          }),
+        ),
+      ],
+    });
+    const rNoConv = correrMixto(envNoConv, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rNoConv.status, 1);
+    assert.equal(rNoConv.resultado.codigo, 'NO_CONVERGE');
+    assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(envNoConv.raiz), 'utf8')), estadoDe());
+
+    // 3. ERROR_INTERNO (borra .git)
+    const envErr = crearEntorno(t, {
+      ciclo: { respaldo: RESPALDO },
+      pasos: [{ escribir: { 'src/app.js': 'v0' }, borrarRecursivo: ['.git'], salida: { conversation_id: 'ci', status: 'SUCCESS' } }],
+    });
+    const rErr = correrMixto(envErr, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(rErr.status, 1);
+    assert.equal(rErr.resultado.codigo, 'ERROR_INTERNO');
+    assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(envErr.raiz), 'utf8')), estadoDe());
+
+    // 4. Falla al quitar la reserva (candado trabado al cierre): lo anota en el log y mantiene APROBADO
+    const envFalloQuitar = crearEntorno(t, {
+      ciclo: { respaldo: RESPALDO },
+      pasos: [],
+    });
+    const rutaCandado = `${rutaEstadoPrueba(envFalloQuitar.raiz)}.lock`;
+    fs.writeFileSync(
+      envFalloQuitar.escenario,
+      JSON.stringify([
+        {
+          escribir: { 'src/app.js': 'ok\n', [rutaCandado]: 'trabado-al-cerrar' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ]),
+      'utf8',
+    );
+    const rFalloQuitar = correrMixto(envFalloQuitar, {
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: { ...envAhora(), CICLO_CANDADO_ESPERA_MS: '150' },
+    });
+    assert.equal(rFalloQuitar.status, 0, rFalloQuitar.stderr);
+    assert.equal(rFalloQuitar.resultado.estado, 'APROBADO');
+    assert.ok(rFalloQuitar.stderr.includes('no se pudo quitar la reserva del estado de la cuota'));
+    const estadoConReserva = JSON.parse(fs.readFileSync(rutaEstadoPrueba(envFalloQuitar.raiz), 'utf8'));
+    assert.equal(estadoConReserva.reservas.length, 1);
+    assert.deepEqual(Object.keys(estadoConReserva.reservas[0]), ['bloque', 'pid', 'inicioMs', 'fraccion']);
+    assert.equal(estadoConReserva.reservas[0].bloque, envFalloQuitar.bloque);
+    assert.equal(Number.isInteger(estadoConReserva.reservas[0].pid) && estadoConReserva.reservas[0].pid > 0, true);
+    assert.equal(estadoConReserva.reservas[0].inicioMs, AHORA);
+    assert.equal(estadoConReserva.reservas[0].fraccion, 0.02);
+  });
+
+  test('Q7. dos ciclos concurrentes compiten por presupuesto para uno solo: uno principal, otro respaldo, sin reservas al final (x3)', async (t) => {
+    const reset6Dias = new Date(AHORA + 6 * DIA_MS).toISOString();
+
+    for (let intento = 0; intento < 3; intento += 1) {
+      const raizCompartida = fs.mkdtempSync(path.join(os.tmpdir(), `ciclo-conc-${intento}-`));
+      t.after(() => fs.rmSync(raizCompartida, { recursive: true, force: true }));
+      const estadoCompartido = path.join(raizCompartida, 'cuota-gemini.json');
+
+      const prepararBloque = (nombre) => {
+        const env = crearEntorno(t, {
+          bloqueNombre: nombre,
+          ciclo: {
+            respaldo: RESPALDO,
+            reservaRevision: 0.15,
+            costoEstimadoBloque: 0.03,
+          },
+          pasos: pasosAgyOk(),
+        });
+        const claudePath = path.join(env.raiz, 'claude.json');
+        fs.writeFileSync(claudePath, JSON.stringify([pasoClaudeImpl(), pasoClaudeVerif()]), 'utf8');
+        const usagePath = path.join(env.raiz, 'usage.json');
+        fs.writeFileSync(usagePath, JSON.stringify([bucketsUsage({ semanal: 0.45, resetSemanal: reset6Dias })]), 'utf8');
+        return { env, claudePath, usagePath };
+      };
+
+      const a = prepararBloque(`bloque-a-${intento}`);
+      const b = prepararBloque(`bloque-b-${intento}`);
+
+      const lanzar = ({ env, claudePath, usagePath }) =>
+        ejecutarCicloAsync(env.bloque, env.escenario, {
+          CLAUDE_FALSO_ESCENARIO: claudePath,
+          AGY_FALSO_USAGE: usagePath,
+          CICLO_ESTADO_CUOTA: estadoCompartido,
+          AGY_FALSO_RETRASO_MS: '1200',
+          ...envAhora(),
+        });
+
+      const [resA, resB] = await Promise.all([lanzar(a), lanzar(b)]);
+      assert.equal(resA.status, 0, `intento ${intento} A: ${resA.stderr}`);
+      assert.equal(resB.status, 0, `intento ${intento} B: ${resB.stderr}`);
+
+      const resultados = [resA.resultado, resB.resultado];
+      const principales = resultados.filter((r) => r.parUsado === 'principal');
+      const respaldos = resultados.filter((r) => r.parUsado === 'respaldo');
+      assert.equal(principales.length, 1, `intento ${intento}: debe haber exactamente 1 principal`);
+      assert.equal(respaldos.length, 1, `intento ${intento}: debe haber exactamente 1 respaldo`);
+
+      assert.equal(principales[0].presupuestoGemini.reservado, 0);
+      assert.equal(principales[0].presupuestoGemini.costoEstimado, 0.03);
+      assert.equal(
+        principales[0].presupuestoGemini.motivo,
+        'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 3 % de 5 %',
+      );
+
+      assert.equal(respaldos[0].presupuestoGemini.reservado, 0.03);
+      assert.equal(respaldos[0].presupuestoGemini.costoEstimado, 0.03);
+      assert.equal(
+        respaldos[0].presupuestoGemini.motivo,
+        'presupuesto diario de Gemini agotado: gastado hoy 0 %, reservado 3 % y este bloque 3 % de 5 %',
+      );
+
+      const estadoFinal = JSON.parse(fs.readFileSync(estadoCompartido, 'utf8'));
+      assert.equal(estadoFinal.reservas, undefined);
+      assert.equal(fs.existsSync(`${estadoCompartido}.lock`), false);
+    }
+  });
+
+  test('Q8. tres ciclos en serie evaluan cada uno con reservado 0 y no dejan reservas', (t) => {
+    const reset6Dias = new Date(AHORA + 6 * DIA_MS).toISOString();
+    const raizCompartida = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-serie-'));
+    t.after(() => fs.rmSync(raizCompartida, { recursive: true, force: true }));
+    const estadoCompartido = path.join(raizCompartida, 'cuota-gemini.json');
+
+    for (let i = 0; i < 3; i += 1) {
+      const env = crearEntorno(t, {
+        bloqueNombre: `serie-${i}`,
+        ciclo: { respaldo: RESPALDO, reservaRevision: 0.15, costoEstimadoBloque: 0.03 },
+        pasos: pasosAgyOk(),
+      });
+      const res = correrMixto(env, {
+        usage: [bucketsUsage({ semanal: 0.45, resetSemanal: reset6Dias })],
+        extraEnv: { ...envAhora(), CICLO_ESTADO_CUOTA: estadoCompartido },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.resultado.parUsado, 'principal');
+      assert.equal(res.resultado.presupuestoGemini.reservado, 0);
+      assert.equal(res.resultado.presupuestoGemini.costoEstimado, 0.03);
+      assert.equal(
+        res.resultado.presupuestoGemini.motivo,
+        'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 3 % de 5 %',
+      );
+      const estado = JSON.parse(fs.readFileSync(estadoCompartido, 'utf8'));
+      assert.equal(estado.reservas, undefined);
+    }
+  });
+
+  test('Q9. --presupuesto con --costo descarta reservas vencidas, informa bloquesEnCurso y valida --costo', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-pres-costo-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const usagePath = path.join(raiz, 'usage.json');
+    fs.writeFileSync(usagePath, JSON.stringify([bucketsUsage({ semanal: 0.55, cinco: 0.8, resetSemanal: RESET })]), 'utf8');
+    const estadoPath = rutaEstadoPrueba(raiz);
+    const pidMuerto = obtenerPidMuerto();
+    const activa = { bloque: '/b/activo', pid: process.pid, inicioMs: AHORA, fraccion: 0.03 };
+    sembrarEstado(raiz, {
+      ...estadoDe(),
+      reservas: [
+        activa,
+        { bloque: '/b/muerto', pid: pidMuerto, inicioMs: AHORA, fraccion: 0.04 },
+        { bloque: '/b/vencido', pid: process.pid, inicioMs: AHORA - DIA_MS - 1, fraccion: 0.04 },
+      ],
+    });
+
+    const correrPres = (args) => {
+      const res = spawnSync(process.execPath, [RUTA_CICLO, '--presupuesto', ...args], {
+        encoding: 'utf8',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          CICLO_AGY: RUTA_AGY_FALSO,
+          AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
+          AGY_FALSO_USAGE: usagePath,
+          CICLO_ESTADO_CUOTA: estadoPath,
+          ...envAhora(),
+        },
+      });
+      return { status: res.status, salida: JSON.parse(res.stdout), stderr: res.stderr };
+    };
+
+    // Limite exacto: reservado 0.03 + costo 0.07 = 0.10 == presupuestoDia -> usarRespaldo true
+    const agotado = correrPres(['--costo', '0.07']);
+    assert.equal(agotado.status, 0, agotado.stderr);
+    assert.deepEqual(Object.keys(agotado.salida), [
+      'semanal',
+      'cincoHoras',
+      'reset',
+      'reserva',
+      'costoEstimado',
+      'presupuestoDia',
+      'gastadoHoy',
+      'reservado',
+      'bloquesEnCurso',
+      'disponible',
+      'usarRespaldo',
+      'motivo',
+    ]);
+    assert.equal(agotado.salida.costoEstimado, 0.07);
+    assert.equal(agotado.salida.reservado, 0.03);
+    assert.equal(agotado.salida.bloquesEnCurso, 1);
+    assert.equal(agotado.salida.usarRespaldo, true);
+    assert.equal(
+      agotado.salida.motivo,
+      'presupuesto diario de Gemini agotado: gastado hoy 0 %, reservado 3 % y este bloque 7 % de 10 %',
+    );
+    // Descarto las dos vencidas y no agrego ninguna reserva nueva
+    assert.deepEqual(JSON.parse(fs.readFileSync(estadoPath, 'utf8')), { ...estadoDe(), reservas: [activa] });
+
+    // Una milesima por debajo: 0.03 + 0.069 = 0.099 < 0.10 -> usarRespaldo false
+    const cabe = correrPres(['--costo', '0.069']);
+    assert.equal(cabe.status, 0, cabe.stderr);
+    assert.equal(cabe.salida.usarRespaldo, false);
+    assert.equal(
+      cabe.salida.motivo,
+      'presupuesto diario de Gemini: gastado hoy 0 %, reservado 3 % y este bloque 6.9 % de 10 %',
+    );
+
+    // --costo invalido sale con 2 y motivo exacto sin llamar a agy
+    const llamadasAntes = fs.readFileSync(`${usagePath}.n`, 'utf8');
+    for (const args of [['--costo', '0'], ['--costo', '1'], ['--costo', '-0.1'], ['--costo', 'abc'], ['--costo']]) {
+      const inv = correrPres(args);
+      assert.equal(inv.status, 2, args.join(' '));
+      assert.deepEqual(inv.salida, { error: 'configuracion: costoEstimadoBloque debe ser un numero > 0 y < 1' });
+    }
+    assert.equal(fs.readFileSync(`${usagePath}.n`, 'utf8'), llamadasAntes);
+  });
+
+  test('Q10. sin respaldo y con agy registra el aviso y sigue como hoy; sin agy no lo registra', (t) => {
+    const envAgy = crearEntorno(t, { pasos: pasosAgyOk() });
+    const resAgy = correrMixto(envAgy);
+    assert.equal(resAgy.status, 0, resAgy.stderr);
+    assert.equal(resAgy.resultado.parUsado, 'principal');
+    assert.equal(resAgy.resultado.presupuestoGemini, null);
+    assert.ok(resAgy.stderr.includes('sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini\n'));
+    assert.equal(fs.existsSync(rutaEstadoPrueba(envAgy.raiz)), false);
+
+    const envClaude = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+    });
+    const resClaude = correrMixto(envClaude, { claude: [pasoClaudeImpl(), pasoClaudeVerif()] });
+    assert.equal(resClaude.status, 0, resClaude.stderr);
+    assert.equal(resClaude.stderr.includes('sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini'), false);
   });
 });
