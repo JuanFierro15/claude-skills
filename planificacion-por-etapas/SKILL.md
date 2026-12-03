@@ -9,6 +9,8 @@ Juan trabaja todos sus proyectos con la misma estructura: cada pedido es una eta
 
 Si un archivo del proyecto (`CLAUDE.md`, `GEMINI.md`, `planificacion/README.md`) fija otra cosa, manda el proyecto. Por eso esos archivos no copian las reglas globales (modelos, cuotas, cómo se lanza un bloque): remiten al `CLAUDE.md` global y a las skills, y guardan solo lo propio del proyecto. Una copia queda vieja con el siguiente cambio global y, como manda el proyecto, gana la regla vieja.
 
+Excepción: en un proyecto compartido, los documentos versionados pueden describir cómo trabaja un compañero (gestor-resmas, con Miguel). No se cambian para alinearlos con Juan. Lo que Claude lanza por Juan sigue las reglas globales, como dice la memoria de ese proyecto.
+
 ## Estructura
 
 ```
