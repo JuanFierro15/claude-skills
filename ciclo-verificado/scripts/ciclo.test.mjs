@@ -1,0 +1,2390 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  coincideAlgunGlob,
+  coincideGlob,
+  decidirVeredicto,
+  diferenciaInstantaneas,
+  estaEnCarpeta,
+  evaluarPresupuestoGemini,
+  extraerIdsCriterios,
+  generarHallazgosMd,
+  generarVerificacionMd,
+  normalizarSalidaClaude,
+  parsearPorcelain,
+  parsearSalidaAgy,
+  validarVeredicto,
+  validarVeredictoParcial,
+} from './ciclo.mjs';
+
+const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
+const RAIZ_SKILL = path.resolve(DIR_SCRIPTS, '..');
+const RUTA_CICLO = path.join(DIR_SCRIPTS, 'ciclo.mjs');
+const RUTA_AGY_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'agy-falso.mjs');
+const RUTA_ESQUEMA = path.join(RAIZ_SKILL, 'esquemas', 'veredicto.json');
+const PLANTILLA_VERIF = fs.readFileSync(path.join(RAIZ_SKILL, 'plantillas', 'verificador.md'), 'utf8');
+
+const CRITERIOS_BASE = [
+  '- C1: Crea la funcion principal.',
+  '- C2: Valida entrada vacia.',
+  '- C3: Pasa el comando de prueba.',
+].join('\n');
+
+function gitEn(repo, args) {
+  return execFileSync('git', ['-C', repo, ...args], {
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function crearEntorno(t, opciones = {}) {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-test-'));
+  t.after(() => {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  });
+
+  const repo = path.join(raiz, 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  gitEn(repo, ['init']);
+  gitEn(repo, ['config', 'user.name', 'Test']);
+  gitEn(repo, ['config', 'user.email', 'test@example.com']);
+  gitEn(repo, ['config', 'core.autocrlf', 'false']);
+
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src', 'base.js'), 'export const v = 1;\n', 'utf8');
+  fs.writeFileSync(
+    path.join(repo, 'verificar.mjs'),
+    [
+      "import fs from 'node:fs';",
+      "const ok = fs.existsSync('src/pasa.flag');",
+      "console.log(ok ? 'PRUEBA_OK' : 'PRUEBA_FALLO');",
+      'process.exitCode = ok ? 0 : 1;',
+    ].join('\n'),
+    'utf8',
+  );
+  if (opciones.banderaInicial !== false) {
+    fs.writeFileSync(path.join(repo, 'src', 'pasa.flag'), 'ok\n', 'utf8');
+  }
+  if (!opciones.sinCommits) {
+    gitEn(repo, ['add', '-A']);
+    gitEn(repo, ['commit', '-m', 'inicial']);
+  }
+
+  const bloqueNombre = opciones.bloqueNombre ?? '3-bloque-prueba';
+  const bloque = opciones.bloqueEnRepo
+    ? path.join(repo, 'bloques', bloqueNombre)
+    : path.join(raiz, 'bloques', bloqueNombre);
+  fs.mkdirSync(bloque, { recursive: true });
+
+  const cicloConfig = {
+    repo,
+    implementador: 'gemini-4-hydrogen-high',
+    verificador: 'gemini-4-argon-high',
+    permitidos: ['src/**'],
+    pruebasVerificador: 'tests/verif',
+    comandoPrueba: 'node verificar.mjs',
+    maxCorrecciones: 2,
+    timeoutMinutos: 60,
+    ...(opciones.ciclo ?? {}),
+  };
+
+  if (opciones.escribirCiclo !== false) {
+    fs.writeFileSync(path.join(bloque, 'ciclo.json'), JSON.stringify(cicloConfig, null, 2), 'utf8');
+  }
+  if (opciones.escribirInstruccion !== false) {
+    fs.writeFileSync(
+      path.join(bloque, 'instruccion.md'),
+      opciones.instruccion ?? '[MODO EJECUTOR]\n\nImplementa el bloque.\n',
+      'utf8',
+    );
+  }
+  if (opciones.escribirCriterios !== false) {
+    fs.writeFileSync(path.join(bloque, 'criterios.md'), opciones.criterios ?? CRITERIOS_BASE, 'utf8');
+  }
+
+  const escenario = path.join(raiz, 'escenario.json');
+  if (opciones.pasos) {
+    fs.writeFileSync(escenario, JSON.stringify(opciones.pasos, null, 2), 'utf8');
+  }
+
+  return { raiz, repo, bloque, bloqueNombre, escenario, cicloConfig };
+}
+
+function rutaEstadoPrueba(raiz) {
+  return path.join(raiz, 'estado', 'cuota-gemini.json');
+}
+
+function ejecutarCiclo(bloqueDir, escenarioPath, extraEnv = {}) {
+  const res = spawnSync(process.execPath, [RUTA_CICLO, bloqueDir], {
+    encoding: 'utf8',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      CICLO_AGY: RUTA_AGY_FALSO,
+      AGY_FALSO_ESCENARIO: escenarioPath,
+      // Nunca la carpeta estado/ real de la skill.
+      CICLO_ESTADO_CUOTA: rutaEstadoPrueba(path.dirname(escenarioPath)),
+      ...extraEnv,
+    },
+  });
+
+  const stdoutJson = res.stdout.trim() ? JSON.parse(res.stdout) : null;
+  const resultadoPath = path.join(bloqueDir, 'resultado.json');
+  const resultadoArchivo = fs.existsSync(resultadoPath)
+    ? JSON.parse(fs.readFileSync(resultadoPath, 'utf8'))
+    : null;
+  const llamadasPath = `${escenarioPath}.llamadas.jsonl`;
+  const llamadas = fs.existsSync(llamadasPath)
+    ? fs
+        .readFileSync(llamadasPath, 'utf8')
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+    : [];
+
+  return {
+    status: res.status,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    stdoutJson,
+    resultado: resultadoArchivo,
+    llamadas,
+  };
+}
+
+function hacerVeredicto(veredicto = 'APROBADO', extras = {}) {
+  return {
+    veredicto,
+    criterios: extras.criterios ?? [
+      { id: 'C1', cumple: true, evidencia: 'Ejecutado ok' },
+      { id: 'C2', cumple: true, evidencia: 'Valida vacio' },
+      { id: 'C3', cumple: true, evidencia: 'Prueba pasa' },
+    ],
+    hallazgos: extras.hallazgos ?? [],
+    resumen: extras.resumen ?? 'Revision completada.',
+  };
+}
+
+function valorFlag(argv, flag) {
+  const idx = argv.indexOf(flag);
+  return idx !== -1 && idx + 1 < argv.length ? argv[idx + 1] : null;
+}
+
+describe('Funciones puras de ciclo.mjs', () => {
+  test('20a. coincideGlob y coincideAlgunGlob manejan **, *, ? y sensibilidad a mayusculas', () => {
+    assert.equal(coincideGlob('src/**', 'src/a.js'), true);
+    assert.equal(coincideGlob('src/**', 'src/a/b/c.js'), true);
+    assert.equal(coincideGlob('src/**', 'srcx/a.js'), false);
+    assert.equal(coincideGlob('src/**', 'src'), false);
+    assert.equal(coincideGlob('src/**', 'Src/a.js'), false);
+
+    assert.equal(coincideGlob('src/*.js', 'src/a.js'), true);
+    assert.equal(coincideGlob('src/*.js', 'src/a/b.js'), false);
+
+    assert.equal(coincideGlob('**/x.js', 'x.js'), true);
+    assert.equal(coincideGlob('**/x.js', 'a/x.js'), true);
+    assert.equal(coincideGlob('**/x.js', 'a/b/x.js'), true);
+    assert.equal(coincideGlob('**/x.js', 'ax.js'), false);
+
+    assert.equal(coincideGlob('src/**/x.js', 'src/x.js'), true);
+    assert.equal(coincideGlob('src/**/x.js', 'src/a/b/x.js'), true);
+    assert.equal(coincideGlob('src/a?.js', 'src/ab.js'), true);
+    assert.equal(coincideGlob('src/a?.js', 'src/a.js'), false);
+    assert.equal(coincideGlob('src/a?.js', 'src/abc.js'), false);
+
+    assert.equal(coincideAlgunGlob('tests/a.js', ['src/**', 'tests/*.js']), true);
+    assert.equal(coincideAlgunGlob('docs/a.md', ['src/**', 'tests/*.js']), false);
+    assert.equal(estaEnCarpeta('tests/verif/a.js', 'tests/verif'), true);
+    assert.equal(estaEnCarpeta('tests/verif2/a.js', 'tests/verif'), false);
+  });
+
+  test('20b. parsearPorcelain parsea renombres R, copias C, espacios y tildes', () => {
+    const salida = [
+      'R  src/carpeta con espacio/nuevo nombre.js',
+      'src/carpeta con espacio/señal.js',
+      'C  copia.js',
+      'original.js',
+      ' M src/modificado.js',
+      '?? extra/año 2026.txt',
+      '',
+    ].join('\0');
+
+    assert.deepEqual(parsearPorcelain(salida), [
+      'src/carpeta con espacio/nuevo nombre.js',
+      'src/carpeta con espacio/señal.js',
+      'copia.js',
+      'original.js',
+      'src/modificado.js',
+      'extra/año 2026.txt',
+    ]);
+  });
+
+  test('20c. diferenciaInstantaneas detecta modificaciones, creaciones, borrados y reversiones', () => {
+    const antes = new Map([
+      ['sin-cambio.js', 'sha1'],
+      ['modificado.js', 'sha1'],
+      ['revertido.js', 'sha1'],
+      ['borrado.js', '<borrado>'],
+    ]);
+    const despues = new Map([
+      ['sin-cambio.js', 'sha1'],
+      ['modificado.js', 'sha2'],
+      ['nuevo.js', 'sha3'],
+      ['borrado.js', '<borrado>'],
+    ]);
+    assert.deepEqual(diferenciaInstantaneas(antes, despues), ['modificado.js', 'nuevo.js', 'revertido.js']);
+  });
+
+  test('20d. validarVeredicto y decidirVeredicto cubren structured_output, response, ids extra y fallos', () => {
+    const conExtra = {
+      structured_output: {
+        veredicto: 'APROBADO',
+        criterios: [
+          { id: 'C1', cumple: true, evidencia: 'ok1' },
+          { id: 'C2', cumple: true, evidencia: 'ok2' },
+          { id: 'C99', cumple: false, evidencia: 'extra ignorado' },
+        ],
+        hallazgos: [],
+        resumen: 'ok',
+      },
+    };
+    const v1 = validarVeredicto(conExtra, ['C1', 'C2']);
+    assert.equal(v1.valido, true);
+    assert.equal(v1.veredicto.criterios.length, 2);
+    assert.equal(decidirVeredicto(v1.veredicto), 'APROBADO');
+
+    const desdeResponse = {
+      response: `Texto previo\n${JSON.stringify(hacerVeredicto('APROBADO'))}`,
+    };
+    const v2 = validarVeredicto(desdeResponse, ['C1', 'C2', 'C3']);
+    assert.equal(v2.valido, true);
+    assert.equal(decidirVeredicto(v2.veredicto), 'APROBADO');
+
+    const faltan = validarVeredicto({ structured_output: hacerVeredicto('APROBADO') }, ['C1', 'C2', 'C3', 'C4']);
+    assert.deepEqual(faltan, { valido: false, motivo: 'faltan criterios: C4' });
+
+    const invalido = validarVeredicto({ structured_output: { veredicto: 'QUIZAS', criterios: [], hallazgos: [] } }, ['C1']);
+    assert.deepEqual(invalido, { valido: false, motivo: 'veredicto ausente o invalido' });
+
+    const sinJson = validarVeredicto({ response: 'solo texto plano' }, ['C1']);
+    assert.deepEqual(sinJson, { valido: false, motivo: 'sin JSON' });
+  });
+
+  test('20e. parsearSalidaAgy extrae ultimo objeto JSON valido tras logs', () => {
+    const crudo = 'WARN {no valido\n{"viejo":1}\nINFO {"a":2}\n{"conversation_id":"c-final","status":"SUCCESS","structured_output":{"x":1}}\ntrailing';
+    const parsed = parsearSalidaAgy(crudo);
+    assert.equal(parsed.conversation_id, 'c-final');
+    assert.deepEqual(parsed.structured_output, { x: 1 });
+    assert.equal(parsearSalidaAgy('hola'), null);
+  });
+
+  test('20f. generarVerificacionMd y generarHallazgosMd formatean y validan marcadores', () => {
+    const md = generarVerificacionMd({
+      plantilla: PLANTILLA_VERIF,
+      bloque: '3-login',
+      rutaInstruccion: 'C:\\tmp\\instruccion.md',
+      pruebasVerificador: null,
+      permitidos: ['src/**', 'tests/*.js'],
+      comandoPrueba: 'npm test',
+      criteriosContenido: CRITERIOS_BASE,
+    });
+    assert.equal(md.includes('{{'), false);
+    assert.ok(md.includes('No modificas ningún archivo del repositorio: solo lees y ejecutas.'));
+    assert.ok(md.includes('`src/**`, `tests/*.js`'));
+
+    assert.throws(
+      () =>
+        generarVerificacionMd({
+          plantilla: 'hola {{NO_EXISTE}}',
+          bloque: 'b',
+          rutaInstruccion: 'i',
+          pruebasVerificador: null,
+          permitidos: ['src/**'],
+          comandoPrueba: 'npm test',
+          criteriosContenido: '- C1: a',
+        }),
+      { message: 'configuracion: la plantilla del verificador tiene marcadores sin reemplazar' },
+    );
+
+    const hallazgosMd = generarHallazgosMd({
+      ronda: 1,
+      permitidos: ['src/**'],
+      pruebasVerificador: null,
+      criterios: [{ id: 'C1', cumple: true, evidencia: 'ok' }],
+      hallazgos: [
+        { archivo: '', criterio: '', bloqueante: true, descripcion: 'Fallo comando' },
+        { archivo: 'src/a.js', linea: 12, criterio: 'C2', bloqueante: false, descripcion: 'Detalle menor' },
+      ],
+    });
+    assert.equal(hallazgosMd.includes('## Criterios que no se cumplen'), false);
+    assert.equal(hallazgosMd.includes('No modifiques'), false);
+    assert.ok(hallazgosMd.includes('## Hallazgos bloqueantes\n- Fallo comando'));
+    assert.ok(hallazgosMd.includes('## Detalles (corrige solo si es barato)\n- `src/a.js:12` (C2): Detalle menor'));
+
+    assert.deepEqual(extraerIdsCriterios('- C1: a\n- C2: b\n- C2: c'), { ids: ['C1', 'C2'], repetidos: ['C2'] });
+  });
+});
+
+describe('Ciclo completo end-to-end con agy-falso', () => {
+  test('1. aprueba a la primera con argumentos exactos y verificacion.md limpia', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'export const ok = true;\n' },
+          salida: { conversation_id: 'impl-1', status: 'SUCCESS', response: 'Listo' },
+        },
+        {
+          salida: {
+            conversation_id: 'verif-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('APROBADO'),
+          },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.motivo, '');
+    assert.equal(res.resultado.correcciones, 0);
+    assert.equal(res.resultado.pruebaFinal.codigo, 0);
+    assert.equal(res.resultado.pruebaFinal.log, 'logs/r0-prueba.log');
+    assert.deepEqual(res.resultado.archivosImplementador, ['src/app.js']);
+    assert.deepEqual(res.stdoutJson, res.resultado);
+
+    assert.equal(res.llamadas.length, 2);
+    const [l1, l2] = res.llamadas;
+    assert.equal(valorFlag(l1.argv, '--mode'), 'accept-edits');
+    assert.equal(valorFlag(l1.argv, '--model'), 'gemini-4-hydrogen-high');
+    assert.equal(valorFlag(l1.argv, '--output-format'), 'json');
+    assert.equal(valorFlag(l1.argv, '--print-timeout'), '60m');
+    assert.equal(l1.argv.includes('--conversation'), false);
+    assert.equal(l1.argv.includes('--dangerously-skip-permissions'), false);
+    assert.equal(l1.argv.includes('--json-schema'), false);
+
+    assert.equal(valorFlag(l2.argv, '--model'), 'gemini-4-argon-high');
+    assert.equal(valorFlag(l2.argv, '--json-schema'), RUTA_ESQUEMA);
+    assert.equal(l2.argv.includes('--dangerously-skip-permissions'), false);
+
+    const verifMd = fs.readFileSync(path.join(env.bloque, 'verificacion.md'), 'utf8');
+    assert.equal(verifMd.includes('{{'), false);
+    assert.ok(verifMd.includes(env.bloqueNombre));
+  });
+
+  test('2. una correccion retoma conversaciones y genera hallazgos-r1.md', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'export const ok = false;\n' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS', response: 'r0' },
+        },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('CAMBIOS', {
+              criterios: [
+                { id: 'C1', cumple: true, evidencia: 'ok' },
+                { id: 'C2', cumple: false, evidencia: 'Falla con string vacio' },
+                { id: 'C3', cumple: true, evidencia: 'ok' },
+              ],
+              hallazgos: [
+                {
+                  archivo: 'src/app.js',
+                  linea: 10,
+                  criterio: 'C2',
+                  bloqueante: true,
+                  descripcion: 'Acepta cadena vacia sin rechazar',
+                },
+              ],
+            }),
+          },
+        },
+        {
+          escribir: { 'src/app.js': 'export const ok = true;\n' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS', response: 'r1' },
+        },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('APROBADO'),
+          },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.llamadas.length, 4);
+
+    assert.equal(valorFlag(res.llamadas[2].argv, '--conversation'), 'ci-1');
+    assert.ok(valorFlag(res.llamadas[2].argv, '-p').includes('hallazgos-r1.md'));
+    assert.equal(valorFlag(res.llamadas[3].argv, '--conversation'), 'cv-1');
+    assert.ok(valorFlag(res.llamadas[3].argv, '-p').includes('hallazgos-r1.md'));
+
+    const hallazgosMd = fs.readFileSync(path.join(env.bloque, 'hallazgos-r1.md'), 'utf8');
+    assert.ok(hallazgosMd.includes('Acepta cadena vacia sin rechazar'));
+    assert.ok(hallazgosMd.includes('C2'));
+  });
+
+  test('3. no converge tras 2 correcciones con tres CAMBIOS', (t) => {
+    const pasoCambios = (desc) => ({
+      salida: {
+        conversation_id: 'cv-1',
+        status: 'SUCCESS',
+        structured_output: hacerVeredicto('CAMBIOS', {
+          hallazgos: [{ archivo: 'src/app.js', criterio: 'C1', bloqueante: true, descripcion: desc }],
+        }),
+      },
+    });
+    const env = crearEntorno(t, {
+      ciclo: { maxCorrecciones: 2 },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoCambios('Error ronda 0'),
+        { escribir: { 'src/app.js': 'v1' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoCambios('Error ronda 1'),
+        { escribir: { 'src/app.js': 'v2' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoCambios('Error final ronda 2'),
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'NO_CONVERGE');
+    assert.equal(res.resultado.motivo, 'no aprobo tras 2 correcciones');
+    assert.equal(res.resultado.correcciones, 2);
+    assert.equal(res.llamadas.length, 6);
+    assert.equal(res.resultado.hallazgosPendientes.length, 1);
+    assert.equal(res.resultado.hallazgosPendientes[0].descripcion, 'Error final ronda 2');
+    assert.equal(res.resultado.pruebaFinal, null);
+  });
+
+  test('4. limite maxCorrecciones 0 escala en el primer CAMBIOS con solo 2 llamadas', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { maxCorrecciones: 0 },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('CAMBIOS', {
+              hallazgos: [{ archivo: 'src/app.js', bloqueante: true, descripcion: 'Falla unica' }],
+            }),
+          },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'NO_CONVERGE');
+    assert.equal(res.resultado.motivo, 'no aprobo tras 0 correcciones');
+    assert.equal(res.resultado.correcciones, 0);
+    assert.equal(res.llamadas.length, 2);
+  });
+
+  test('5. APROBADO pero ultimo criterio C3 con cumple false se trata como CAMBIOS', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('APROBADO', {
+              criterios: [
+                { id: 'C1', cumple: true, evidencia: 'ok' },
+                { id: 'C2', cumple: true, evidencia: 'ok' },
+                { id: 'C3', cumple: false, evidencia: 'No paso C3' },
+              ],
+            }),
+          },
+        },
+        { escribir: { 'src/app.js': 'v1' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.llamadas.length, 4);
+    const hallazgosMd = fs.readFileSync(path.join(env.bloque, 'hallazgos-r1.md'), 'utf8');
+    assert.ok(hallazgosMd.includes('- C3: No paso C3'));
+  });
+
+  test('6a. APROBADO con un hallazgo bloqueante se trata como CAMBIOS', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('APROBADO', {
+              hallazgos: [{ archivo: 'src/app.js', bloqueante: true, descripcion: 'Bug critico' }],
+            }),
+          },
+        },
+        { escribir: { 'src/app.js': 'v1' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.llamadas.length, 4);
+  });
+
+  test('6b. APROBADO con solo hallazgo no bloqueante aprueba y lo guarda en detalles', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('APROBADO', {
+              hallazgos: [{ archivo: 'src/app.js', linea: 5, bloqueante: false, descripcion: 'Nombre mejorable' }],
+            }),
+          },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.correcciones, 0);
+    assert.equal(res.llamadas.length, 2);
+    assert.equal(res.resultado.hallazgosPendientes.length, 0);
+    assert.equal(res.resultado.detalles.length, 1);
+    assert.equal(res.resultado.detalles[0].descripcion, 'Nombre mejorable');
+  });
+
+  test('7. verificador aprueba pero comandoPrueba sale con 1 provoca correccion y luego aprueba', (t) => {
+    const env = crearEntorno(t, {
+      banderaInicial: false,
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+        { escribir: { 'src/pasa.flag': 'ok' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.resultado.pruebaFinal.codigo, 0);
+    assert.equal(res.resultado.pruebaFinal.log, 'logs/r1-prueba.log');
+
+    const hallazgosMd = fs.readFileSync(path.join(env.bloque, 'hallazgos-r1.md'), 'utf8');
+    assert.ok(hallazgosMd.includes('termino con codigo 1'));
+  });
+
+  test('8a. faltan criterios se recupera en reintento con --conversation', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('APROBADO', {
+              criterios: [
+                { id: 'C1', cumple: true, evidencia: 'ok' },
+                { id: 'C2', cumple: true, evidencia: 'ok' },
+              ],
+            }),
+          },
+        },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 3);
+    assert.equal(valorFlag(res.llamadas[2].argv, '--conversation'), 'cv-1');
+    assert.ok(valorFlag(res.llamadas[2].argv, '-p').includes('faltan criterios: C3'));
+  });
+
+  test('8b. faltan criterios en reintento escala con VEREDICTO_INVALIDO y motivo exacto', (t) => {
+    const incompleto = {
+      conversation_id: 'cv-1',
+      status: 'SUCCESS',
+      structured_output: hacerVeredicto('APROBADO', {
+        criterios: [
+          { id: 'C1', cumple: true, evidencia: 'ok' },
+          { id: 'C2', cumple: true, evidencia: 'ok' },
+        ],
+      }),
+    };
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: incompleto },
+        { salida: incompleto },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VEREDICTO_INVALIDO');
+    assert.equal(res.resultado.motivo, 'el verificador no devolvio un veredicto valido: faltan criterios: C3');
+    assert.equal(res.llamadas.length, 3);
+  });
+
+  test('9. sin JSON dos veces escala con VEREDICTO_INVALIDO sin JSON', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salidaCruda: 'hola' },
+        { salidaCruda: 'hola' },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VEREDICTO_INVALIDO');
+    assert.equal(res.resultado.motivo, 'el verificador no devolvio un veredicto valido: sin JSON');
+    assert.equal(res.llamadas.length, 3);
+    assert.equal(res.llamadas[2].argv.includes('--conversation'), false);
+    assert.ok(fs.existsSync(path.join(env.bloque, 'logs', 'r0-verificador-reintento.json')));
+  });
+
+  test('10. implementador fuera de permitidos escala y no lanza verificador', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'ok', 'otro/ilegal.js': 'no' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(res.resultado.motivo, 'el implementador modifico archivos fuera de permitidos: otro/ilegal.js');
+    assert.equal(res.llamadas.length, 1);
+  });
+
+  test('11. implementador modifica pruebas del verificador tiene prioridad y escala TOCO_PRUEBAS_VERIFICADOR', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { permitidos: ['src/**', 'tests/**'], pruebasVerificador: 'tests/verif' },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          escribir: { 'tests/verif/caso.test.mjs': 'assert(true)\n' },
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('CAMBIOS', {
+              hallazgos: [{ archivo: 'src/app.js', bloqueante: true, descripcion: 'Falta algo' }],
+            }),
+          },
+        },
+        {
+          escribir: { 'tests/verif/caso.test.mjs': 'assert(false)\n' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'TOCO_PRUEBAS_VERIFICADOR');
+    assert.equal(
+      res.resultado.motivo,
+      'el implementador modifico pruebas del verificador: tests/verif/caso.test.mjs',
+    );
+    assert.equal(res.llamadas.length, 3);
+  });
+
+  test('12a. verificador modifica archivo fuera de pruebasVerificador escala VERIFICADOR_FUERA_DE_CARPETA', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { pruebasVerificador: 'tests/verif' },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          escribir: { 'src/codigo.js': 'editado' },
+          salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(res.resultado.motivo, 'el verificador modifico archivos fuera de su carpeta: src/codigo.js');
+  });
+
+  test('12b. verificador con pruebasVerificador null no puede crear ningun archivo', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { pruebasVerificador: null },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          escribir: { 'tests/verif/extra.js': 'x' },
+          salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(res.resultado.motivo, 'el verificador modifico archivos fuera de su carpeta: tests/verif/extra.js');
+  });
+
+  test('13. implementador hace commit escala con HEAD_CAMBIO', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'v0' },
+          commit: true,
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'HEAD_CAMBIO');
+    assert.ok(res.resultado.motivo.startsWith('HEAD o la rama cambio durante el turno del implementador ('));
+    assert.equal(res.llamadas.length, 1);
+  });
+
+  test('14. implementador devuelve status ERROR sin cuota pero entrega cambios y aprueba', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'export const ok = true;\n' },
+          salida: { conversation_id: 'ci-1', status: 'ERROR', response: 'warning menor en tool' },
+          codigoSalida: 1,
+        },
+        {
+          salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.deepEqual(res.resultado.archivosImplementador, ['src/app.js']);
+  });
+
+  test('15. cuota agotada con status ERROR y RESOURCE_EXHAUSTED escala SIN_CUOTA en 1 llamada', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          salida: { status: 'ERROR', response: 'Error 429 RESOURCE_EXHAUSTED' },
+          codigoSalida: 1,
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.llamadas.length, 1);
+  });
+
+  test('16. validaciones de configuracion fallan con codigo 2, motivo exacto y 0 llamadas a agy', (t) => {
+    // Falta ciclo.json
+    const e1 = crearEntorno(t, { escribirCiclo: false, pasos: [] });
+    const r1 = ejecutarCiclo(e1.bloque, e1.escenario);
+    assert.equal(r1.status, 2);
+    assert.equal(r1.resultado.estado, 'ERROR');
+    assert.equal(r1.resultado.codigo, 'CONFIGURACION');
+    assert.equal(r1.resultado.motivo, `configuracion: falta ciclo.json en ${e1.bloque}`);
+    assert.equal(r1.llamadas.length, 0);
+
+    // instruccion.md sin [MODO EJECUTOR]
+    const e2 = crearEntorno(t, { instruccion: '# Sin prefijo\n', pasos: [] });
+    const r2 = ejecutarCiclo(e2.bloque, e2.escenario);
+    assert.equal(r2.status, 2);
+    assert.equal(r2.resultado.motivo, 'configuracion: instruccion.md no empieza con [MODO EJECUTOR]');
+    assert.equal(r2.llamadas.length, 0);
+
+    // instruccion.md con BOM y espacios antes de [MODO EJECUTOR] es valido
+    const e3 = crearEntorno(t, {
+      instruccion: '\uFEFF   \n[MODO EJECUTOR]\nValido\n',
+      pasos: [
+        { escribir: { 'src/app.js': '1' }, salida: { conversation_id: 'ci', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+    const r3 = ejecutarCiclo(e3.bloque, e3.escenario);
+    assert.equal(r3.status, 0);
+    assert.equal(r3.resultado.estado, 'APROBADO');
+
+    // criterios.md sin ids
+    const e4 = crearEntorno(t, { criterios: 'Sin criterios con id\n', pasos: [] });
+    const r4 = ejecutarCiclo(e4.bloque, e4.escenario);
+    assert.equal(r4.status, 2);
+    assert.equal(r4.resultado.motivo, 'configuracion: criterios.md no tiene criterios con id (- C1: ...)');
+    assert.equal(r4.llamadas.length, 0);
+
+    // criterios.md con ids repetidos
+    const e5 = crearEntorno(t, { criterios: '- C1: uno\n- C2: dos\n- C2: repetido\n', pasos: [] });
+    const r5 = ejecutarCiclo(e5.bloque, e5.escenario);
+    assert.equal(r5.status, 2);
+    assert.equal(r5.resultado.motivo, 'configuracion: ids de criterios repetidos: C2');
+    assert.equal(r5.llamadas.length, 0);
+
+    // permitidos vacio
+    const e6 = crearEntorno(t, { ciclo: { permitidos: [] }, pasos: [] });
+    const r6 = ejecutarCiclo(e6.bloque, e6.escenario);
+    assert.equal(r6.status, 2);
+    assert.equal(r6.resultado.motivo, 'configuracion: falta el campo permitidos');
+    assert.equal(r6.llamadas.length, 0);
+
+    // repo que no es git
+    const noGit = path.join(e6.raiz, 'no-git');
+    fs.mkdirSync(noGit, { recursive: true });
+    const e7 = crearEntorno(t, { ciclo: { repo: noGit }, pasos: [] });
+    const r7 = ejecutarCiclo(e7.bloque, e7.escenario);
+    assert.equal(r7.status, 2);
+    assert.equal(r7.resultado.motivo, `configuracion: repo no es un repositorio git: ${noGit}`);
+    assert.equal(r7.llamadas.length, 0);
+
+    // maxCorrecciones negativo y timeoutMinutos 0
+    const e8 = crearEntorno(t, { ciclo: { maxCorrecciones: -1 }, pasos: [] });
+    const r8 = ejecutarCiclo(e8.bloque, e8.escenario);
+    assert.equal(r8.status, 2);
+    assert.equal(r8.resultado.motivo, 'configuracion: maxCorrecciones debe ser un entero >= 0');
+
+    const e9 = crearEntorno(t, { ciclo: { timeoutMinutos: 0 }, pasos: [] });
+    const r9 = ejecutarCiclo(e9.bloque, e9.escenario);
+    assert.equal(r9.status, 2);
+    assert.equal(r9.resultado.motivo, 'configuracion: timeoutMinutos debe ser un entero > 0');
+  });
+
+  test('17. archivos sucios previos intactos no cuentan y sucio modificado si cuenta', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/base.js': 'modificado por impl\n', 'src/nuevo.js': 'nuevo\n' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+    fs.mkdirSync(path.join(env.repo, 'sucio'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'sucio', 'intacto.js'), 'sucio previo\n', 'utf8');
+    fs.writeFileSync(path.join(env.repo, 'src', 'base.js'), 'sucio previo\n', 'utf8');
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.archivosImplementador, ['src/base.js', 'src/nuevo.js']);
+    assert.equal(res.resultado.archivosImplementador.includes('sucio/intacto.js'), false);
+  });
+
+  test('18. rutas con espacios y tildes se controlan correctamente', (t) => {
+    const rutaEspecial = 'src/carpeta con espacio/señal.js';
+    const envOk = crearEntorno(t, {
+      pasos: [
+        { escribir: { [rutaEspecial]: 'export const s = 1;\n' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+    const rOk = ejecutarCiclo(envOk.bloque, envOk.escenario);
+    assert.equal(rOk.status, 0);
+    assert.deepEqual(rOk.resultado.archivosImplementador, [rutaEspecial]);
+
+    const rutaFuera = 'otro con espacio/señal.js';
+    const envFuera = crearEntorno(t, {
+      pasos: [
+        { escribir: { [rutaFuera]: 'no' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+      ],
+    });
+    const rFuera = ejecutarCiclo(envFuera.bloque, envFuera.escenario);
+    assert.equal(rFuera.status, 1);
+    assert.equal(rFuera.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(rFuera.resultado.motivo, `el implementador modifico archivos fuera de permitidos: ${rutaFuera}`);
+  });
+
+  test('19. CICLO_AGY apunta a archivo inexistente escala con AGY_NO_DISPONIBLE', (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const rutaInexistente = path.join(env.raiz, 'no-existe-agy.mjs');
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_AGY: rutaInexistente });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+
+    const envExe = crearEntorno(t, { pasos: [] });
+    const resExe = ejecutarCiclo(envExe.bloque, envExe.escenario, {
+      CICLO_AGY: path.join(envExe.raiz, 'no-existe.exe'),
+    });
+    assert.equal(resExe.status, 1);
+    assert.equal(resExe.resultado.codigo, 'AGY_NO_DISPONIBLE');
+  });
+
+  test('extra. archivos del bloque dentro del repo no disparan controles de archivos', (t) => {
+    const env = crearEntorno(t, {
+      bloqueEnRepo: true,
+      pasos: [
+        { escribir: { 'src/app.js': 'ok\n' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.archivosImplementador, ['src/app.js']);
+    assert.deepEqual(res.resultado.archivosVerificador, []);
+  });
+
+  test('extra. verificador escribe dentro de pruebasVerificador, guarda .err y aprueba', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { pruebasVerificador: 'tests/verif' },
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'ok\n' },
+          stderr: 'aviso impl\n',
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        {
+          escribir: { 'tests/verif/propia.test.mjs': 'console.log(1);\n' },
+          salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.archivosVerificador, ['tests/verif/propia.test.mjs']);
+    assert.equal(fs.readFileSync(path.join(env.bloque, 'logs', 'r0-implementador.err'), 'utf8'), 'aviso impl\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'logs', 'r0-verificador.err')), false);
+  });
+
+  test('extra. falta conversation_id al retomar escala con SIN_CONVERSACION', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { status: 'SUCCESS' } },
+        {
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('CAMBIOS', {
+              hallazgos: [{ archivo: 'src/app.js', bloqueante: true, descripcion: 'Falta algo' }],
+            }),
+          },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CONVERSACION');
+    assert.equal(res.llamadas.length, 2);
+  });
+
+  test('extra. comandoPrueba falla con maxCorrecciones 0 incluye hallazgo sintetico en hallazgosPendientes', (t) => {
+    const env = crearEntorno(t, {
+      banderaInicial: false,
+      ciclo: { maxCorrecciones: 0 },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'NO_CONVERGE');
+    assert.equal(res.resultado.motivo, 'no aprobo tras 0 correcciones');
+    assert.equal(res.resultado.pruebaFinal.codigo, 1);
+    assert.equal(res.resultado.hallazgosPendientes.length, 1);
+    assert.ok(res.resultado.hallazgosPendientes[0].descripcion.includes('termino con codigo 1'));
+  });
+
+  test('extra. implementador borra archivo rastreado fuera de permitidos escala FUERA_DE_PERMITIDOS', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          borrar: ['verificar.mjs'],
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(res.resultado.motivo, 'el implementador modifico archivos fuera de permitidos: verificar.mjs');
+  });
+
+  test('extra. validaciones adicionales de archivos faltantes y JSON invalido', (t) => {
+    const e1 = crearEntorno(t, { escribirInstruccion: false, pasos: [] });
+    const r1 = ejecutarCiclo(e1.bloque, e1.escenario);
+    assert.equal(r1.status, 2);
+    assert.equal(r1.resultado.motivo, `configuracion: falta instruccion.md en ${e1.bloque}`);
+
+    const e2 = crearEntorno(t, { escribirCriterios: false, pasos: [] });
+    const r2 = ejecutarCiclo(e2.bloque, e2.escenario);
+    assert.equal(r2.status, 2);
+    assert.equal(r2.resultado.motivo, `configuracion: falta criterios.md en ${e2.bloque}`);
+
+    const e3 = crearEntorno(t, { pasos: [] });
+    fs.writeFileSync(path.join(e3.bloque, 'ciclo.json'), '{malformed', 'utf8');
+    const r3 = ejecutarCiclo(e3.bloque, e3.escenario);
+    assert.equal(r3.status, 2);
+    assert.ok(r3.resultado.motivo.startsWith('configuracion: ciclo.json no es JSON valido: '));
+
+    const e4 = crearEntorno(t, { ciclo: { comandoPrueba: '' }, pasos: [] });
+    const r4 = ejecutarCiclo(e4.bloque, e4.escenario);
+    assert.equal(r4.status, 2);
+    assert.equal(r4.resultado.motivo, 'configuracion: falta el campo comandoPrueba');
+  });
+
+  test('r1-1a. comandoPrueba colgado se detiene al vencer limite, mata arbol y dispara correccion', (t) => {
+    const env = crearEntorno(t, {
+      banderaInicial: false,
+      ciclo: { timeoutMinutos: 60, maxCorrecciones: 1 },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+        { escribir: { 'src/pasa.flag': 'ok' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const pidPath = path.join(env.raiz, 'colgado.pid');
+    const scriptColgado = path.join(env.repo, 'colgado.mjs');
+    fs.writeFileSync(
+      scriptColgado,
+      [
+        "import fs from 'node:fs';",
+        `fs.writeFileSync(${JSON.stringify(pidPath)}, String(process.pid), 'utf8');`,
+        "if (fs.existsSync('src/pasa.flag')) { console.log('PASO'); process.exit(0); }",
+        "console.log('ESPERANDO');",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+    gitEn(env.repo, ['add', 'colgado.mjs']);
+    gitEn(env.repo, ['commit', '-m', 'script colgado']);
+
+    const cfgPath = path.join(env.bloque, 'ciclo.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    cfg.comandoPrueba = 'node colgado.mjs';
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    t.after(() => {
+      if (fs.existsSync(pidPath)) {
+        const p = Number.parseInt(fs.readFileSync(pidPath, 'utf8'), 10);
+        if (Number.isInteger(p)) {
+          try {
+            process.kill(p, 'SIGKILL');
+          } catch {
+            // Ya termino
+          }
+        }
+      }
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_TIMEOUT_PRUEBA_MS: '1500' });
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+
+    const hallazgosMd = fs.readFileSync(path.join(env.bloque, 'hallazgos-r1.md'), 'utf8');
+    assert.ok(hallazgosMd.includes('no termino en 60 minutos y se detuvo'));
+
+    const pidColgado = Number.parseInt(fs.readFileSync(pidPath, 'utf8'), 10);
+    assert.ok(Number.isInteger(pidColgado) && pidColgado > 0);
+    assert.throws(() => process.kill(pidColgado, 0), { code: 'ESRCH' });
+  });
+
+  test('r1-1b. comandoPrueba colgado con maxCorrecciones 0 deja pruebaFinal.codigo en null', (t) => {
+    const env = crearEntorno(t, {
+      banderaInicial: false,
+      ciclo: { timeoutMinutos: 25, maxCorrecciones: 0 },
+      pasos: [
+        { escribir: { 'src/app.js': 'v0' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') } },
+      ],
+    });
+
+    const pidPath = path.join(env.raiz, 'colgado0.pid');
+    fs.writeFileSync(
+      path.join(env.repo, 'colgado0.mjs'),
+      [
+        "import fs from 'node:fs';",
+        `fs.writeFileSync(${JSON.stringify(pidPath)}, String(process.pid), 'utf8');`,
+        "console.log('COLGADO_0');",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+    gitEn(env.repo, ['add', 'colgado0.mjs']);
+    gitEn(env.repo, ['commit', '-m', 'script colgado 0']);
+
+    const cfgPath = path.join(env.bloque, 'ciclo.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    cfg.comandoPrueba = 'node colgado0.mjs';
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    t.after(() => {
+      if (fs.existsSync(pidPath)) {
+        const p = Number.parseInt(fs.readFileSync(pidPath, 'utf8'), 10);
+        if (Number.isInteger(p)) {
+          try {
+            process.kill(p, 'SIGKILL');
+          } catch {
+            // Ya termino
+          }
+        }
+      }
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_TIMEOUT_PRUEBA_MS: '1500' });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'NO_CONVERGE');
+    assert.equal(res.resultado.pruebaFinal.codigo, null);
+    assert.equal(res.resultado.hallazgosPendientes.length, 1);
+    assert.ok(
+      res.resultado.hallazgosPendientes[0].descripcion.startsWith(
+        'El verificador aprobo pero `node colgado0.mjs` no termino en 25 minutos y se detuvo. Ultimas lineas:\nCOLGADO_0',
+      ),
+    );
+    const pidColgado = Number.parseInt(fs.readFileSync(pidPath, 'utf8'), 10);
+    assert.throws(() => process.kill(pidColgado, 0), { code: 'ESRCH' });
+  });
+
+  test('r1-2. agy falso que no termina escala con TIEMPO_AGOTADO y motivo con timeoutMinutos + 10', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { timeoutMinutos: 45 },
+      pasos: [{ esperarMs: 30000 }],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_TIMEOUT_AGY_MS: '1500' });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'TIEMPO_AGOTADO');
+    assert.equal(res.resultado.motivo, 'el turno del implementador supero el limite de 55 minutos');
+  });
+
+  test('r1-3. salidaPartida parte caracter multibyte en dos writes y conserva señal y camión', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'ok\n' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        {
+          salidaPartida: {
+            salida: {
+              conversation_id: 'cv-1',
+              status: 'SUCCESS',
+              structured_output: hacerVeredicto('APROBADO', { resumen: 'señal y camión' }),
+            },
+            pausaMs: 60,
+          },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.resumenVerificador, 'señal y camión');
+  });
+
+  test('r1-4. agy borra .git del repo escala con ERROR_INTERNO, exit 1 y escribe resultado.json', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'v0' },
+          borrarRecursivo: ['.git'],
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'ERROR_INTERNO');
+    assert.ok(res.resultado.motivo.startsWith('error interno: '));
+    assert.equal(res.resultado.conversaciones.implementador, 'ci-1');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'resultado.json')), true);
+  });
+
+  test('r1-5. repo sin commits falla configuracion con codigo 2 y 0 llamadas a agy', (t) => {
+    const env = crearEntorno(t, { sinCommits: true, pasos: [] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 2);
+    assert.equal(res.resultado.estado, 'ERROR');
+    assert.equal(res.resultado.codigo, 'CONFIGURACION');
+    assert.equal(res.resultado.motivo, `configuracion: repo sin commits (no hay HEAD): ${env.repo}`);
+    assert.equal(res.llamadas.length, 0);
+  });
+
+  test('r1-6. ignorar excluye rutas de controles y reportes y valida que sea arreglo', (t) => {
+    const envConIgnorar = crearEntorno(t, {
+      ciclo: { ignorar: ['coverage/**'], pruebasVerificador: null },
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'ok\n', 'coverage/x.json': '{}' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        {
+          escribir: { 'coverage/verif.json': '{}' },
+          salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') },
+        },
+      ],
+    });
+    const rOk = ejecutarCiclo(envConIgnorar.bloque, envConIgnorar.escenario);
+    assert.equal(rOk.status, 0);
+    assert.equal(rOk.resultado.estado, 'APROBADO');
+    assert.deepEqual(rOk.resultado.archivosImplementador, ['src/app.js']);
+    assert.deepEqual(rOk.resultado.archivosVerificador, []);
+
+    const envSinIgnorar = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'ok\n', 'coverage/x.json': '{}' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+      ],
+    });
+    const rFail = ejecutarCiclo(envSinIgnorar.bloque, envSinIgnorar.escenario);
+    assert.equal(rFail.status, 1);
+    assert.equal(rFail.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(rFail.resultado.motivo, 'el implementador modifico archivos fuera de permitidos: coverage/x.json');
+
+    for (const malIgnorar of ['coverage', ['']]) {
+      const envInvalido = crearEntorno(t, { ciclo: { ignorar: malIgnorar }, pasos: [] });
+      const rInv = ejecutarCiclo(envInvalido.bloque, envInvalido.escenario);
+      assert.equal(rInv.status, 2);
+      assert.equal(rInv.resultado.codigo, 'CONFIGURACION');
+      assert.equal(rInv.resultado.motivo, 'configuracion: ignorar debe ser un arreglo de globs');
+      assert.equal(rInv.llamadas.length, 0);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Motor por rol, re-verificacion acotada, cuota previa y consumo
+// ---------------------------------------------------------------------------
+
+const RUTA_CLAUDE_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'claude-falso.mjs');
+const MOTIVO_MISMO_MODELO = 'configuracion: el verificador no puede ser el mismo modelo que el implementador';
+const VERIF_CLAUDE = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+
+function leerJsonl(ruta) {
+  if (!fs.existsSync(ruta)) return [];
+  return fs
+    .readFileSync(ruta, 'utf8')
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+}
+
+function salidaClaude({ session = 'sess-v', structured, result = 'ok', error = false, status = null } = {}) {
+  return {
+    type: 'result',
+    subtype: error ? 'error_during_execution' : 'success',
+    is_error: error,
+    api_error_status: status,
+    result,
+    session_id: session,
+    total_cost_usd: 0.2,
+    usage: {
+      input_tokens: 2,
+      cache_creation_input_tokens: 49944,
+      cache_read_input_tokens: 7,
+      output_tokens: 83,
+    },
+    ...(structured ? { structured_output: structured } : {}),
+  };
+}
+
+function pasoImpl(archivo = 'src/app.js', contenido = 'ok\n', conv = 'ci-1') {
+  return { escribir: { [archivo]: contenido }, salida: { conversation_id: conv, status: 'SUCCESS' } };
+}
+
+function pasoVerifAgy(veredicto, conv = 'cv-1') {
+  return { salida: { conversation_id: conv, status: 'SUCCESS', structured_output: veredicto } };
+}
+
+function criteriosVeredicto(estados, evidencia = 'ok') {
+  return Object.entries(estados).map(([id, cumple]) => ({ id, cumple, evidencia: `${evidencia} ${id}` }));
+}
+
+function bucketsUsage({ semanal = 1, cinco = 1, resetSemanal, resetCinco } = {}) {
+  const bucket = (id, window, fraccion, reset) => ({
+    id,
+    window,
+    remaining_fraction: fraccion,
+    ...(reset ? { reset_time: reset } : {}),
+  });
+  return {
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              bucket('gemini-weekly', 'weekly', semanal, resetSemanal),
+              bucket('gemini-5h', '5h', cinco, resetCinco),
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [bucket('claude-weekly', 'weekly', 0.01), bucket('claude-5h', '5h', 0.01)],
+          },
+        ],
+      },
+    },
+  };
+}
+
+function correrMixto(env, { claude, usage, extraEnv = {} } = {}) {
+  const escenarioClaude = path.join(env.raiz, 'claude.json');
+  if (claude) fs.writeFileSync(escenarioClaude, JSON.stringify(claude, null, 2), 'utf8');
+  const usagePath = path.join(env.raiz, 'usage.json');
+  if (usage) fs.writeFileSync(usagePath, JSON.stringify(usage, null, 2), 'utf8');
+  const res = ejecutarCiclo(env.bloque, env.escenario, {
+    CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+    CLAUDE_FALSO_ESCENARIO: escenarioClaude,
+    ...(usage ? { AGY_FALSO_USAGE: usagePath } : {}),
+    ...extraEnv,
+  });
+  return {
+    ...res,
+    llamadasClaude: leerJsonl(`${escenarioClaude}.llamadas.jsonl`),
+    llamadasUsage: leerJsonl(`${env.escenario}.usage.jsonl`),
+  };
+}
+
+describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => {
+  test('N1. validarVeredictoParcial exige solo los ids a revisar e ignora ids desconocidos', () => {
+    const salida = {
+      structured_output: hacerVeredicto('APROBADO', {
+        criterios: [
+          { id: 'C2', cumple: true, evidencia: 'ok' },
+          { id: 'C9', cumple: false, evidencia: 'no existe' },
+        ],
+      }),
+    };
+    const ok = validarVeredictoParcial(salida, ['C2'], ['C1', 'C2', 'C3']);
+    assert.equal(ok.valido, true);
+    assert.deepEqual(ok.veredicto.criterios, [{ id: 'C2', cumple: true, evidencia: 'ok' }]);
+
+    assert.deepEqual(validarVeredictoParcial(salida, ['C1', 'C2'], ['C1', 'C2', 'C3']), {
+      valido: false,
+      motivo: 'faltan criterios: C1',
+    });
+    assert.equal(validarVeredictoParcial(salida, [], ['C1', 'C2', 'C3']).valido, true);
+  });
+
+  test('N2. normalizarSalidaClaude convierte is_error/subtype a status y session_id a conversation_id', () => {
+    const ok = normalizarSalidaClaude(salidaClaude({ session: 's-1', result: 'hola' }));
+    assert.equal(ok.status, 'SUCCESS');
+    assert.equal(ok.conversation_id, 's-1');
+    assert.equal(ok.response, 'hola');
+
+    assert.equal(normalizarSalidaClaude(salidaClaude({ error: true })).status, 'ERROR');
+    assert.equal(
+      normalizarSalidaClaude({ ...salidaClaude(), subtype: 'error_max_turns' }).status,
+      'ERROR',
+    );
+    assert.equal(normalizarSalidaClaude(null), null);
+  });
+
+  test('N3. verificador claude aprueba con argumentos exactos, session_id, consumo y modelos', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'ok\n' },
+          salida: {
+            conversation_id: 'ci-1',
+            status: 'SUCCESS',
+            input_tokens: 10,
+            cache_read_tokens: 5,
+            output_tokens: 3,
+          },
+        },
+      ],
+    });
+    const res = correrMixto(env, {
+      claude: [{ salida: salidaClaude({ structured: hacerVeredicto('APROBADO') }) }],
+    });
+
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 1);
+    assert.equal(res.llamadasClaude.length, 1);
+
+    const { argv, cwd } = res.llamadasClaude[0];
+    assert.equal(cwd, env.repo);
+    assert.equal(valorFlag(argv, '-p'), `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'verificacion.md')} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`);
+    assert.equal(valorFlag(argv, '--model'), 'sonnet');
+    assert.equal(valorFlag(argv, '--effort'), 'high');
+    assert.equal(valorFlag(argv, '--permission-mode'), 'auto');
+    assert.equal(valorFlag(argv, '--output-format'), 'json');
+    assert.ok(valorFlag(argv, '--append-system-prompt').startsWith('Modo ejecutor: te lanzo el script del ciclo verificado.'));
+    assert.equal(argv.includes('--resume'), false);
+    assert.equal(argv.includes('--mode'), false);
+    assert.equal(argv.includes('--conversation'), false);
+    assert.deepEqual(JSON.parse(valorFlag(argv, '--json-schema')), JSON.parse(fs.readFileSync(RUTA_ESQUEMA, 'utf8')));
+
+    assert.deepEqual(res.resultado.conversaciones, { implementador: 'ci-1', verificador: 'sess-v' });
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'agy:gemini-4-hydrogen-high',
+      verificador: 'claude:sonnet@high',
+    });
+    assert.equal(res.resultado.consumo.length, 2);
+    const [filaAgy, filaClaude] = res.resultado.consumo;
+    assert.equal(filaAgy.turno, 'r0-implementador');
+    assert.equal(filaAgy.motor, 'agy');
+    assert.equal(filaAgy.modelo, 'gemini-4-hydrogen-high');
+    assert.equal(filaAgy.effort, null);
+    assert.equal(filaAgy.estado, 'SUCCESS');
+    assert.equal(filaAgy.tokensEntrada, 10);
+    assert.equal(filaAgy.tokensCache, 5);
+    assert.equal(filaAgy.tokensSalida, 3);
+    assert.equal(filaAgy.costoUsd, null);
+    assert.equal(filaClaude.turno, 'r0-verificador');
+    assert.equal(filaClaude.motor, 'claude');
+    assert.equal(filaClaude.modelo, 'sonnet');
+    assert.equal(filaClaude.effort, 'high');
+    assert.equal(filaClaude.estado, 'SUCCESS');
+    assert.equal(filaClaude.tokensEntrada, 49946);
+    assert.equal(filaClaude.tokensCache, 7);
+    assert.equal(filaClaude.tokensSalida, 83);
+    assert.equal(filaClaude.costoUsd, 0.2);
+    assert.equal(typeof filaClaude.duracionSegundos, 'number');
+    assert.ok(fs.existsSync(path.join(env.bloque, 'logs', 'r0-verificador.json')));
+  });
+
+  test('N4. resultado.json conserva los campos de siempre y agrega consumo, cuotaGemini, modelos, parUsado y presupuestoGemini al final', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.deepEqual(Object.keys(res.resultado), [
+      'bloque',
+      'estado',
+      'codigo',
+      'motivo',
+      'correcciones',
+      'criterios',
+      'detalles',
+      'hallazgosPendientes',
+      'resumenVerificador',
+      'archivosImplementador',
+      'archivosVerificador',
+      'pruebaFinal',
+      'conversaciones',
+      'duracionSegundos',
+      'consumo',
+      'cuotaGemini',
+      'modelos',
+      'parUsado',
+      'presupuestoGemini',
+    ]);
+  });
+
+  test('N5. ronda de correccion con verificador claude retoma con --resume y lista solo los criterios fallidos', (t) => {
+    const criterios = ['- C1: Crea la funcion.', '- C2: Valida entrada vacia.', '  Tambien rechaza solo espacios.', '- C3: Pasa la prueba.'].join('\n');
+    const env = crearEntorno(t, {
+      criterios,
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl('src/app.js', 'v0'), pasoImpl('src/otro.js', 'v1')],
+    });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrMixto(env, {
+      claude: [
+        { salida: salidaClaude({ structured: r0 }) },
+        { salida: salidaClaude({ structured: r1 }) },
+      ],
+    });
+
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.llamadasClaude.length, 2);
+
+    const segunda = res.llamadasClaude[1].argv;
+    assert.equal(valorFlag(segunda, '--resume'), 'sess-v');
+    assert.equal(
+      valorFlag(segunda, '-p'),
+      `[MODO EJECUTOR] El implementador corrigio los hallazgos de ${path.join(env.bloque, 'hallazgos-r1.md')}. Lee el archivo ${path.join(env.bloque, 'reverificacion-r1.md')} (UTF-8) y haz la nueva verificacion que pide. Ese archivo es tu unica tarea.`,
+    );
+    assert.ok(valorFlag(segunda, '--json-schema'));
+
+    const md = fs.readFileSync(path.join(env.bloque, 'reverificacion-r1.md'), 'utf8');
+    assert.ok(md.startsWith('[MODO EJECUTOR]'));
+    assert.ok(md.includes(path.join(env.bloque, 'verificacion.md')));
+    assert.ok(md.includes(path.join(env.bloque, 'hallazgos-r1.md')));
+    assert.ok(md.includes('- C2: Valida entrada vacia.\n  Tambien rechaza solo espacios.'));
+    assert.equal(md.includes('- C1:'), false);
+    assert.equal(md.includes('- C3:'), false);
+    assert.ok(md.includes('- `src/otro.js`'));
+    assert.ok(md.includes('node verificar.mjs'));
+
+    assert.deepEqual(
+      res.resultado.criterios.map((c) => [c.id, c.cumple, c.evidencia]),
+      [
+        ['C1', true, 'ok C1'],
+        ['C2', true, 'rehecho C2'],
+        ['C3', true, 'ok C3'],
+      ],
+    );
+  });
+
+  test('N6. reverificacion lista "ninguno" cuando lo que fallo fue la prueba final', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { borrar: ['src/pasa.flag'], salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+        { escribir: { 'src/pasa.flag': 'ok\n' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoVerifAgy(hacerVeredicto('APROBADO', { criterios: [] })),
+      ],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    const md = fs.readFileSync(path.join(env.bloque, 'reverificacion-r1.md'), 'utf8');
+    assert.ok(md.includes('## Criterios a comprobar de nuevo\n\nninguno\n'));
+    assert.equal(res.resultado.criterios.length, 3);
+  });
+
+  test('N7. fusion: r1 reporta solo C2 y aprueba con C1 y C3 heredados de r0', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }, 'r0'),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'r1'), resumen: 'Solo C2.' });
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl('src/app.js', 'v0'), pasoVerifAgy(r0), pasoImpl('src/app.js', 'v1'), pasoVerifAgy(r1)],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(
+      res.resultado.criterios.map((c) => [c.id, c.cumple, c.evidencia]),
+      [
+        ['C1', true, 'r0 C1'],
+        ['C2', true, 'r1 C2'],
+        ['C3', true, 'r0 C3'],
+      ],
+    );
+    assert.equal(res.resultado.resumenVerificador, 'Solo C2.');
+  });
+
+  test('N8. fusion: r1 reporta C2 cumple y C1 roto produce CAMBIOS con los criterios fusionados', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }, 'r0'),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true, C1: false }, 'r1') });
+    const env = crearEntorno(t, {
+      ciclo: { maxCorrecciones: 1 },
+      pasos: [pasoImpl('src/app.js', 'v0'), pasoVerifAgy(r0), pasoImpl('src/app.js', 'v1'), pasoVerifAgy(r1)],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'NO_CONVERGE');
+    assert.deepEqual(
+      res.resultado.criterios.map((c) => [c.id, c.cumple, c.evidencia]),
+      [
+        ['C1', false, 'r1 C1'],
+        ['C2', true, 'r1 C2'],
+        ['C3', true, 'r0 C3'],
+      ],
+    );
+    assert.equal(res.llamadas.length, 4);
+  });
+
+  test('N9. fusion: r1 que omite C2 dos veces escala VEREDICTO_INVALIDO pidiendo el id faltante', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const omite = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C1: true }) });
+    const env = crearEntorno(t, {
+      pasos: [
+        pasoImpl('src/app.js', 'v0'),
+        pasoVerifAgy(r0),
+        pasoImpl('src/app.js', 'v1'),
+        pasoVerifAgy(omite),
+        pasoVerifAgy(omite),
+      ],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'VEREDICTO_INVALIDO');
+    assert.equal(res.resultado.motivo, 'el verificador no devolvio un veredicto valido: faltan criterios: C2');
+    assert.equal(res.llamadas.length, 5);
+    const reintento = valorFlag(res.llamadas[4].argv, '-p');
+    assert.ok(reintento.includes('faltan criterios: C2'));
+    assert.ok(reintento.includes('estos ids: C2'));
+    assert.equal(valorFlag(res.llamadas[4].argv, '--conversation'), 'cv-1');
+  });
+
+  test('N10. configuracion invalida de roles y cuota sale con codigo 2, motivo exacto y sin lanzar agentes', (t) => {
+    const casos = [
+      [{ implementador: 'Gemini-X', verificador: 'gemini-x' }, MOTIVO_MISMO_MODELO],
+      [
+        {
+          implementador: { motor: 'claude', modelo: 'Sonnet', effort: 'low' },
+          verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+        },
+        MOTIVO_MISMO_MODELO,
+      ],
+      [{ verificador: { motor: 'gpt', modelo: 'x' } }, 'configuracion: motor de verificador debe ser agy o claude'],
+      [{ verificador: { motor: 'claude', modelo: '' } }, 'configuracion: modelo de verificador debe ser un texto no vacio'],
+      [
+        { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'extremo' } },
+        'configuracion: effort de verificador debe ser uno de low, medium, high, xhigh, max',
+      ],
+      [
+        { verificador: { motor: 'agy', modelo: 'gemini-4-neon-high', effort: 'high' } },
+        'configuracion: effort de verificador solo vale con motor claude',
+      ],
+      [{ cuotaMinima: 0 }, 'configuracion: cuotaMinima debe ser un numero > 0 y < 1'],
+      [{ cuotaMinima: 1 }, 'configuracion: cuotaMinima debe ser un numero > 0 y < 1'],
+      [{ esperaCuotaMaxMinutos: -1 }, 'configuracion: esperaCuotaMaxMinutos debe ser un entero >= 0'],
+    ];
+    for (const [ciclo, motivo] of casos) {
+      const env = crearEntorno(t, { ciclo, pasos: [] });
+      const res = correrMixto(env);
+      assert.equal(res.status, 2, motivo);
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, motivo);
+      assert.equal(fs.existsSync(`${env.escenario}.llamadas.jsonl`), false);
+      assert.equal(fs.existsSync(`${env.escenario}.usage.jsonl`), false);
+      assert.equal(res.llamadasClaude.length, 0);
+      assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+    }
+  });
+
+  test('N11. ambos roles con claude no llaman a agy y el implementador no lleva json-schema ni effort', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+    });
+    const res = correrMixto(env, {
+      claude: [
+        { escribir: { 'src/app.js': 'ok\n' }, salida: salidaClaude({ session: 'sess-i' }) },
+        { salida: salidaClaude({ structured: hacerVeredicto('APROBADO') }) },
+      ],
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+    const impl = res.llamadasClaude[0].argv;
+    assert.equal(valorFlag(impl, '--model'), 'opus');
+    assert.equal(impl.includes('--effort'), false);
+    assert.equal(impl.includes('--json-schema'), false);
+    assert.equal(res.resultado.conversaciones.implementador, 'sess-i');
+    assert.equal(res.resultado.modelos.implementador, 'claude:opus');
+    assert.equal(res.resultado.consumo[0].effort, null);
+  });
+
+  test('N12. claude sin cuota (is_error y 429) escala SIN_CUOTA tras una sola llamada', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl()],
+    });
+    const res = correrMixto(env, {
+      claude: [{ salida: salidaClaude({ error: true, status: 429, result: 'API Error' }), codigoSalida: 1 }],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota agotada en turno del verificador (r0)');
+    assert.equal(res.llamadasClaude.length, 1);
+    assert.equal(res.resultado.consumo.at(-1).estado, 'ERROR');
+  });
+
+  test('N13. claude sin cuota por texto "hit your limit" escala SIN_CUOTA y un error comun no', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl()],
+    });
+    const res = correrMixto(env, {
+      claude: [{ salida: salidaClaude({ error: true, result: "You've hit your limit" }), codigoSalida: 1 }],
+    });
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+
+    const env2 = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl()],
+    });
+    const res2 = correrMixto(env2, {
+      claude: [
+        { salida: salidaClaude({ error: true, result: 'fallo raro' }), codigoSalida: 1 },
+        { salida: salidaClaude({ error: true, result: 'fallo raro' }), codigoSalida: 1 },
+      ],
+    });
+    assert.equal(res2.resultado.codigo, 'VEREDICTO_INVALIDO');
+    assert.equal(res2.resultado.motivo, 'el verificador no devolvio un veredicto valido: sin JSON');
+  });
+
+  test('N14. CICLO_CLAUDE a un archivo inexistente escala CLAUDE_NO_DISPONIBLE', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl()],
+    });
+    const inexistente = path.join(env.raiz, 'no-existe-claude.mjs');
+    const res = correrMixto(env, { extraEnv: { CICLO_CLAUDE: inexistente } });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'CLAUDE_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      `no se pudo ejecutar claude: CICLO_CLAUDE apunta a un archivo inexistente: ${inexistente}`,
+    );
+  });
+
+  test('N15. cuota semanal por debajo del minimo escala SIN_CUOTA sin lanzar ningun turno', (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const reset = '2099-01-01T00:00:00Z';
+    const res = correrMixto(env, { usage: [bucketsUsage({ semanal: 0.05, resetSemanal: reset })] });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, `cuota semanal de Gemini Models en 5 % (minimo 10 %); se renueva ${reset}`);
+    assert.equal(res.llamadas.length, 0);
+    assert.deepEqual(res.resultado.consumo, []);
+  });
+
+  test('N16. cuota de 5 h baja espera al reset, vuelve a consultar y aprueba', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const reset = new Date(Date.now() + 1500).toISOString();
+    const res = correrMixto(env, {
+      usage: [
+        bucketsUsage({ cinco: 0.05, resetCinco: reset }),
+        bucketsUsage({ cinco: 0.5, resetCinco: reset }),
+      ],
+      extraEnv: { CICLO_POLL_CUOTA_MS: '150' },
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 2);
+    assert.match(res.stderr, /cuota de 5 h en 5 %: espero hasta /);
+    assert.equal(res.resultado.cuotaGemini.inicio.cincoHoras, 0.05);
+    assert.equal(res.resultado.cuotaGemini.fin.cincoHoras, 0.5);
+  });
+
+  test('N17. cuota de 5 h exactamente en cuotaMinima sigue sin esperar', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { cuotaMinima: 0.25 },
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const res = correrMixto(env, {
+      usage: [bucketsUsage({ semanal: 0.25, cinco: 0.25, resetCinco: '2099-01-01T00:00:00Z' })],
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.stderr.includes('espero hasta'), false);
+  });
+
+  test('N18. reset mas alla de esperaCuotaMaxMinutos escala SIN_CUOTA de una vez', (t) => {
+    const env = crearEntorno(t, { ciclo: { esperaCuotaMaxMinutos: 1 }, pasos: [] });
+    const reset = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const res = correrMixto(env, { usage: [bucketsUsage({ cinco: 0.05, resetCinco: reset })] });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(
+      res.resultado.motivo,
+      `cuota de 5 h de Gemini Models en 5 % (minimo 10 %); se renueva ${reset}, mas alla de la espera maxima de 1 minutos`,
+    );
+    assert.equal(res.llamadas.length, 0);
+  });
+
+  test('N19. 5 h baja sin reset_time valido y esperaCuotaMaxMinutos 0 escala SIN_CUOTA sin esperar', (t) => {
+    const env = crearEntorno(t, { ciclo: { esperaCuotaMaxMinutos: 0 }, pasos: [] });
+    const res = correrMixto(env, { usage: [bucketsUsage({ cinco: 0.05 })] });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(
+      res.resultado.motivo,
+      'cuota de 5 h de Gemini Models en 5 % (minimo 10 %) tras esperar 0 minutos',
+    );
+    assert.equal(res.llamadas.length, 0);
+  });
+
+  test('N20. agy usage que falla no detiene el ciclo: avisa y aprueba con cuotaGemini en null', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const res = correrMixto(env, { usage: [{ fallar: true }] });
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 2);
+    assert.ok(res.stderr.includes('no se pudo leer la cuota (agy usage termino con codigo 1); sigo sin revisar'));
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+  });
+
+  test('N21. cuotaGemini guarda las fracciones del inicio y del fin del ciclo y usage no cuenta como llamada', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const res = correrMixto(env, {
+      usage: [
+        bucketsUsage({ semanal: 0.565, cinco: 0.311 }),
+        bucketsUsage({ semanal: 0.56, cinco: 0.3 }),
+        bucketsUsage({ semanal: 0.5, cinco: 0.25 }),
+      ],
+    });
+    assert.equal(res.status, 0);
+    assert.deepEqual(res.resultado.cuotaGemini, {
+      inicio: { semanal: 0.565, cincoHoras: 0.311 },
+      fin: { semanal: 0.5, cincoHoras: 0.25 },
+    });
+    assert.equal(res.llamadas.length, 2);
+    assert.equal(res.llamadasUsage.length, 3);
+    assert.deepEqual(res.llamadasUsage[0].argv, ['usage', '--output-format', 'json']);
+  });
+
+  test('N22. para un modelo claude- en agy se revisa el grupo de Claude y GPT', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: 'claude-sonnet-5-5-high' },
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const res = correrMixto(env, { usage: [bucketsUsage({ semanal: 1, cinco: 1 })] });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(
+      res.resultado.motivo,
+      'cuota semanal de Claude and GPT models en 1 % (minimo 10 %); se renueva en fecha desconocida',
+    );
+    assert.equal(res.llamadas.length, 1);
+  });
+
+  test('N23. costoUsd de turnos claude retomados es el de cada invocacion, no el acumulado de la sesion', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl('src/app.js', 'v0'), pasoImpl('src/app.js', 'v1')],
+    });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }) });
+    const conCosto = (structured, total) => ({ ...salidaClaude({ structured }), total_cost_usd: total });
+    const res = correrMixto(env, {
+      claude: [
+        { salida: conCosto(r0, 0.2788271) },
+        { salida: conCosto(r1, 0.3282874) },
+      ],
+    });
+    assert.equal(res.status, 0);
+    const costos = res.resultado.consumo.filter((f) => f.motor === 'claude').map((f) => f.costoUsd);
+    assert.equal(costos.length, 2);
+    assert.equal(costos[0], 0.2788271);
+    assert.equal(costos[1], 0.0494603);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Presupuesto diario de Gemini y par de respaldo
+// ---------------------------------------------------------------------------
+
+const DIA_MS = 86400000;
+// Mediodia local: la fecha no depende de la zona horaria de la maquina.
+const AHORA = new Date(2026, 11, 3, 12, 0, 0).getTime();
+const HOY = '2026-12-03';
+const RESET = new Date(AHORA + 4 * DIA_MS).toISOString();
+const RESPALDO = {
+  implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+};
+const MODELOS_PRINCIPAL = { implementador: 'agy:gemini-4-hydrogen-high', verificador: 'agy:gemini-4-argon-high' };
+const MODELOS_RESPALDO = { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@high' };
+
+function lecturaCuota({ semanal = 0.55, cinco = 1, reset = RESET } = {}) {
+  return {
+    ok: true,
+    grupo: 'Gemini Models',
+    semanal: { fraccion: semanal, reset },
+    cincoHoras: cinco === null ? null : { fraccion: cinco, reset: null },
+  };
+}
+
+function evaluar(opciones = {}) {
+  const { ahoraMs = AHORA, reserva = 0.15, minima = 0.1, estadoDia = null, ...lectura } = opciones;
+  return evaluarPresupuestoGemini({ lectura: lecturaCuota(lectura), ahoraMs, reserva, minima, estadoDia });
+}
+
+function estadoDe(extras = {}) {
+  return { fecha: HOY, reset: RESET, inicioDia: 0.55, diasRestantes: 4, ...extras };
+}
+
+function casiIgual(real, esperado) {
+  assert.ok(Math.abs(real - esperado) < 1e-12, `${real} no es ${esperado}`);
+}
+
+// Escribe el estado en una linea: si el script lo reescribiera, cambiaria el texto.
+function sembrarEstado(raiz, estado) {
+  const ruta = rutaEstadoPrueba(raiz);
+  fs.mkdirSync(path.dirname(ruta), { recursive: true });
+  const texto = typeof estado === 'string' ? estado : JSON.stringify(estado);
+  fs.writeFileSync(ruta, texto, 'utf8');
+  return { ruta, texto };
+}
+
+function envAhora(ahoraMs = AHORA) {
+  return { CICLO_AHORA_MS: String(ahoraMs) };
+}
+
+const pasoClaudeImpl = (contenido = 'ok\n') => ({
+  escribir: { 'src/app.js': contenido },
+  salida: salidaClaude({ session: 'sess-i' }),
+});
+const pasoClaudeVerif = (veredicto = hacerVeredicto('APROBADO')) => ({
+  salida: salidaClaude({ structured: veredicto }),
+});
+const pasosAgyOk = () => [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))];
+
+describe('evaluarPresupuestoGemini', () => {
+  test('P1. evaluarPresupuestoGemini crea el estado del dia con la fecha local y los dias redondeados hacia arriba', () => {
+    assert.deepEqual(evaluar().estadoDia, estadoDe());
+    const dias = (desfaseMs) => evaluar({ reset: new Date(AHORA + desfaseMs).toISOString() }).estadoDia.diasRestantes;
+    assert.equal(dias(4 * DIA_MS), 4);
+    assert.equal(dias(4 * DIA_MS + 1), 5);
+    assert.equal(dias(DIA_MS), 1);
+    assert.equal(dias(DIA_MS + 1), 2);
+    assert.equal(dias(1), 1);
+    assert.equal(dias(0), 1);
+    assert.equal(dias(-3 * DIA_MS), 1);
+  });
+
+  test('P2. evaluarPresupuestoGemini devuelve el mismo estado hasta que cambia la fecha local o el reset', () => {
+    const previo = estadoDe();
+    const ultimoMs = new Date(2026, 11, 3, 23, 59, 59, 999).getTime();
+    assert.equal(evaluar({ estadoDia: previo, semanal: 0.5, ahoraMs: ultimoMs }).estadoDia, previo);
+
+    const medianoche = new Date(2026, 11, 4, 0, 0, 0, 0).getTime();
+    const otroDia = evaluar({ estadoDia: previo, semanal: 0.5, ahoraMs: medianoche });
+    assert.equal(otroDia.estadoDia.fecha, '2026-12-04');
+    assert.equal(otroDia.estadoDia.inicioDia, 0.5);
+
+    const otroReset = new Date(AHORA + 7 * DIA_MS).toISOString();
+    const renovada = evaluar({ estadoDia: previo, semanal: 1, reset: otroReset });
+    assert.deepEqual(renovada.estadoDia, { fecha: HOY, reset: otroReset, inicioDia: 1, diasRestantes: 7 });
+  });
+
+  test('P3. evaluarPresupuestoGemini usa respaldo con la cuota de 5 h bajo el minimo, antes que la reserva', () => {
+    const r = evaluar({ cinco: 0.099, semanal: 0.05 });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cuota de 5 h de Gemini en 9.9 % (minimo 10 %)');
+    assert.deepEqual([r.presupuestoDia, r.gastadoHoy, r.disponible], [null, null, null]);
+    assert.equal(r.estadoDia.inicioDia, 0.05);
+
+    assert.equal(evaluar({ cinco: 0.1 }).usarRespaldo, false);
+    assert.equal(evaluar({ cinco: null }).usarRespaldo, false);
+  });
+
+  test('P4. evaluarPresupuestoGemini usa respaldo cuando la cuota semanal esta en la reserva exacta o debajo', () => {
+    const exacta = evaluar({ semanal: 0.15 });
+    assert.equal(exacta.usarRespaldo, true);
+    assert.equal(exacta.disponible, 0);
+    assert.equal(exacta.motivo, 'cuota semanal de Gemini en 15 %, dentro de la reserva de 15 % para revisar PR');
+    assert.deepEqual([exacta.presupuestoDia, exacta.gastadoHoy], [null, null]);
+
+    const debajo = evaluar({ semanal: 0.2, reserva: 0.3 });
+    assert.equal(debajo.motivo, 'cuota semanal de Gemini en 20 %, dentro de la reserva de 30 % para revisar PR');
+
+    const encima = evaluar({ semanal: 0.151 });
+    assert.equal(encima.usarRespaldo, false);
+    casiIgual(encima.disponible, 0.001);
+  });
+
+  test('P5. evaluarPresupuestoGemini sin fecha de reset valida deja presupuesto y gasto en null', () => {
+    for (const reset of [null, 'pronto']) {
+      const r = evaluar({ reset });
+      assert.equal(r.estadoDia.diasRestantes, null);
+      assert.equal(r.usarRespaldo, false);
+      assert.deepEqual([r.presupuestoDia, r.gastadoHoy], [null, null]);
+      casiIgual(r.disponible, 0.4);
+    }
+  });
+
+  test('P6. evaluarPresupuestoGemini agota el presupuesto cuando el gasto lo iguala exactamente', () => {
+    const exacto = evaluar({ estadoDia: estadoDe(), semanal: 0.45 });
+    casiIgual(exacto.presupuestoDia, 0.1);
+    casiIgual(exacto.gastadoHoy, 0.1);
+    casiIgual(exacto.disponible, 0.3);
+    assert.equal(exacto.usarRespaldo, true);
+    assert.equal(exacto.motivo, 'presupuesto diario de Gemini agotado: gastado hoy 10 % de 10 %');
+
+    const antes = evaluar({ estadoDia: estadoDe(), semanal: 0.451 });
+    assert.equal(antes.usarRespaldo, false);
+    assert.equal(antes.motivo, 'presupuesto diario de Gemini: gastado hoy 9.9 % de 10 %');
+
+    // 0.35 - 0.25 queda por debajo de (0.35 - 0.15) / 2 solo por el redondeo binario.
+    const redondeo = evaluar({ estadoDia: estadoDe({ inicioDia: 0.35, diasRestantes: 2 }), semanal: 0.25 });
+    assert.equal(redondeo.usarRespaldo, true);
+  });
+
+  test('P7. evaluarPresupuestoGemini sin cuota semanal no usa respaldo y conserva el estado recibido', () => {
+    const previo = estadoDe();
+    const r = evaluarPresupuestoGemini({
+      lectura: { ok: true, semanal: null, cincoHoras: { fraccion: 0.01, reset: null } },
+      ahoraMs: AHORA,
+      reserva: 0.15,
+      minima: 0.1,
+      estadoDia: previo,
+    });
+    assert.equal(r.usarRespaldo, false);
+    assert.equal(r.estadoDia, previo);
+    assert.deepEqual([r.presupuestoDia, r.gastadoHoy, r.disponible], [null, null, null]);
+  });
+});
+
+describe('Par de respaldo en el ciclo completo', () => {
+  test('R1. respaldo o reservaRevision invalidos salen con codigo 2, motivo exacto y sin lanzar nada', (t) => {
+    const noObjeto = 'configuracion: respaldo debe ser un objeto con implementador y verificador';
+    const reserva = 'configuracion: reservaRevision debe ser un numero > 0 y < 1';
+    const { implementador, verificador } = RESPALDO;
+    const casos = [
+      [{ respaldo: null }, noObjeto],
+      [{ respaldo: 'sonnet' }, noObjeto],
+      [{ respaldo: [] }, noObjeto],
+      [{ respaldo: { verificador } }, 'configuracion: falta el campo respaldo.implementador'],
+      [{ respaldo: { implementador } }, 'configuracion: falta el campo respaldo.verificador'],
+      [
+        { respaldo: { implementador, verificador: { motor: 'claude', modelo: '' } } },
+        'configuracion: modelo de respaldo.verificador debe ser un texto no vacio',
+      ],
+      [
+        { respaldo: { implementador: { motor: 'gpt', modelo: 'x' }, verificador } },
+        'configuracion: motor de respaldo.implementador debe ser agy o claude',
+      ],
+      [
+        { respaldo: { implementador: 'opus', verificador } },
+        'configuracion: respaldo.implementador debe usar motor claude',
+      ],
+      [
+        { respaldo: { implementador, verificador: { motor: 'agy', modelo: 'x' } } },
+        'configuracion: respaldo.verificador debe usar motor claude',
+      ],
+      [
+        { respaldo: { implementador: { motor: 'claude', modelo: 'Sonnet' }, verificador } },
+        'configuracion: el verificador de respaldo no puede ser el mismo modelo que el implementador de respaldo',
+      ],
+      ...[0, 1, -0.1, 1.5, '0.2', null].map((valor) => [{ reservaRevision: valor }, reserva]),
+    ];
+    for (const [ciclo, motivo] of casos) {
+      const env = crearEntorno(t, { ciclo, pasos: [] });
+      const res = correrMixto(env);
+      assert.equal(res.status, 2, motivo);
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, motivo);
+      assert.equal(res.resultado.parUsado, null);
+      assert.equal(res.resultado.presupuestoGemini, null);
+      assert.equal(res.llamadas.length + res.llamadasClaude.length + res.llamadasUsage.length, 0);
+    }
+  });
+
+  test('R2. presupuesto agotado corre r0 y la correccion con el respaldo sin reescribir el estado', (t) => {
+    const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: [] });
+    const estado = sembrarEstado(env.raiz, estadoDe());
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }) });
+    const res = correrMixto(env, {
+      claude: [pasoClaudeImpl('v0'), pasoClaudeVerif(r0), pasoClaudeImpl('v1'), pasoClaudeVerif(r1)],
+      usage: [bucketsUsage({ semanal: 0.45, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    const motivo = 'presupuesto diario de Gemini agotado: gastado hoy 10 % de 10 %';
+
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasClaude.length, 4);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['opus', 'sonnet', 'opus', 'sonnet']);
+    assert.ok(res.stderr.includes(`uso el par de respaldo: ${motivo}\n`));
+    assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(Object.keys(res.resultado.presupuestoGemini), ['presupuestoDia', 'gastadoHoy', 'disponible', 'motivo']);
+    assert.equal(res.resultado.presupuestoGemini.motivo, motivo);
+    casiIgual(res.resultado.presupuestoGemini.presupuestoDia, 0.1);
+    assert.equal(fs.readFileSync(estado.ruta, 'utf8'), estado.texto);
+  });
+
+  test('R3. cuota de 5 h baja usa el respaldo sin esperar la renovacion', (t) => {
+    const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: [] });
+    const res = correrMixto(env, {
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      usage: [bucketsUsage({ cinco: 0.05, resetCinco: '2099-01-01T00:00:00Z' })],
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.ok(res.stderr.includes('uso el par de respaldo: cuota de 5 h de Gemini en 5 % (minimo 10 %)\n'));
+    assert.equal(res.stderr.includes('espero hasta'), false);
+  });
+
+  test('R3b. la minima de la cuota de 5 h para elegir el par es cuotaMinima, con el limite exacto', (t) => {
+    const ciclo = { respaldo: RESPALDO, cuotaMinima: 0.3 };
+    const bajo = crearEntorno(t, { ciclo, pasos: [] });
+    const conRespaldo = correrMixto(bajo, {
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      usage: [bucketsUsage({ cinco: 0.299 })],
+    });
+    assert.equal(conRespaldo.resultado.parUsado, 'respaldo');
+    assert.equal(
+      conRespaldo.resultado.presupuestoGemini.motivo,
+      'cuota de 5 h de Gemini en 29.9 % (minimo 30 %)',
+    );
+
+    const justo = crearEntorno(t, { ciclo, pasos: pasosAgyOk() });
+    const conPrincipal = correrMixto(justo, { usage: [bucketsUsage({ cinco: 0.3 })] });
+    assert.equal(conPrincipal.status, 0);
+    assert.equal(conPrincipal.resultado.parUsado, 'principal');
+    assert.equal(conPrincipal.llamadas.length, 2);
+  });
+
+  test('R4. cuota semanal dentro de reservaRevision usa el respaldo en vez de escalar SIN_CUOTA', (t) => {
+    const casos = [
+      [{}, 0.05, 'cuota semanal de Gemini en 5 %, dentro de la reserva de 15 % para revisar PR'],
+      [{ reservaRevision: 0.3 }, 0.3, 'cuota semanal de Gemini en 30 %, dentro de la reserva de 30 % para revisar PR'],
+    ];
+    for (const [extra, semanal, motivo] of casos) {
+      const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO, ...extra }, pasos: [] });
+      const res = correrMixto(env, {
+        claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+        usage: [bucketsUsage({ semanal, resetSemanal: RESET })],
+        extraEnv: envAhora(),
+      });
+      assert.equal(res.status, 0, motivo);
+      assert.equal(res.llamadas.length, 0);
+      assert.equal(res.resultado.presupuestoGemini.motivo, motivo);
+    }
+  });
+
+  test('R5. con presupuesto disponible corre el principal y guarda el estado, tambien sobre un JSON roto', (t) => {
+    for (const previo of [null, '{roto', '{"fecha":"2026-12-03"}']) {
+      const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: pasosAgyOk() });
+      if (previo !== null) sembrarEstado(env.raiz, previo);
+      const res = correrMixto(env, {
+        usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+        extraEnv: envAhora(),
+      });
+      assert.equal(res.status, 0);
+      assert.equal(res.llamadas.length, 2);
+      assert.equal(res.llamadasClaude.length, 0);
+      assert.equal(res.resultado.parUsado, 'principal');
+      assert.deepEqual(res.resultado.modelos, MODELOS_PRINCIPAL);
+      assert.equal(res.resultado.presupuestoGemini.motivo, 'presupuesto diario de Gemini: gastado hoy 0 % de 10 %');
+      assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')), estadoDe());
+    }
+  });
+
+  test('R6. un estado que no se puede escribir no detiene el bloque', (t) => {
+    const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: pasosAgyOk() });
+    fs.mkdirSync(rutaEstadoPrueba(env.raiz), { recursive: true });
+    const res = correrMixto(env);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.ok(res.stderr.includes('no se pudo guardar el estado de la cuota en '));
+    assert.deepEqual(fs.readdirSync(path.join(env.raiz, 'estado')), ['cuota-gemini.json']);
+  });
+
+  test('R7. si agy usage falla corre el principal, lo dice en el log y no evalua', (t) => {
+    const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: pasosAgyOk() });
+    const res = correrMixto(env, { usage: [{ fallar: true }] });
+    assert.equal(res.status, 0);
+    assert.equal(res.llamadas.length, 2);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.resultado.presupuestoGemini, null);
+    assert.ok(
+      res.stderr.includes(
+        'presupuesto de Gemini: no se pudo leer la cuota (agy usage termino con codigo 1); uso el par principal\n',
+      ),
+    );
+    assert.equal(fs.existsSync(rutaEstadoPrueba(env.raiz)), false);
+  });
+
+  test('R8. con un principal sin agy el respaldo se ignora y no se evalua nada', (t) => {
+    const principal = { implementador: { motor: 'claude', modelo: 'haiku' }, verificador: VERIF_CLAUDE };
+    const env = crearEntorno(t, { ciclo: { ...principal, respaldo: RESPALDO } });
+    const res = correrMixto(env, { claude: [pasoClaudeImpl(), pasoClaudeVerif()] });
+    assert.equal(res.status, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.resultado.presupuestoGemini, null);
+    assert.equal(valorFlag(res.llamadasClaude[0].argv, '--model'), 'haiku');
+    assert.equal(fs.existsSync(rutaEstadoPrueba(env.raiz)), false);
+  });
+
+  test('R9. el principal elegido no cambia y la cuota semanal baja en la correccion escala SIN_CUOTA', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const env = crearEntorno(t, { ciclo: { respaldo: RESPALDO }, pasos: [pasoImpl(), pasoVerifAgy(r0)] });
+    const res = correrMixto(env, {
+      usage: [
+        bucketsUsage({ semanal: 0.55, resetSemanal: RESET }),
+        bucketsUsage({ semanal: 0.55, resetSemanal: RESET }),
+        bucketsUsage({ semanal: 0.05, resetSemanal: RESET }),
+      ],
+      extraEnv: envAhora(),
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, `cuota semanal de Gemini Models en 5 % (minimo 10 %); se renueva ${RESET}`);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.llamadas.length, 2);
+    assert.equal(res.llamadasClaude.length, 0);
+  });
+});
+
+describe('Modo --presupuesto', () => {
+  function crearPresupuesto(t, usage) {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-presupuesto-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const usagePath = path.join(raiz, 'usage.json');
+    fs.writeFileSync(usagePath, JSON.stringify(usage), 'utf8');
+    const correr = (args = [], ahoraMs = AHORA) => {
+      const res = spawnSync(process.execPath, [RUTA_CICLO, '--presupuesto', ...args], {
+        encoding: 'utf8',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          CICLO_AGY: RUTA_AGY_FALSO,
+          AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
+          AGY_FALSO_USAGE: usagePath,
+          CICLO_ESTADO_CUOTA: rutaEstadoPrueba(raiz),
+          ...envAhora(ahoraMs),
+        },
+      });
+      return { status: res.status, salida: JSON.parse(res.stdout) };
+    };
+    return { raiz, usagePath, correr };
+  }
+
+  test('B1. --presupuesto imprime los campos, usa la reserva 0.15 y conserva el estado del dia', (t) => {
+    const env = crearPresupuesto(t, [
+      bucketsUsage({ semanal: 0.55, cinco: 0.8, resetSemanal: RESET }),
+      bucketsUsage({ semanal: 0.45, cinco: 0.8, resetSemanal: RESET }),
+    ]);
+    const primera = env.correr();
+    assert.equal(primera.status, 0);
+    assert.deepEqual(Object.keys(primera.salida), [
+      'semanal',
+      'cincoHoras',
+      'reset',
+      'reserva',
+      'presupuestoDia',
+      'gastadoHoy',
+      'disponible',
+      'usarRespaldo',
+      'motivo',
+    ]);
+    assert.deepEqual(
+      [primera.salida.semanal, primera.salida.cincoHoras, primera.salida.reset, primera.salida.reserva],
+      [0.55, 0.8, RESET, 0.15],
+    );
+    assert.equal(primera.salida.usarRespaldo, false);
+
+    const segunda = env.correr();
+    assert.equal(segunda.salida.usarRespaldo, true);
+    assert.equal(segunda.salida.motivo, 'presupuesto diario de Gemini agotado: gastado hoy 10 % de 10 %');
+    assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')), estadoDe());
+
+    // Al dia siguiente (segun CICLO_AHORA_MS) el estado empieza de nuevo.
+    const manana = env.correr([], AHORA + DIA_MS);
+    assert.equal(manana.salida.gastadoHoy, 0);
+    assert.equal(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')).fecha, '2026-12-04');
+  });
+
+  test('B2. --presupuesto aplica la reserva dada y la minima 0.1 de la cuota de 5 h', (t) => {
+    const env = crearPresupuesto(t, [
+      bucketsUsage({ semanal: 0.55, resetSemanal: RESET }),
+      bucketsUsage({ semanal: 0.55, cinco: 0.099, resetSemanal: RESET }),
+    ]);
+    const conReserva = env.correr(['--reserva', '0.55']);
+    assert.equal(conReserva.status, 0);
+    assert.equal(conReserva.salida.reserva, 0.55);
+    assert.equal(
+      conReserva.salida.motivo,
+      'cuota semanal de Gemini en 55 %, dentro de la reserva de 55 % para revisar PR',
+    );
+    assert.equal(env.correr().salida.motivo, 'cuota de 5 h de Gemini en 9.9 % (minimo 10 %)');
+  });
+
+  test('B3. --presupuesto sale con 1 y el motivo si agy usage falla', (t) => {
+    const env = crearPresupuesto(t, [{ fallar: true }]);
+    const res = env.correr();
+    assert.equal(res.status, 1);
+    assert.deepEqual(res.salida, { error: 'agy usage termino con codigo 1' });
+    assert.equal(fs.existsSync(rutaEstadoPrueba(env.raiz)), false);
+  });
+
+  test('B4. --presupuesto con reserva invalida sale con 2 sin consultar agy', (t) => {
+    const env = crearPresupuesto(t, [bucketsUsage()]);
+    for (const args of [['--reserva', '0'], ['--reserva', '1'], ['--reserva', 'abc'], ['--reserva']]) {
+      const res = env.correr(args);
+      assert.equal(res.status, 2, args.join(' '));
+      assert.deepEqual(res.salida, { error: 'configuracion: reservaRevision debe ser un numero > 0 y < 1' });
+    }
+    const raro = env.correr(['--reserva=0.2']);
+    assert.equal(raro.status, 2);
+    assert.deepEqual(raro.salida, { error: 'configuracion: argumento no reconocido: --reserva=0.2' });
+    assert.equal(fs.existsSync(`${env.usagePath}.n`), false);
+  });
+});

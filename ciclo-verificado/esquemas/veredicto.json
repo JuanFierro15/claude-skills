@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "properties": {
+    "veredicto": { "type": "string", "enum": ["APROBADO", "CAMBIOS"] },
+    "criterios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "cumple": { "type": "boolean" },
+          "evidencia": { "type": "string" }
+        },
+        "required": ["id", "cumple", "evidencia"]
+      }
+    },
+    "hallazgos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "archivo": { "type": "string" },
+          "linea": { "type": "integer" },
+          "criterio": { "type": "string" },
+          "bloqueante": { "type": "boolean" },
+          "descripcion": { "type": "string" }
+        },
+        "required": ["archivo", "bloqueante", "descripcion"]
+      }
+    },
+    "resumen": { "type": "string" }
+  },
+  "required": ["veredicto", "criterios", "hallazgos", "resumen"]
+}

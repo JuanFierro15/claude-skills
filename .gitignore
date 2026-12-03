@@ -1,0 +1,7 @@
+# Solo se versionan las skills propias de Juan; las demas las instala otra herramienta
+/*
+!/.gitignore
+!/ciclo-verificado/
+!/planificacion-por-etapas/
+/ciclo-verificado/estado/
+*.bak*

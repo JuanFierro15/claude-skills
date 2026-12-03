@@ -1,0 +1,1899 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const MARCADOR_BORRADO = '<borrado>';
+const REGEX_CUOTA = /quota|cuota|RESOURCE_EXHAUSTED|rate.?limit/i;
+const REGEX_CUOTA_CLAUDE = /usage limit|hit your limit|limit reached|rate.?limit|quota/i;
+const REGEX_CRITERIO_ID = /^\s*-\s+(C\d+):/;
+const EFFORTS_CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max'];
+const CUOTA_MINIMA_DEFECTO = 0.1;
+const ESPERA_CUOTA_MAX_MINUTOS_DEFECTO = 300;
+const RESERVA_REVISION_DEFECTO = 0.15;
+const MOTIVO_RESERVA_INVALIDA = 'configuracion: reservaRevision debe ser un numero > 0 y < 1';
+const MS_POR_DIA = 86400000;
+const TEXTO_MODO_EJECUTOR_CLAUDE =
+  'Modo ejecutor: te lanzo el script del ciclo verificado. Haz solo la tarea del mensaje. No delegues: no lances agy, subagentes, workflows ni otras sesiones. Git solo para leer: nada de commit, push, merge, rebase, reset, checkout, switch, stash ni worktree. No preguntes ni esperes respuesta. Modifica solo los archivos que la tarea permite y cierra todo servidor que levantes. Las reglas de delegacion y orquestacion de tus instrucciones globales no aplican aqui.';
+
+const RUTA_SCRIPT = fileURLToPath(import.meta.url);
+const RAIZ_SKILL = path.resolve(path.dirname(RUTA_SCRIPT), '..');
+const RUTA_PLANTILLA_VERIFICADOR = path.join(RAIZ_SKILL, 'plantillas', 'verificador.md');
+const RUTA_ESQUEMA_VEREDICTO = path.join(RAIZ_SKILL, 'esquemas', 'veredicto.json');
+const RUTA_ESTADO_CUOTA_DEFECTO = path.join(RAIZ_SKILL, 'estado', 'cuota-gemini.json');
+
+function esObjetoPlano(valor) {
+  return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
+}
+
+function normalizarRuta(ruta) {
+  return ruta.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function quitarBom(texto) {
+  return texto.charCodeAt(0) === 0xfeff ? texto.slice(1) : texto;
+}
+
+/**
+ * Extrae las rutas afectadas de la salida de `git status --porcelain=v1 -z -uall`.
+ * Incluye rutas nuevas y viejas en renombres (R) y copias (C).
+ */
+export function parsearPorcelain(salida) {
+  const texto = Buffer.isBuffer(salida) ? salida.toString('utf8') : String(salida ?? '');
+  const tokens = texto.split('\0');
+  const rutas = [];
+  const vistas = new Set();
+
+  const agregar = (rutaCruda) => {
+    if (!rutaCruda) return;
+    const norm = normalizarRuta(rutaCruda);
+    if (!vistas.has(norm)) {
+      vistas.add(norm);
+      rutas.push(norm);
+    }
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entrada = tokens[i];
+    if (!entrada || entrada.length < 4) continue;
+    const x = entrada[0];
+    const y = entrada[1];
+    agregar(entrada.slice(3));
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      i += 1;
+      if (i < tokens.length && tokens[i]) {
+        agregar(tokens[i]);
+      }
+    }
+  }
+  return rutas;
+}
+
+function compilarSegmentoGlob(seg) {
+  let regexStr = '^';
+  for (let i = 0; i < seg.length; i += 1) {
+    const ch = seg[i];
+    if (ch === '*') {
+      while (i + 1 < seg.length && seg[i + 1] === '*') i += 1;
+      regexStr += '.*';
+    } else if (ch === '?') {
+      regexStr += '.';
+    } else {
+      regexStr += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  regexStr += '$';
+  return new RegExp(regexStr);
+}
+
+/**
+ * Evalua si una ruta relativa coincide con un patron glob (sensible a mayusculas).
+ * Soporta `**` (0 o mas segmentos), `*` (texto sin `/`) y `?` (1 caracter sin `/`).
+ */
+export function coincideGlob(patron, ruta) {
+  if (typeof patron !== 'string' || typeof ruta !== 'string') return false;
+  const patNorm = normalizarRuta(patron);
+  const rutaNorm = normalizarRuta(ruta);
+  if (!patNorm || !rutaNorm) return false;
+
+  const patSegs = [];
+  for (const s of patNorm.split('/')) {
+    if (s === '**' && patSegs[patSegs.length - 1] === '**') continue;
+    patSegs.push(s);
+  }
+  const rutaSegs = rutaNorm.split('/');
+  const m = patSegs.length;
+  const n = rutaSegs.length;
+  const segmentRegex = patSegs.map((s) => (s === '**' ? null : compilarSegmentoGlob(s)));
+  const memo = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(null));
+
+  function match(i, j) {
+    if (memo[i][j] !== null) return memo[i][j];
+    let res = false;
+    if (i === m && j === n) {
+      res = true;
+    } else if (i < m) {
+      if (patSegs[i] === '**') {
+        const esFinalConPrefijo = i === m - 1 && i > 0;
+        if (esFinalConPrefijo) {
+          res = j < n;
+        } else {
+          res = match(i + 1, j) || (j < n && match(i, j + 1));
+        }
+      } else if (j < n && segmentRegex[i].test(rutaSegs[j])) {
+        res = match(i + 1, j + 1);
+      }
+    }
+    memo[i][j] = res;
+    return res;
+  }
+
+  return match(0, 0);
+}
+
+/**
+ * Devuelve true si la ruta coincide con al menos un glob de la lista.
+ */
+export function coincideAlgunGlob(ruta, globs) {
+  return Array.isArray(globs) && globs.some((g) => coincideGlob(g, ruta));
+}
+
+/**
+ * Devuelve true si `ruta` es igual a `carpeta` o esta dentro de ella (`<carpeta>/...`).
+ */
+export function estaEnCarpeta(ruta, carpeta) {
+  if (!carpeta || typeof ruta !== 'string') return false;
+  const rutaNorm = normalizarRuta(ruta);
+  const carpetaNorm = normalizarRuta(carpeta).replace(/\/+$/, '');
+  if (!carpetaNorm) return false;
+  return rutaNorm === carpetaNorm || rutaNorm.startsWith(`${carpetaNorm}/`);
+}
+
+/**
+ * Calcula las rutas cuyo estado o sha1 difiere entre dos instantaneas del arbol.
+ */
+export function diferenciaInstantaneas(antes, despues) {
+  const todas = new Set([...antes.keys(), ...despues.keys()]);
+  const cambiadas = [];
+  for (const ruta of todas) {
+    if (antes.get(ruta) !== despues.get(ruta)) {
+      cambiadas.push(ruta);
+    }
+  }
+  cambiadas.sort();
+  return cambiadas;
+}
+
+function encontrarFinObjetoJson(texto, inicio) {
+  let profundidad = 0;
+  let enCadena = false;
+  let escapado = false;
+
+  for (let i = inicio; i < texto.length; i += 1) {
+    const ch = texto[i];
+    if (enCadena) {
+      if (escapado) {
+        escapado = false;
+      } else if (ch === '\\') {
+        escapado = true;
+      } else if (ch === '"') {
+        enCadena = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      enCadena = true;
+    } else if (ch === '{') {
+      profundidad += 1;
+    } else if (ch === '}') {
+      profundidad -= 1;
+      if (profundidad === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Parsea la salida de stdout de agy intentando primero todo el texto y luego
+ * el ultimo bloque que empiece con `{` y parsee como objeto JSON.
+ */
+export function parsearSalidaAgy(stdout) {
+  if (typeof stdout !== 'string') return null;
+  const limpio = stdout.trim();
+  if (!limpio) return null;
+
+  try {
+    const directo = JSON.parse(limpio);
+    if (esObjetoPlano(directo)) return directo;
+  } catch {
+    // Seguir buscando el ultimo bloque JSON
+  }
+
+  let ultimo = null;
+  let i = 0;
+  while (i < stdout.length) {
+    if (stdout[i] !== '{') {
+      i += 1;
+      continue;
+    }
+    const fin = encontrarFinObjetoJson(stdout, i);
+    if (fin !== -1) {
+      const candidato = stdout.slice(i, fin + 1);
+      try {
+        const parsed = JSON.parse(candidato);
+        if (esObjetoPlano(parsed)) {
+          ultimo = parsed;
+          i = fin + 1;
+          continue;
+        }
+      } catch {
+        // Ignorar bloque no valido
+      }
+    }
+    i += 1;
+  }
+  return ultimo;
+}
+
+function extraerObjetoVeredicto(salidaAgy) {
+  if (!esObjetoPlano(salidaAgy)) return null;
+  if (salidaAgy.structured_output !== undefined && salidaAgy.structured_output !== null) {
+    if (esObjetoPlano(salidaAgy.structured_output)) return salidaAgy.structured_output;
+    if (typeof salidaAgy.structured_output === 'string') {
+      return parsearSalidaAgy(salidaAgy.structured_output);
+    }
+    return null;
+  }
+  if (esObjetoPlano(salidaAgy.response)) return salidaAgy.response;
+  if (typeof salidaAgy.response === 'string') return parsearSalidaAgy(salidaAgy.response);
+  return null;
+}
+
+function validarVeredictoCore(salidaAgy, requeridos, conocidos) {
+  const obj = extraerObjetoVeredicto(salidaAgy);
+  if (!obj) {
+    return { valido: false, motivo: 'sin JSON' };
+  }
+  if (
+    (obj.veredicto !== 'APROBADO' && obj.veredicto !== 'CAMBIOS') ||
+    !Array.isArray(obj.criterios) ||
+    !Array.isArray(obj.hallazgos)
+  ) {
+    return { valido: false, motivo: 'veredicto ausente o invalido' };
+  }
+
+  const porId = new Map();
+  for (const item of obj.criterios) {
+    if (esObjetoPlano(item) && typeof item.id === 'string' && typeof item.cumple === 'boolean') {
+      porId.set(item.id, {
+        id: item.id,
+        cumple: item.cumple,
+        evidencia: typeof item.evidencia === 'string' ? item.evidencia : '',
+      });
+    }
+  }
+
+  const faltantes = requeridos.filter((id) => !porId.has(id));
+  if (faltantes.length > 0) {
+    return { valido: false, motivo: `faltan criterios: ${faltantes.join(', ')}` };
+  }
+
+  const criterios = conocidos.filter((id) => porId.has(id)).map((id) => porId.get(id));
+  const hallazgos = obj.hallazgos.map((h) => {
+    const item = {
+      archivo: typeof h?.archivo === 'string' ? h.archivo : '',
+      criterio: typeof h?.criterio === 'string' ? h.criterio : '',
+      bloqueante: Boolean(h?.bloqueante),
+      descripcion: typeof h?.descripcion === 'string' ? h.descripcion : '',
+    };
+    if (Number.isInteger(h?.linea) && h.linea > 0) {
+      item.linea = h.linea;
+    }
+    return item;
+  });
+
+  return {
+    valido: true,
+    veredicto: {
+      veredicto: obj.veredicto,
+      criterios,
+      hallazgos,
+      resumen: typeof obj.resumen === 'string' ? obj.resumen : '',
+    },
+  };
+}
+
+/**
+ * Valida que la salida de agy contenga un veredicto valido cubriendo todos los ids esperados.
+ */
+export function validarVeredicto(salidaAgy, criteriosEsperados) {
+  return validarVeredictoCore(salidaAgy, criteriosEsperados, criteriosEsperados);
+}
+
+/**
+ * Valida el veredicto de una re-verificacion acotada: exige solo los ids a revisar
+ * y conserva, de los criterios reportados, los que estan en `criteriosConocidos`
+ * (los ids desconocidos se ignoran).
+ */
+export function validarVeredictoParcial(salidaAgy, idsARevisar, criteriosConocidos) {
+  return validarVeredictoCore(salidaAgy, idsARevisar, criteriosConocidos);
+}
+
+/**
+ * Calcula la decision efectiva del ciclo a partir de un veredicto valido.
+ */
+export function decidirVeredicto(veredicto) {
+  if (veredicto.veredicto === 'CAMBIOS') return 'CAMBIOS';
+  if (veredicto.criterios.some((c) => c.cumple === false)) return 'CAMBIOS';
+  if (veredicto.hallazgos.some((h) => h.bloqueante === true)) return 'CAMBIOS';
+  return 'APROBADO';
+}
+
+function formatearHallazgo(h) {
+  const partes = [];
+  if (h.archivo) {
+    const ubicacion = Number.isInteger(h.linea) && h.linea > 0 ? `${h.archivo}:${h.linea}` : h.archivo;
+    partes.push(`\`${ubicacion}\``);
+  }
+  if (h.criterio) {
+    partes.push(`(${h.criterio})`);
+  }
+  const prefijo = partes.join(' ');
+  return prefijo ? `- ${prefijo}: ${h.descripcion}` : `- ${h.descripcion}`;
+}
+
+/**
+ * Construye el contenido de `hallazgos-r<n>.md` omitiendo secciones vacias.
+ */
+export function generarHallazgosMd({ ronda, permitidos, pruebasVerificador, criterios, hallazgos }) {
+  const globsTexto = permitidos.map((g) => `\`${g}\``).join(', ');
+  const reglaPruebas = pruebasVerificador ? ` No modifiques \`${pruebasVerificador}\`.` : '';
+  const bloques = [
+    `[MODO EJECUTOR]\n\n# Hallazgos de la verificación (ronda ${ronda})\n\nCorrige solo esto. Archivos permitidos: ${globsTexto}.${reglaPruebas}`,
+  ];
+
+  const criteriosFallidos = (criterios ?? []).filter((c) => c.cumple === false);
+  if (criteriosFallidos.length > 0) {
+    const lineas = criteriosFallidos.map((c) => `- ${c.id}: ${c.evidencia}`);
+    bloques.push(`## Criterios que no se cumplen\n${lineas.join('\n')}`);
+  }
+
+  const bloqueantes = (hallazgos ?? []).filter((h) => h.bloqueante === true);
+  if (bloqueantes.length > 0) {
+    bloques.push(`## Hallazgos bloqueantes\n${bloqueantes.map(formatearHallazgo).join('\n')}`);
+  }
+
+  const detalles = (hallazgos ?? []).filter((h) => !h.bloqueante);
+  if (detalles.length > 0) {
+    bloques.push(`## Detalles (corrige solo si es barato)\n${detalles.map(formatearHallazgo).join('\n')}`);
+  }
+
+  return `${bloques.join('\n\n')}\n`;
+}
+
+/**
+ * Genera el contenido de `verificacion.md` a partir de la plantilla del verificador.
+ */
+export function generarVerificacionMd({
+  plantilla,
+  bloque,
+  rutaInstruccion,
+  pruebasVerificador,
+  permitidos,
+  comandoPrueba,
+  criteriosContenido,
+}) {
+  const reglaArchivos = pruebasVerificador
+    ? `No modificas ningún archivo fuera de \`${pruebasVerificador}\`. Ahí puedes crear tus propias pruebas para comprobar los criterios y los casos que pueden fallar.`
+    : 'No modificas ningún archivo del repositorio: solo lees y ejecutas.';
+
+  const mapa = {
+    BLOQUE: bloque,
+    INSTRUCCION: rutaInstruccion,
+    REGLA_ARCHIVOS: reglaArchivos,
+    PERMITIDOS: permitidos.map((g) => `\`${g}\``).join(', '),
+    COMANDO_PRUEBA: comandoPrueba,
+    CRITERIOS: quitarBom(criteriosContenido).trimEnd(),
+  };
+
+  const resultado = plantilla.replace(
+    /\{\{(BLOQUE|INSTRUCCION|REGLA_ARCHIVOS|PERMITIDOS|COMANDO_PRUEBA|CRITERIOS)\}\}/g,
+    (_, clave) => mapa[clave],
+  );
+
+  if (resultado.includes('{{')) {
+    throw new Error('configuracion: la plantilla del verificador tiene marcadores sin reemplazar');
+  }
+  return resultado;
+}
+
+/**
+ * Extrae los ids de criterios (- C1: ...) y detecta repetidos.
+ */
+export function extraerIdsCriterios(criteriosContenido) {
+  const lineas = quitarBom(criteriosContenido).split(/\r?\n/);
+  const ids = [];
+  const vistos = new Set();
+  const repetidos = [];
+  const repetidosSet = new Set();
+
+  for (const linea of lineas) {
+    const m = linea.match(REGEX_CRITERIO_ID);
+    if (!m) continue;
+    const id = m[1];
+    if (vistos.has(id)) {
+      if (!repetidosSet.has(id)) {
+        repetidosSet.add(id);
+        repetidos.push(id);
+      }
+    } else {
+      vistos.add(id);
+      ids.push(id);
+    }
+  }
+  return { ids, repetidos };
+}
+
+/**
+ * Devuelve, por id, el texto completo del criterio: la linea `- Cn:` y las lineas
+ * con sangria que la siguen.
+ */
+export function extraerTextoCriterios(criteriosContenido) {
+  const lineas = quitarBom(criteriosContenido).split(/\r?\n/);
+  const textos = new Map();
+  let actual = null;
+  for (const linea of lineas) {
+    const m = linea.match(REGEX_CRITERIO_ID);
+    if (m) {
+      actual = m[1];
+      if (!textos.has(actual)) textos.set(actual, [linea.trimEnd()]);
+      else actual = null;
+    } else if (actual && /^\s+\S/.test(linea)) {
+      textos.get(actual).push(linea.trimEnd());
+    } else {
+      actual = null;
+    }
+  }
+  return new Map([...textos].map(([id, partes]) => [id, partes.join('\n')]));
+}
+
+/**
+ * Genera `reverificacion-r<n>.md`: la re-verificacion acotada de una ronda de correccion.
+ */
+export function generarReverificacionMd({
+  ronda,
+  rutaVerificacion,
+  rutaHallazgos,
+  criteriosARevisar,
+  archivosCambiados,
+  comandoPrueba,
+}) {
+  const listaCriterios =
+    criteriosARevisar.length > 0 ? criteriosARevisar.map((c) => c.texto).join('\n') : 'ninguno';
+  const listaArchivos =
+    archivosCambiados.length > 0 ? archivosCambiados.map((a) => `- \`${a}\``).join('\n') : 'ninguno';
+  return `[MODO EJECUTOR]
+
+# Re-verificacion acotada (ronda ${ronda})
+
+Las reglas de \`${rutaVerificacion}\` siguen vigentes. El implementador corrigio los hallazgos de \`${rutaHallazgos}\`.
+
+## Criterios a comprobar de nuevo
+
+${listaCriterios}
+
+## Archivos que el implementador cambio en esta ronda
+
+${listaArchivos}
+
+## Tareas
+
+1. Comprueba de nuevo, con pruebas reales, solo los criterios de la lista de arriba.
+2. Revisa el diff de los archivos cambiados y, si la correccion rompio otro criterio, incluyelo en \`criterios\` con \`cumple: false\` y agrega un hallazgo bloqueante.
+3. Confirma que se corrigieron los hallazgos bloqueantes.
+4. Corre el comando de prueba: \`${comandoPrueba}\`
+
+## Respuesta
+
+El mismo formato JSON de siempre, pero en \`criterios\` van solo los criterios que comprobaste en esta ronda.
+`;
+}
+
+function ejecutarGit(repo, args) {
+  return spawnSync('git', ['-C', repo, ...args], {
+    encoding: 'buffer',
+    windowsHide: true,
+    maxBuffer: 50 * 1024 * 1024,
+  });
+}
+
+/**
+ * Normaliza `implementador` / `verificador` de ciclo.json: un texto (modelo de agy)
+ * o un objeto { motor, modelo, effort }.
+ */
+function parsearRol(valor, campo) {
+  if (typeof valor === 'string') {
+    if (valor.trim().length === 0) return { ok: false, motivo: `configuracion: falta el campo ${campo}` };
+    return { ok: true, rol: { motor: 'agy', modelo: valor, effort: null } };
+  }
+  if (!esObjetoPlano(valor)) {
+    return { ok: false, motivo: `configuracion: falta el campo ${campo}` };
+  }
+  const motor = valor.motor === undefined ? 'agy' : valor.motor;
+  if (motor !== 'agy' && motor !== 'claude') {
+    return { ok: false, motivo: `configuracion: motor de ${campo} debe ser agy o claude` };
+  }
+  if (typeof valor.modelo !== 'string' || valor.modelo.trim().length === 0) {
+    return { ok: false, motivo: `configuracion: modelo de ${campo} debe ser un texto no vacio` };
+  }
+  let effort = null;
+  if (valor.effort !== undefined && valor.effort !== null) {
+    if (motor !== 'claude') {
+      return { ok: false, motivo: `configuracion: effort de ${campo} solo vale con motor claude` };
+    }
+    if (!EFFORTS_CLAUDE.includes(valor.effort)) {
+      return {
+        ok: false,
+        motivo: `configuracion: effort de ${campo} debe ser uno de ${EFFORTS_CLAUDE.join(', ')}`,
+      };
+    }
+    effort = valor.effort;
+  }
+  return { ok: true, rol: { motor, modelo: valor.modelo, effort } };
+}
+
+function etiquetaRol(rol) {
+  return rol.motor === 'claude'
+    ? `claude:${rol.modelo}${rol.effort ? `@${rol.effort}` : ''}`
+    : `agy:${rol.modelo}`;
+}
+
+function etiquetasPar(par) {
+  return {
+    implementador: etiquetaRol(par.implementador),
+    verificador: etiquetaRol(par.verificador),
+  };
+}
+
+function mismoModelo({ implementador, verificador }) {
+  return (
+    implementador.motor === verificador.motor &&
+    implementador.modelo.toLowerCase() === verificador.modelo.toLowerCase()
+  );
+}
+
+function esFraccionValida(valor) {
+  return typeof valor === 'number' && valor > 0 && valor < 1;
+}
+
+/**
+ * Valida el par de respaldo de ciclo.json: dos roles con motor claude y distinto modelo.
+ */
+function parsearRespaldo(valor) {
+  if (!esObjetoPlano(valor)) {
+    return { ok: false, motivo: 'configuracion: respaldo debe ser un objeto con implementador y verificador' };
+  }
+  const par = {};
+  for (const campo of ['implementador', 'verificador']) {
+    const nombre = `respaldo.${campo}`;
+    const rol = parsearRol(valor[campo], nombre);
+    if (!rol.ok) return rol;
+    if (rol.rol.motor !== 'claude') {
+      return { ok: false, motivo: `configuracion: ${nombre} debe usar motor claude` };
+    }
+    par[campo] = rol.rol;
+  }
+  if (mismoModelo(par)) {
+    return {
+      ok: false,
+      motivo: 'configuracion: el verificador de respaldo no puede ser el mismo modelo que el implementador de respaldo',
+    };
+  }
+  return { ok: true, par };
+}
+
+function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
+  const archivos = ['ciclo.json', 'instruccion.md', 'criterios.md'];
+  for (const nombre of archivos) {
+    const ruta = path.join(bloqueDir, nombre);
+    if (!fs.existsSync(ruta) || !fs.statSync(ruta).isFile()) {
+      return { ok: false, motivo: `configuracion: falta ${nombre} en ${bloqueDir}` };
+    }
+  }
+
+  let cfg;
+  try {
+    const crudo = quitarBom(fs.readFileSync(path.join(bloqueDir, 'ciclo.json'), 'utf8'));
+    cfg = JSON.parse(crudo);
+    if (!esObjetoPlano(cfg)) {
+      return { ok: false, motivo: 'configuracion: ciclo.json no es JSON valido: debe ser un objeto' };
+    }
+  } catch (err) {
+    return { ok: false, motivo: `configuracion: ciclo.json no es JSON valido: ${err.message}` };
+  }
+
+  for (const campo of ['repo', 'comandoPrueba']) {
+    if (typeof cfg[campo] !== 'string' || cfg[campo].trim().length === 0) {
+      return { ok: false, motivo: `configuracion: falta el campo ${campo}` };
+    }
+  }
+
+  const roles = {};
+  for (const campo of ['implementador', 'verificador']) {
+    const rol = parsearRol(cfg[campo], campo);
+    if (!rol.ok) return { ok: false, motivo: rol.motivo };
+    roles[campo] = rol.rol;
+  }
+  if (mismoModelo(roles)) {
+    return {
+      ok: false,
+      motivo: 'configuracion: el verificador no puede ser el mismo modelo que el implementador',
+    };
+  }
+
+  if (
+    !Array.isArray(cfg.permitidos) ||
+    cfg.permitidos.length === 0 ||
+    cfg.permitidos.some((p) => typeof p !== 'string' || p.trim().length === 0)
+  ) {
+    return { ok: false, motivo: 'configuracion: falta el campo permitidos' };
+  }
+
+  let maxCorrecciones = 2;
+  if (cfg.maxCorrecciones !== undefined) {
+    if (!Number.isInteger(cfg.maxCorrecciones) || cfg.maxCorrecciones < 0) {
+      return { ok: false, motivo: 'configuracion: maxCorrecciones debe ser un entero >= 0' };
+    }
+    maxCorrecciones = cfg.maxCorrecciones;
+  }
+
+  let timeoutMinutos = 60;
+  if (cfg.timeoutMinutos !== undefined) {
+    if (!Number.isInteger(cfg.timeoutMinutos) || cfg.timeoutMinutos <= 0) {
+      return { ok: false, motivo: 'configuracion: timeoutMinutos debe ser un entero > 0' };
+    }
+    timeoutMinutos = cfg.timeoutMinutos;
+  }
+
+  let respaldo = null;
+  if (cfg.respaldo !== undefined) {
+    const parseado = parsearRespaldo(cfg.respaldo);
+    if (!parseado.ok) return { ok: false, motivo: parseado.motivo };
+    respaldo = parseado.par;
+  }
+
+  let reservaRevision = RESERVA_REVISION_DEFECTO;
+  if (cfg.reservaRevision !== undefined) {
+    if (!esFraccionValida(cfg.reservaRevision)) {
+      return { ok: false, motivo: MOTIVO_RESERVA_INVALIDA };
+    }
+    reservaRevision = cfg.reservaRevision;
+  }
+
+  let cuotaMinima = CUOTA_MINIMA_DEFECTO;
+  if (cfg.cuotaMinima !== undefined) {
+    if (!esFraccionValida(cfg.cuotaMinima)) {
+      return { ok: false, motivo: 'configuracion: cuotaMinima debe ser un numero > 0 y < 1' };
+    }
+    cuotaMinima = cfg.cuotaMinima;
+  }
+
+  let esperaCuotaMaxMinutos = ESPERA_CUOTA_MAX_MINUTOS_DEFECTO;
+  if (cfg.esperaCuotaMaxMinutos !== undefined) {
+    if (!Number.isInteger(cfg.esperaCuotaMaxMinutos) || cfg.esperaCuotaMaxMinutos < 0) {
+      return { ok: false, motivo: 'configuracion: esperaCuotaMaxMinutos debe ser un entero >= 0' };
+    }
+    esperaCuotaMaxMinutos = cfg.esperaCuotaMaxMinutos;
+  }
+
+  let pruebasVerificador = null;
+  if (cfg.pruebasVerificador !== undefined && cfg.pruebasVerificador !== null) {
+    if (typeof cfg.pruebasVerificador !== 'string') {
+      return { ok: false, motivo: 'configuracion: pruebasVerificador debe ser texto o null' };
+    }
+    const norm = normalizarRuta(cfg.pruebasVerificador.trim()).replace(/\/+$/, '');
+    pruebasVerificador = norm || null;
+  }
+
+  let ignorar = [];
+  if (cfg.ignorar !== undefined) {
+    if (
+      !Array.isArray(cfg.ignorar) ||
+      cfg.ignorar.some((p) => typeof p !== 'string' || p.trim().length === 0)
+    ) {
+      return { ok: false, motivo: 'configuracion: ignorar debe ser un arreglo de globs' };
+    }
+    ignorar = cfg.ignorar;
+  }
+
+  const instruccionCruda = fs.readFileSync(path.join(bloqueDir, 'instruccion.md'), 'utf8');
+  if (!quitarBom(instruccionCruda).trimStart().startsWith('[MODO EJECUTOR]')) {
+    return { ok: false, motivo: 'configuracion: instruccion.md no empieza con [MODO EJECUTOR]' };
+  }
+
+  const criteriosContenido = fs.readFileSync(path.join(bloqueDir, 'criterios.md'), 'utf8');
+  const { ids, repetidos } = extraerIdsCriterios(criteriosContenido);
+  if (ids.length === 0) {
+    return { ok: false, motivo: 'configuracion: criterios.md no tiene criterios con id (- C1: ...)' };
+  }
+  if (repetidos.length > 0) {
+    return { ok: false, motivo: `configuracion: ids de criterios repetidos: ${repetidos.join(', ')}` };
+  }
+
+  const repoAbs = path.resolve(cfg.repo);
+  if (!fs.existsSync(repoAbs) || !fs.statSync(repoAbs).isDirectory()) {
+    return { ok: false, motivo: `configuracion: repo no es un repositorio git: ${cfg.repo}` };
+  }
+  const topRes = ejecutarGit(repoAbs, ['rev-parse', '--show-toplevel']);
+  if (topRes.error || topRes.status !== 0) {
+    return { ok: false, motivo: `configuracion: repo no es un repositorio git: ${cfg.repo}` };
+  }
+  const headRes = ejecutarGit(repoAbs, ['rev-parse', 'HEAD']);
+  if (headRes.error || headRes.status !== 0) {
+    return { ok: false, motivo: `configuracion: repo sin commits (no hay HEAD): ${cfg.repo}` };
+  }
+
+  const rutaInstruccion = path.join(bloqueDir, 'instruccion.md');
+  const plantilla = fs.readFileSync(RUTA_PLANTILLA_VERIFICADOR, 'utf8');
+  let verificacionMd;
+  try {
+    verificacionMd = generarVerificacionMd({
+      plantilla,
+      bloque: bloqueNombre,
+      rutaInstruccion,
+      pruebasVerificador,
+      permitidos: cfg.permitidos,
+      comandoPrueba: cfg.comandoPrueba,
+      criteriosContenido,
+    });
+  } catch (err) {
+    return { ok: false, motivo: err.message };
+  }
+
+  return {
+    ok: true,
+    config: {
+      repo: repoAbs,
+      implementador: roles.implementador,
+      verificador: roles.verificador,
+      respaldo,
+      reservaRevision,
+      cuotaMinima,
+      esperaCuotaMaxMinutos,
+      permitidos: cfg.permitidos,
+      ignorar,
+      pruebasVerificador,
+      comandoPrueba: cfg.comandoPrueba,
+      maxCorrecciones,
+      timeoutMinutos,
+      criteriosIds: ids,
+      criteriosTextos: extraerTextoCriterios(criteriosContenido),
+      verificacionMd,
+    },
+  };
+}
+
+function calcularRutaExcluidaBloque(repo, bloqueDir) {
+  const repoReal = fs.realpathSync.native(repo);
+  const bloqueReal = fs.realpathSync.native(bloqueDir);
+  const rel = path.relative(repoReal, bloqueReal);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  return normalizarRuta(rel).replace(/\/+$/, '');
+}
+
+function estaEnCarpetaSistema(ruta, carpeta) {
+  if (!carpeta) return false;
+  if (process.platform === 'win32') {
+    return estaEnCarpeta(ruta.toLowerCase(), carpeta.toLowerCase());
+  }
+  return estaEnCarpeta(ruta, carpeta);
+}
+
+function leerHead(repo) {
+  const shaRes = ejecutarGit(repo, ['rev-parse', 'HEAD']);
+  const refRes = ejecutarGit(repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (shaRes.status !== 0 || refRes.status !== 0) {
+    throw new Error('No se pudo leer HEAD del repositorio git');
+  }
+  return {
+    sha: shaRes.stdout.toString('utf8').trim(),
+    ref: refRes.stdout.toString('utf8').trim(),
+  };
+}
+
+function hashArchivoEnDisco(rutaAbs) {
+  try {
+    const st = fs.lstatSync(rutaAbs);
+    if (st.isFile()) {
+      return createHash('sha1').update(fs.readFileSync(rutaAbs)).digest('hex');
+    }
+    if (st.isSymbolicLink()) {
+      return `symlink:${createHash('sha1').update(fs.readlinkSync(rutaAbs)).digest('hex')}`;
+    }
+    if (st.isDirectory()) {
+      return '<dir>';
+    }
+    return MARCADOR_BORRADO;
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+      return MARCADOR_BORRADO;
+    }
+    throw err;
+  }
+}
+
+function tomarInstantanea(repo, rutaExcluidaBloque, globsIgnorar = []) {
+  const res = ejecutarGit(repo, ['status', '--porcelain=v1', '-z', '-uall']);
+  if (res.error || res.status !== 0) {
+    throw new Error('No se pudo ejecutar git status');
+  }
+  const rutas = parsearPorcelain(res.stdout);
+  const mapa = new Map();
+  for (const ruta of rutas) {
+    if (estaEnCarpetaSistema(ruta, rutaExcluidaBloque)) continue;
+    if (coincideAlgunGlob(ruta, globsIgnorar)) continue;
+    mapa.set(ruta, hashArchivoEnDisco(path.join(repo, ruta)));
+  }
+  return mapa;
+}
+
+function resolverComando(nombreEnv, comandoDefecto, args) {
+  const valor = process.env[nombreEnv];
+  if (!valor) {
+    return { ok: true, cmd: comandoDefecto, args };
+  }
+  if (/\.(mjs|js|cjs)$/i.test(valor)) {
+    if (!fs.existsSync(valor)) {
+      return { ok: false, motivo: `${nombreEnv} apunta a un archivo inexistente: ${valor}` };
+    }
+    return { ok: true, cmd: process.execPath, args: [valor, ...args] };
+  }
+  const pareceRuta = path.isAbsolute(valor) || valor.includes('/') || valor.includes('\\');
+  if (pareceRuta && !fs.existsSync(valor)) {
+    return { ok: false, motivo: `${nombreEnv} apunta a un archivo inexistente: ${valor}` };
+  }
+  return { ok: true, cmd: valor, args };
+}
+
+function resolverComandoAgy(argsAgy) {
+  return resolverComando('CICLO_AGY', 'agy', argsAgy);
+}
+
+function resolverComandoClaude(argsClaude) {
+  return resolverComando('CICLO_CLAUDE', 'claude', argsClaude);
+}
+
+function resolverLimiteMs(nombreEnv, minutos) {
+  const crudo = process.env[nombreEnv];
+  if (crudo !== undefined && crudo !== '') {
+    const ms = Number(crudo);
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.min(Math.floor(ms), 2147483647);
+    }
+  }
+  return Math.min(minutos * 60 * 1000, 2147483647);
+}
+
+function matarArbolProceso(child) {
+  if (!child || child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  } else {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Ignorar si ya termino
+    }
+  }
+}
+
+function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let combinada = '';
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+    let forceTimer = null;
+
+    const finalizar = (resultado) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (forceTimer) clearTimeout(forceTimer);
+      resolve(resultado);
+    };
+
+    let child;
+    try {
+      const opciones = { shell, cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+      child = args ? spawn(cmd, args, opciones) : spawn(cmd, opciones);
+    } catch (err) {
+      finalizar({
+        spawnError: err.message,
+        timedOut: false,
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        combinada: '',
+      });
+      return;
+    }
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      matarArbolProceso(child);
+      forceTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finalizar({ spawnError: null, timedOut: true, exitCode: null, stdout, stderr, combinada });
+      }, 500);
+      forceTimer.unref();
+    }, limiteMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      combinada += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+      combinada += chunk;
+    });
+
+    child.on('error', (err) => {
+      finalizar({
+        spawnError: err.message,
+        timedOut,
+        exitCode: null,
+        stdout,
+        stderr,
+        combinada,
+      });
+    });
+
+    child.on('close', (code) => {
+      finalizar({
+        spawnError: null,
+        timedOut,
+        exitCode: timedOut ? null : (code ?? 1),
+        stdout,
+        stderr,
+        combinada,
+      });
+    });
+  });
+}
+
+function ejecutarMotor({ motor, args, cwd, timeoutMinutos }) {
+  const resuelto = motor === 'claude' ? resolverComandoClaude(args) : resolverComandoAgy(args);
+  if (!resuelto.ok) {
+    return Promise.resolve({
+      spawnError: resuelto.motivo,
+      timedOut: false,
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+    });
+  }
+  return ejecutarProcesoConLimite({
+    cmd: resuelto.cmd,
+    args: resuelto.args,
+    shell: false,
+    cwd,
+    limiteMs: resolverLimiteMs('CICLO_TIMEOUT_AGY_MS', timeoutMinutos + 10),
+  });
+}
+
+function dormir(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function porcentaje(fraccion) {
+  return `${Math.round(fraccion * 1000) / 10} %`;
+}
+
+function numeroOnull(valor) {
+  return typeof valor === 'number' && Number.isFinite(valor) ? valor : null;
+}
+
+/**
+ * Convierte la salida JSON de `claude -p --output-format json` a la forma interna
+ * que el script usa con agy.
+ */
+export function normalizarSalidaClaude(crudo) {
+  if (!esObjetoPlano(crudo)) return null;
+  const exito = crudo.is_error === false && crudo.subtype === 'success';
+  const normalizada = {
+    status: exito ? 'SUCCESS' : 'ERROR',
+    conversation_id: typeof crudo.session_id === 'string' ? crudo.session_id : undefined,
+    response: typeof crudo.result === 'string' ? crudo.result : undefined,
+  };
+  if (crudo.structured_output !== undefined && crudo.structured_output !== null) {
+    normalizada.structured_output = crudo.structured_output;
+  }
+  return normalizada;
+}
+
+function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, duracionMs, costosPorSesion }) {
+  const esClaude = rol.motor === 'claude';
+  const uso = esObjetoPlano(salidaCrudo?.usage) ? salidaCrudo.usage : {};
+  let tokensEntrada;
+  let tokensCache;
+  let costoUsd = null;
+  if (esClaude) {
+    const a = numeroOnull(uso.input_tokens);
+    const b = numeroOnull(uso.cache_creation_input_tokens);
+    tokensEntrada = a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+    tokensCache = numeroOnull(uso.cache_read_input_tokens);
+    costoUsd = numeroOnull(salidaCrudo?.total_cost_usd);
+    const sesion = typeof salidaCrudo?.session_id === 'string' ? salidaCrudo.session_id : null;
+    if (costoUsd !== null && sesion) {
+      // total_cost_usd es acumulado por sesion: se resta el ultimo total visto.
+      const previo = costosPorSesion.get(sesion);
+      costosPorSesion.set(sesion, costoUsd);
+      if (previo !== undefined) {
+        const delta = Math.round((costoUsd - previo) * 1e7) / 1e7;
+        if (delta >= 0) costoUsd = delta;
+      }
+    }
+  } else {
+    const fuente = Object.keys(uso).length > 0 ? uso : (salidaCrudo ?? {});
+    tokensEntrada = numeroOnull(fuente.input_tokens);
+    tokensCache = numeroOnull(fuente.cache_read_tokens);
+  }
+  const fuenteSalida = esClaude || Object.keys(uso).length > 0 ? uso : (salidaCrudo ?? {});
+  return {
+    turno,
+    motor: rol.motor,
+    modelo: rol.modelo,
+    effort: rol.effort ?? null,
+    estado: proc.timedOut ? null : (salidaNormalizada?.status ?? null),
+    tokensEntrada,
+    tokensCache,
+    tokensSalida: numeroOnull(fuenteSalida.output_tokens),
+    costoUsd,
+    duracionSegundos: Math.round(duracionMs / 100) / 10,
+  };
+}
+
+/**
+ * Lee `agy usage` y devuelve las fracciones del grupo que corresponde al modelo.
+ */
+async function leerCuotaAgy(modelo) {
+  const resuelto = resolverComandoAgy(['usage', '--output-format', 'json']);
+  if (!resuelto.ok) return { ok: false, motivo: resuelto.motivo };
+  const proc = await ejecutarProcesoConLimite({
+    cmd: resuelto.cmd,
+    args: resuelto.args,
+    shell: false,
+    cwd: process.cwd(),
+    limiteMs: 60000,
+  });
+  if (proc.spawnError) return { ok: false, motivo: proc.spawnError };
+  if (proc.timedOut) return { ok: false, motivo: 'agy usage no respondio en 60 s' };
+  if (proc.exitCode !== 0) return { ok: false, motivo: `agy usage termino con codigo ${proc.exitCode}` };
+  const json = parsearSalidaAgy(proc.stdout);
+  const grupos = json?.command?.data?.groups;
+  if (!Array.isArray(grupos)) return { ok: false, motivo: 'agy usage sin grupos' };
+  const clave = /^(claude-|gpt-)/i.test(modelo) ? 'claude' : 'gemini';
+  const grupo = grupos.find((g) => typeof g?.name === 'string' && g.name.toLowerCase().includes(clave));
+  if (!grupo) return { ok: false, motivo: `agy usage sin grupo ${clave}` };
+  const buckets = Array.isArray(grupo.buckets) ? grupo.buckets : [];
+  const buscar = (ventana) => {
+    const b = buckets.find((x) => x?.window === ventana);
+    if (!b || numeroOnull(b.remaining_fraction) === null) return null;
+    return { fraccion: b.remaining_fraction, reset: typeof b.reset_time === 'string' ? b.reset_time : null };
+  };
+  const semanal = buscar('weekly');
+  const cincoHoras = buscar('5h');
+  if (!semanal && !cincoHoras) return { ok: false, motivo: `agy usage sin buckets en ${grupo.name}` };
+  return { ok: true, grupo: grupo.name, semanal, cincoHoras };
+}
+
+function fechaLocal(ms) {
+  const fecha = new Date(ms);
+  const dos = (n) => String(n).padStart(2, '0');
+  return `${fecha.getFullYear()}-${dos(fecha.getMonth() + 1)}-${dos(fecha.getDate())}`;
+}
+
+/**
+ * Decide si el bloque corre con el par de respaldo segun el presupuesto diario de
+ * Gemini: (cuota semanal al empezar el dia - reserva) / dias que faltan para el reset.
+ * Los numeros que una regla no alcanza a calcular quedan en null.
+ */
+export function evaluarPresupuestoGemini({ lectura, ahoraMs, reserva, minima, estadoDia }) {
+  const resultado = {
+    usarRespaldo: false,
+    motivo: '',
+    presupuestoDia: null,
+    gastadoHoy: null,
+    disponible: null,
+    estadoDia,
+  };
+  const semanal = lectura?.semanal ?? null;
+  if (!semanal) {
+    return { ...resultado, motivo: 'presupuesto diario de Gemini: la lectura no trae cuota semanal' };
+  }
+
+  const fecha = fechaLocal(ahoraMs);
+  if (!estadoDia || estadoDia.fecha !== fecha || estadoDia.reset !== semanal.reset) {
+    const resetMs = typeof semanal.reset === 'string' ? Date.parse(semanal.reset) : Number.NaN;
+    resultado.estadoDia = {
+      fecha,
+      reset: semanal.reset,
+      inicioDia: semanal.fraccion,
+      diasRestantes: Number.isFinite(resetMs) ? Math.max(1, Math.ceil((resetMs - ahoraMs) / MS_POR_DIA)) : null,
+    };
+  }
+
+  const { cincoHoras } = lectura;
+  if (cincoHoras && cincoHoras.fraccion < minima) {
+    return {
+      ...resultado,
+      usarRespaldo: true,
+      motivo: `cuota de 5 h de Gemini en ${porcentaje(cincoHoras.fraccion)} (minimo ${porcentaje(minima)})`,
+    };
+  }
+
+  resultado.disponible = semanal.fraccion - reserva;
+  if (resultado.disponible <= 0) {
+    return {
+      ...resultado,
+      usarRespaldo: true,
+      motivo: `cuota semanal de Gemini en ${porcentaje(semanal.fraccion)}, dentro de la reserva de ${porcentaje(reserva)} para revisar PR`,
+    };
+  }
+
+  const { inicioDia, diasRestantes } = resultado.estadoDia;
+  if (diasRestantes === null) {
+    return { ...resultado, motivo: 'presupuesto diario de Gemini: sin fecha de renovacion valida' };
+  }
+
+  resultado.presupuestoDia = (inicioDia - reserva) / diasRestantes;
+  resultado.gastadoHoy = inicioDia - semanal.fraccion;
+  const cifras = `gastado hoy ${porcentaje(resultado.gastadoHoy)} de ${porcentaje(resultado.presupuestoDia)}`;
+  if (resultado.gastadoHoy >= resultado.presupuestoDia - 1e-9) {
+    return { ...resultado, usarRespaldo: true, motivo: `presupuesto diario de Gemini agotado: ${cifras}` };
+  }
+  return { ...resultado, motivo: `presupuesto diario de Gemini: ${cifras}` };
+}
+
+// Un archivo que falta, ilegible o sin la forma esperada cuenta como "sin estado".
+function leerEstadoCuota(ruta) {
+  try {
+    const estado = JSON.parse(quitarBom(fs.readFileSync(ruta, 'utf8')));
+    const diasValidos =
+      estado?.diasRestantes === null || (Number.isInteger(estado?.diasRestantes) && estado.diasRestantes >= 1);
+    return esObjetoPlano(estado) && Number.isFinite(estado.inicioDia) && diasValidos ? estado : null;
+  } catch {
+    return null;
+  }
+}
+
+// Escribe por renombre: otro ciclo en paralelo nunca lee un archivo a medias.
+function guardarEstadoCuota(ruta, estado) {
+  const temporal = `${ruta}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(ruta), { recursive: true });
+    fs.writeFileSync(temporal, `${JSON.stringify(estado, null, 2)}\n`, 'utf8');
+    fs.renameSync(temporal, ruta);
+    return null;
+  } catch (err) {
+    try {
+      fs.rmSync(temporal, { force: true });
+    } catch {
+      // El temporal no se llego a crear
+    }
+    return err.message;
+  }
+}
+
+/**
+ * Evalua el presupuesto contra el estado del dia en disco y lo guarda si cambio.
+ * CICLO_AHORA_MS fija la hora (solo para el presupuesto).
+ */
+function evaluarPresupuestoConEstado({ lectura, reserva, minima }) {
+  const ruta = process.env.CICLO_ESTADO_CUOTA || RUTA_ESTADO_CUOTA_DEFECTO;
+  const ahoraCrudo = process.env.CICLO_AHORA_MS;
+  const ahoraMs = ahoraCrudo && Number.isFinite(Number(ahoraCrudo)) ? Number(ahoraCrudo) : Date.now();
+  const previo = leerEstadoCuota(ruta);
+  const evaluacion = evaluarPresupuestoGemini({ lectura, ahoraMs, reserva, minima, estadoDia: previo });
+  const errorEstado =
+    evaluacion.estadoDia && evaluacion.estadoDia !== previo ? guardarEstadoCuota(ruta, evaluacion.estadoDia) : null;
+  return {
+    evaluacion,
+    avisoEstado: errorEstado ? `no se pudo guardar el estado de la cuota en ${ruta}: ${errorEstado}` : null,
+  };
+}
+
+// Modo `--presupuesto [--reserva <fraccion>]`: informa el presupuesto del dia sin correr un bloque.
+async function mostrarPresupuesto(args) {
+  const responder = (objeto, exitCode) => {
+    process.stdout.write(`${JSON.stringify(objeto, null, 2)}\n`);
+    process.exitCode = exitCode;
+  };
+
+  let reserva = RESERVA_REVISION_DEFECTO;
+  for (let i = 0; i < args.length; i += 2) {
+    if (args[i] !== '--reserva') {
+      return responder({ error: `configuracion: argumento no reconocido: ${args[i]}` }, 2);
+    }
+    reserva = Number(args[i + 1]);
+    if (!esFraccionValida(reserva)) return responder({ error: MOTIVO_RESERVA_INVALIDA }, 2);
+  }
+
+  const lectura = await leerCuotaAgy('gemini');
+  if (!lectura.ok) return responder({ error: lectura.motivo }, 1);
+
+  const { evaluacion, avisoEstado } = evaluarPresupuestoConEstado({
+    lectura,
+    reserva,
+    minima: CUOTA_MINIMA_DEFECTO,
+  });
+  if (avisoEstado) process.stderr.write(`[ciclo ] ${avisoEstado}\n`);
+  return responder(
+    {
+      semanal: lectura.semanal?.fraccion ?? null,
+      cincoHoras: lectura.cincoHoras?.fraccion ?? null,
+      reset: lectura.semanal?.reset ?? null,
+      reserva,
+      presupuestoDia: evaluacion.presupuestoDia,
+      gastadoHoy: evaluacion.gastadoHoy,
+      disponible: evaluacion.disponible,
+      usarRespaldo: evaluacion.usarRespaldo,
+      motivo: evaluacion.motivo,
+    },
+    0,
+  );
+}
+
+async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
+  const res = await ejecutarProcesoConLimite({
+    cmd: comando,
+    args: null,
+    shell: true,
+    cwd,
+    limiteMs: resolverLimiteMs('CICLO_TIMEOUT_PRUEBA_MS', timeoutMinutos),
+  });
+  if (res.spawnError) {
+    return {
+      codigo: res.timedOut ? null : 1,
+      salida: `${res.combinada}${res.spawnError}\n`,
+      timedOut: res.timedOut,
+    };
+  }
+  return {
+    codigo: res.timedOut ? null : res.exitCode,
+    salida: res.combinada,
+    timedOut: res.timedOut,
+  };
+}
+
+function ultimasLineas(texto, n = 40) {
+  const limpio = texto.replace(/\r?\n$/, '');
+  if (!limpio) return '';
+  return limpio.split(/\r?\n/).slice(-n).join('\n');
+}
+
+function guardarLogsTurno(logsDir, baseNombre, stdout, stderr) {
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.writeFileSync(path.join(logsDir, `${baseNombre}.json`), stdout ?? '', 'utf8');
+  if (stderr && stderr.length > 0) {
+    fs.writeFileSync(path.join(logsDir, `${baseNombre}.err`), stderr, 'utf8');
+  }
+}
+
+export async function main() {
+  const inicioMs = Date.now();
+  const argBloque = process.argv[2];
+  if (argBloque === '--presupuesto') {
+    await mostrarPresupuesto(process.argv.slice(3));
+    return;
+  }
+
+  const escribirYFinalizar = ({ bloqueDir, resultado, exitCode }) => {
+    if (bloqueDir) {
+      fs.writeFileSync(path.join(bloqueDir, 'resultado.json'), `${JSON.stringify(resultado, null, 2)}\n`, 'utf8');
+    }
+    process.stdout.write(`${JSON.stringify(resultado, null, 2)}\n`);
+    process.exitCode = exitCode;
+  };
+
+  if (!argBloque) {
+    const res = {
+      bloque: '',
+      estado: 'ERROR',
+      codigo: 'CONFIGURACION',
+      motivo: 'configuracion: falta la ruta de la carpeta del bloque',
+      correcciones: 0,
+      criterios: [],
+      detalles: [],
+      hallazgosPendientes: [],
+      resumenVerificador: '',
+      archivosImplementador: [],
+      archivosVerificador: [],
+      pruebaFinal: null,
+      conversaciones: { implementador: null, verificador: null },
+      duracionSegundos: 0,
+      consumo: [],
+      cuotaGemini: { inicio: null, fin: null },
+      modelos: null,
+      parUsado: null,
+      presupuestoGemini: null,
+    };
+    process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
+    escribirYFinalizar({ bloqueDir: null, resultado: res, exitCode: 2 });
+    return;
+  }
+
+  const bloqueDir = path.resolve(argBloque);
+  const bloqueNombre = path.basename(bloqueDir);
+  const log = (msg) => process.stderr.write(`[ciclo ${bloqueNombre}] ${msg}\n`);
+
+  const estadoCiclo = {
+    correcciones: 0,
+    ultimoVeredicto: null,
+    hallazgosPendientes: [],
+    archivosImplementador: new Set(),
+    archivosVerificador: new Set(),
+    pruebaFinal: null,
+    conversaciones: { implementador: null, verificador: null },
+    consumo: [],
+    cuotaInicio: null,
+    cuotaFin: null,
+    cicloIniciado: false,
+    modelos: null,
+    parUsado: null,
+    presupuestoGemini: null,
+  };
+
+  let usaAgy = false;
+
+  const construirResultado = (estado, codigo, motivo) => ({
+    bloque: bloqueNombre,
+    estado,
+    codigo,
+    motivo,
+    correcciones: estadoCiclo.correcciones,
+    criterios: estadoCiclo.ultimoVeredicto ? estadoCiclo.ultimoVeredicto.criterios : [],
+    detalles: estadoCiclo.ultimoVeredicto
+      ? estadoCiclo.ultimoVeredicto.hallazgos.filter((h) => !h.bloqueante)
+      : [],
+    hallazgosPendientes: estado === 'APROBADO' ? [] : estadoCiclo.hallazgosPendientes,
+    resumenVerificador: estadoCiclo.ultimoVeredicto ? estadoCiclo.ultimoVeredicto.resumen : '',
+    archivosImplementador: [...estadoCiclo.archivosImplementador].sort(),
+    archivosVerificador: [...estadoCiclo.archivosVerificador].sort(),
+    pruebaFinal: estadoCiclo.pruebaFinal,
+    conversaciones: { ...estadoCiclo.conversaciones },
+    duracionSegundos: Math.round((Date.now() - inicioMs) / 1000),
+    consumo: estadoCiclo.consumo,
+    cuotaGemini: { inicio: estadoCiclo.cuotaInicio, fin: estadoCiclo.cuotaFin },
+    modelos: estadoCiclo.modelos,
+    parUsado: estadoCiclo.parUsado,
+    presupuestoGemini: estadoCiclo.presupuestoGemini,
+  });
+
+  const fraccionesGemini = (lectura) =>
+    lectura?.ok
+      ? { semanal: lectura.semanal?.fraccion ?? null, cincoHoras: lectura.cincoHoras?.fraccion ?? null }
+      : null;
+
+  const finalizar = async (estado, codigo, motivo, exitCode, escribirArchivo = true) => {
+    if (estadoCiclo.cicloIniciado && usaAgy) {
+      try {
+        estadoCiclo.cuotaFin = fraccionesGemini(await leerCuotaAgy('gemini'));
+      } catch {
+        estadoCiclo.cuotaFin = null;
+      }
+    }
+    const res = construirResultado(estado, codigo, motivo);
+    escribirYFinalizar({ bloqueDir: escribirArchivo ? bloqueDir : null, resultado: res, exitCode });
+  };
+
+  if (!fs.existsSync(bloqueDir) || !fs.statSync(bloqueDir).isDirectory()) {
+    const motivo = `configuracion: no existe la carpeta del bloque: ${bloqueDir}`;
+    log(`ERROR: ${motivo}`);
+    await finalizar('ERROR', 'CONFIGURACION', motivo, 2, false);
+    return;
+  }
+
+  const validacion = validarYLeerConfiguracion(bloqueDir, bloqueNombre);
+  if (!validacion.ok) {
+    log(`ERROR: ${validacion.motivo}`);
+    await finalizar('ERROR', 'CONFIGURACION', validacion.motivo, 2, true);
+    return;
+  }
+
+  const cfg = validacion.config;
+  estadoCiclo.modelos = etiquetasPar(cfg);
+  estadoCiclo.parUsado = 'principal';
+  usaAgy = cfg.implementador.motor === 'agy' || cfg.verificador.motor === 'agy';
+
+  try {
+    let lecturaInicial = null;
+    if (usaAgy) {
+      lecturaInicial = await leerCuotaAgy('gemini');
+      estadoCiclo.cuotaInicio = fraccionesGemini(lecturaInicial);
+    }
+    estadoCiclo.cicloIniciado = true;
+
+    // El par se elige una sola vez, antes del primer turno.
+    if (cfg.respaldo && usaAgy) {
+      if (!lecturaInicial.ok) {
+        log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso el par principal`);
+      } else {
+        const { evaluacion, avisoEstado } = evaluarPresupuestoConEstado({
+          lectura: lecturaInicial,
+          reserva: cfg.reservaRevision,
+          minima: cfg.cuotaMinima,
+        });
+        if (avisoEstado) log(avisoEstado);
+        const { usarRespaldo, motivo, presupuestoDia, gastadoHoy, disponible } = evaluacion;
+        estadoCiclo.presupuestoGemini = { presupuestoDia, gastadoHoy, disponible, motivo };
+        if (usarRespaldo) {
+          Object.assign(cfg, cfg.respaldo);
+          estadoCiclo.modelos = etiquetasPar(cfg);
+          estadoCiclo.parUsado = 'respaldo';
+          log(`uso el par de respaldo: ${motivo}`);
+        } else {
+          log(`uso el par principal: ${motivo}`);
+        }
+      }
+    }
+
+    const logsDir = path.join(bloqueDir, 'logs');
+    const rutaExcluidaBloque = calcularRutaExcluidaBloque(cfg.repo, bloqueDir);
+    const rutaInstruccion = path.join(bloqueDir, 'instruccion.md');
+    const rutaCriterios = path.join(bloqueDir, 'criterios.md');
+    const rutaVerificacion = path.join(bloqueDir, 'verificacion.md');
+
+    const promptVerificadorR0 = `[MODO EJECUTOR] Lee el archivo ${rutaVerificacion} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`;
+
+    const esquemaVeredictoLinea = JSON.stringify(JSON.parse(fs.readFileSync(RUTA_ESQUEMA_VEREDICTO, 'utf8')));
+    const pollCuotaMs = (() => {
+      const crudo = Number(process.env.CICLO_POLL_CUOTA_MS);
+      return Number.isFinite(crudo) && crudo > 0 ? crudo : 10 * 60 * 1000;
+    })();
+
+    // Revisa la cuota de agy antes de lanzar el turno. Devuelve un escalado o null.
+    const revisarCuotaAgy = async (modelo, rol, ronda, lecturaPrevia) => {
+      const minima = cfg.cuotaMinima;
+      const maxMs = cfg.esperaCuotaMaxMinutos * 60 * 1000;
+      let esperaInicio = null;
+      let usarPrevia = lecturaPrevia !== null;
+      while (true) {
+        const lec = usarPrevia ? lecturaPrevia : await leerCuotaAgy(modelo);
+        usarPrevia = false;
+        if (!lec.ok) {
+          log(`r${ronda} ${rol}: no se pudo leer la cuota (${lec.motivo}); sigo sin revisar`);
+          return null;
+        }
+        if (lec.semanal && lec.semanal.fraccion < minima) {
+          return {
+            codigo: 'SIN_CUOTA',
+            motivo: `cuota semanal de ${lec.grupo} en ${porcentaje(lec.semanal.fraccion)} (minimo ${porcentaje(minima)}); se renueva ${lec.semanal.reset ?? 'en fecha desconocida'}`,
+          };
+        }
+        if (!lec.cincoHoras || lec.cincoHoras.fraccion >= minima) return null;
+
+        const ahora = Date.now();
+        const resetMs = lec.cincoHoras.reset ? Date.parse(lec.cincoHoras.reset) : Number.NaN;
+        const resetValido = Number.isFinite(resetMs);
+        const hastaReset = resetValido ? resetMs + 60000 - ahora : null;
+        const pct = porcentaje(lec.cincoHoras.fraccion);
+        if (esperaInicio === null) {
+          esperaInicio = ahora;
+          if (resetValido && hastaReset > maxMs) {
+            return {
+              codigo: 'SIN_CUOTA',
+              motivo: `cuota de 5 h de ${lec.grupo} en ${pct} (minimo ${porcentaje(minima)}); se renueva ${lec.cincoHoras.reset}, mas alla de la espera maxima de ${cfg.esperaCuotaMaxMinutos} minutos`,
+            };
+          }
+          const hasta = resetValido
+            ? new Date(resetMs + 60000).toISOString()
+            : `${cfg.esperaCuotaMaxMinutos} minutos como maximo`;
+          log(`cuota de 5 h en ${pct}: espero hasta ${hasta}`);
+        }
+        const transcurrido = ahora - esperaInicio;
+        if (transcurrido > maxMs || (!resetValido && transcurrido >= maxMs)) {
+          return {
+            codigo: 'SIN_CUOTA',
+            motivo: `cuota de 5 h de ${lec.grupo} en ${pct} (minimo ${porcentaje(minima)}) tras esperar ${cfg.esperaCuotaMaxMinutos} minutos`,
+          };
+        }
+        await dormir(resetValido && hastaReset > 0 ? Math.min(pollCuotaMs, hastaReset) : pollCuotaMs);
+      }
+    };
+
+    let lecturaPendiente = lecturaInicial;
+    const costosPorSesion = new Map();
+
+    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
+      const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
+      const esClaude = motorCfg.motor === 'claude';
+      log(`r${ronda} ${rol}: inicio`);
+
+      if (!esClaude) {
+        const previa = lecturaPendiente && !/^(claude-|gpt-)/i.test(motorCfg.modelo) ? lecturaPendiente : null;
+        lecturaPendiente = null;
+        const sinCuota = await revisarCuotaAgy(motorCfg.modelo, rol, ronda, previa);
+        if (sinCuota) {
+          log(`r${ronda} ${rol}: ${sinCuota.motivo}`);
+          return { escalado: sinCuota };
+        }
+      } else {
+        lecturaPendiente = null;
+      }
+
+      const headAntes = leerHead(cfg.repo);
+      const snapAntes = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
+
+      let args;
+      if (esClaude) {
+        args = ['-p', prompt, '--model', motorCfg.modelo];
+        if (motorCfg.effort) args.push('--effort', motorCfg.effort);
+        args.push(
+          '--permission-mode',
+          'auto',
+          '--output-format',
+          'json',
+          '--append-system-prompt',
+          TEXTO_MODO_EJECUTOR_CLAUDE,
+        );
+        if (conversacionId) args.push('--resume', conversacionId);
+        if (esVerificador) args.push('--json-schema', esquemaVeredictoLinea);
+      } else {
+        args = [
+          '-p',
+          prompt,
+          '--model',
+          motorCfg.modelo,
+          '--mode',
+          'accept-edits',
+          '--output-format',
+          'json',
+          '--print-timeout',
+          `${cfg.timeoutMinutos}m`,
+        ];
+        if (conversacionId) args.push('--conversation', conversacionId);
+        if (esVerificador) args.push('--json-schema', RUTA_ESQUEMA_VEREDICTO);
+      }
+
+      const inicioTurno = Date.now();
+      const proc = await ejecutarMotor({
+        motor: motorCfg.motor,
+        args,
+        cwd: cfg.repo,
+        timeoutMinutos: cfg.timeoutMinutos,
+      });
+
+      if (proc.spawnError) {
+        log(`r${ronda} ${rol}: error al arrancar ${motorCfg.motor} (${proc.spawnError})`);
+        return esClaude
+          ? { escalado: { codigo: 'CLAUDE_NO_DISPONIBLE', motivo: `no se pudo ejecutar claude: ${proc.spawnError}` } }
+          : { escalado: { codigo: 'AGY_NO_DISPONIBLE', motivo: `no se pudo ejecutar agy: ${proc.spawnError}` } };
+      }
+
+      guardarLogsTurno(logsDir, logBase, proc.stdout, proc.stderr);
+
+      const salidaCrudo = parsearSalidaAgy(proc.stdout);
+      const salidaJson = esClaude ? normalizarSalidaClaude(salidaCrudo) : salidaCrudo;
+      estadoCiclo.consumo.push(
+        extraerConsumo({
+          turno: logBase,
+          rol: motorCfg,
+          proc,
+          salidaCrudo,
+          salidaNormalizada: salidaJson,
+          duracionMs: Date.now() - inicioTurno,
+          costosPorSesion,
+        }),
+      );
+
+      if (proc.timedOut) {
+        log(`r${ronda} ${rol}: tiempo agotado`);
+        return {
+          escalado: {
+            codigo: 'TIEMPO_AGOTADO',
+            motivo: `el turno del ${rol} supero el limite de ${cfg.timeoutMinutos + 10} minutos`,
+          },
+        };
+      }
+
+      if (salidaJson?.conversation_id && typeof salidaJson.conversation_id === 'string') {
+        estadoCiclo.conversaciones[rol] = salidaJson.conversation_id;
+      }
+
+      const status = salidaJson?.status ?? null;
+      const textoCompleto = `${proc.stdout}\n${proc.stderr}`;
+      const falloSinJson = salidaJson === null && proc.exitCode !== 0;
+      let sinCuotaMotor;
+      if (esClaude) {
+        const esError = salidaCrudo?.is_error === true;
+        const textoClaude = `${typeof salidaCrudo?.result === 'string' ? salidaCrudo.result : ''}\n${textoCompleto}`;
+        sinCuotaMotor =
+          (esError && (salidaCrudo.api_error_status === 429 || REGEX_CUOTA_CLAUDE.test(textoClaude))) ||
+          (falloSinJson && REGEX_CUOTA_CLAUDE.test(textoClaude));
+      } else {
+        sinCuotaMotor =
+          status !== 'SUCCESS' && (salidaJson !== null || falloSinJson) && REGEX_CUOTA.test(textoCompleto);
+      }
+      if (sinCuotaMotor) {
+        log(`r${ronda} ${rol}: sin cuota`);
+        return { escalado: { codigo: 'SIN_CUOTA', motivo: `cuota agotada en turno del ${rol} (r${ronda})` } };
+      }
+
+      if (!esVerificador && status !== 'SUCCESS') {
+        log(`r${ronda} ${rol}: termino con status=${status ?? 'sin-json'} (codigo ${proc.exitCode}), continuando a controles`);
+      }
+
+      const headDespues = leerHead(cfg.repo);
+      if (headDespues.sha !== headAntes.sha || headDespues.ref !== headAntes.ref) {
+        const motivo = `HEAD o la rama cambio durante el turno del ${rol} (antes ${headAntes.ref} ${headAntes.sha}, despues ${headDespues.ref} ${headDespues.sha})`;
+        log(`r${ronda} ${rol}: ${motivo}`);
+        return { escalado: { codigo: 'HEAD_CAMBIO', motivo } };
+      }
+
+      const snapDespues = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
+      const cambios = diferenciaInstantaneas(snapAntes, snapDespues);
+      const destinoSet = esVerificador ? estadoCiclo.archivosVerificador : estadoCiclo.archivosImplementador;
+      for (const c of cambios) destinoSet.add(c);
+
+      if (!esVerificador) {
+        if (cfg.pruebasVerificador !== null) {
+          const enPruebas = cambios.filter((r) => estaEnCarpeta(r, cfg.pruebasVerificador));
+          if (enPruebas.length > 0) {
+            const motivo = `el implementador modifico pruebas del verificador: ${enPruebas.join(', ')}`;
+            log(`r${ronda} ${rol}: ${motivo}`);
+            return { escalado: { codigo: 'TOCO_PRUEBAS_VERIFICADOR', motivo } };
+          }
+        }
+        const fuera = cambios.filter((r) => !coincideAlgunGlob(r, cfg.permitidos));
+        if (fuera.length > 0) {
+          const motivo = `el implementador modifico archivos fuera de permitidos: ${fuera.join(', ')}`;
+          log(`r${ronda} ${rol}: ${motivo}`);
+          return { escalado: { codigo: 'FUERA_DE_PERMITIDOS', motivo } };
+        }
+      } else {
+        const fuera =
+          cfg.pruebasVerificador !== null
+            ? cambios.filter((r) => !estaEnCarpeta(r, cfg.pruebasVerificador))
+            : cambios;
+        if (fuera.length > 0) {
+          const motivo = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}`;
+          log(`r${ronda} ${rol}: ${motivo}`);
+          return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
+        }
+      }
+
+      log(`r${ronda} ${rol}: fin (${cambios.length} archivos cambiados)`);
+      return { escalado: null, salidaJson, cambios };
+    };
+
+    let verificacionEscrita = false;
+
+    while (true) {
+      const k = estadoCiclo.correcciones;
+      const rutaHallazgosActual = path.join(bloqueDir, `hallazgos-r${k}.md`);
+
+      let promptImpl;
+      let convImpl = null;
+      if (k === 0) {
+        promptImpl = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+      } else {
+        if (!estadoCiclo.conversaciones.implementador) {
+          const motivo = `no hay conversation_id del implementador para retomar en la ronda ${k}`;
+          log(`ESCALADO SIN_CONVERSACION: ${motivo}`);
+          await finalizar('ESCALADO', 'SIN_CONVERSACION', motivo, 1);
+          return;
+        }
+        convImpl = estadoCiclo.conversaciones.implementador;
+        promptImpl = `[MODO EJECUTOR] El verificador encontro fallas en tu entrega. Lee el archivo ${rutaHallazgosActual} (UTF-8) y corrige solo lo que dice. Termina con tu reporte corto.`;
+      }
+
+      const resImpl = await correrTurno({
+        rol: 'implementador',
+        ronda: k,
+        prompt: promptImpl,
+        conversacionId: convImpl,
+        esVerificador: false,
+        logBase: `r${k}-implementador`,
+      });
+      if (resImpl.escalado) {
+        await finalizar('ESCALADO', resImpl.escalado.codigo, resImpl.escalado.motivo, 1);
+        return;
+      }
+
+      if (!verificacionEscrita) {
+        fs.writeFileSync(rutaVerificacion, cfg.verificacionMd, 'utf8');
+        verificacionEscrita = true;
+      }
+
+      let promptVerif;
+      let convVerif = null;
+      let idsARevisar = null;
+      if (k === 0) {
+        promptVerif = promptVerificadorR0;
+      } else {
+        if (!estadoCiclo.conversaciones.verificador) {
+          const motivo = `no hay conversation_id del verificador para retomar en la ronda ${k}`;
+          log(`ESCALADO SIN_CONVERSACION: ${motivo}`);
+          await finalizar('ESCALADO', 'SIN_CONVERSACION', motivo, 1);
+          return;
+        }
+        convVerif = estadoCiclo.conversaciones.verificador;
+
+        const fallidos = new Set(
+          (estadoCiclo.ultimoVeredicto?.criterios ?? []).filter((c) => c.cumple === false).map((c) => c.id),
+        );
+        for (const h of estadoCiclo.hallazgosPendientes) {
+          if (h.bloqueante && cfg.criteriosIds.includes(h.criterio)) fallidos.add(h.criterio);
+        }
+        idsARevisar = cfg.criteriosIds.filter((id) => fallidos.has(id));
+
+        const rutaReverificacion = path.join(bloqueDir, `reverificacion-r${k}.md`);
+        fs.writeFileSync(
+          rutaReverificacion,
+          generarReverificacionMd({
+            ronda: k,
+            rutaVerificacion,
+            rutaHallazgos: rutaHallazgosActual,
+            criteriosARevisar: idsARevisar.map((id) => ({ id, texto: cfg.criteriosTextos.get(id) ?? `- ${id}:` })),
+            archivosCambiados: resImpl.cambios,
+            comandoPrueba: cfg.comandoPrueba,
+          }),
+          'utf8',
+        );
+        promptVerif = `[MODO EJECUTOR] El implementador corrigio los hallazgos de ${rutaHallazgosActual}. Lee el archivo ${rutaReverificacion} (UTF-8) y haz la nueva verificacion que pide. Ese archivo es tu unica tarea.`;
+      }
+
+      const validarSalida = (salida) =>
+        k === 0
+          ? validarVeredicto(salida, cfg.criteriosIds)
+          : validarVeredictoParcial(salida, idsARevisar, cfg.criteriosIds);
+
+      const resVerif = await correrTurno({
+        rol: 'verificador',
+        ronda: k,
+        prompt: promptVerif,
+        conversacionId: convVerif,
+        esVerificador: true,
+        logBase: `r${k}-verificador`,
+      });
+      if (resVerif.escalado) {
+        await finalizar('ESCALADO', resVerif.escalado.codigo, resVerif.escalado.motivo, 1);
+        return;
+      }
+
+      let validacionVer = validarSalida(resVerif.salidaJson);
+      if (!validacionVer.valido) {
+        log(`r${k} verificador: veredicto invalido (${validacionVer.motivo}), reintentando`);
+        const convReintento = estadoCiclo.conversaciones.verificador;
+        const pedido =
+          k === 0
+            ? `con un elemento en criterios por cada id de ${rutaCriterios}`
+            : `con un elemento en criterios por cada uno de estos ids: ${idsARevisar.join(', ') || 'ninguno'}`;
+        const promptReintento = convReintento
+          ? `[MODO EJECUTOR] Tu respuesta anterior no tiene un veredicto valido: ${validacionVer.motivo}. Responde de nuevo con el formato pedido, ${pedido}.`
+          : promptVerif;
+
+        const resReintento = await correrTurno({
+          rol: 'verificador',
+          ronda: k,
+          prompt: promptReintento,
+          conversacionId: convReintento,
+          esVerificador: true,
+          logBase: `r${k}-verificador-reintento`,
+        });
+        if (resReintento.escalado) {
+          await finalizar('ESCALADO', resReintento.escalado.codigo, resReintento.escalado.motivo, 1);
+          return;
+        }
+
+        validacionVer = validarSalida(resReintento.salidaJson);
+        if (!validacionVer.valido) {
+          const motivo = `el verificador no devolvio un veredicto valido: ${validacionVer.motivo}`;
+          log(`ESCALADO VEREDICTO_INVALIDO: ${motivo}`);
+          await finalizar('ESCALADO', 'VEREDICTO_INVALIDO', motivo, 1);
+          return;
+        }
+      }
+
+      let veredictoActual = validacionVer.veredicto;
+      if (k > 0 && estadoCiclo.ultimoVeredicto) {
+        const previos = new Map(estadoCiclo.ultimoVeredicto.criterios.map((c) => [c.id, c]));
+        const nuevos = new Map(veredictoActual.criterios.map((c) => [c.id, c]));
+        veredictoActual = {
+          veredicto: veredictoActual.veredicto,
+          criterios: cfg.criteriosIds.map((id) => nuevos.get(id) ?? previos.get(id)),
+          hallazgos: veredictoActual.hallazgos,
+          resumen: veredictoActual.resumen,
+        };
+      }
+      estadoCiclo.ultimoVeredicto = veredictoActual;
+
+      let decision = decidirVeredicto(veredictoActual);
+      let bloqueantes = veredictoActual.hallazgos.filter((h) => h.bloqueante);
+
+      if (decision === 'APROBADO') {
+        log(`r${k} prueba: ejecutando ${cfg.comandoPrueba}`);
+        const resPrueba = await ejecutarComandoPrueba(cfg.comandoPrueba, cfg.repo, cfg.timeoutMinutos);
+        fs.mkdirSync(logsDir, { recursive: true });
+        const logRel = `logs/r${k}-prueba.log`;
+        fs.writeFileSync(path.join(bloqueDir, logRel), resPrueba.salida, 'utf8');
+        estadoCiclo.pruebaFinal = {
+          comando: cfg.comandoPrueba,
+          codigo: resPrueba.codigo,
+          log: logRel,
+        };
+
+        if (!resPrueba.timedOut && resPrueba.codigo === 0) {
+          log(`r${k} prueba: paso (codigo 0)`);
+          estadoCiclo.hallazgosPendientes = [];
+          await finalizar('APROBADO', 'OK', '', 0);
+          return;
+        }
+
+        const descripcionFallo = resPrueba.timedOut
+          ? `El verificador aprobo pero \`${cfg.comandoPrueba}\` no termino en ${cfg.timeoutMinutos} minutos y se detuvo. Ultimas lineas:\n${ultimasLineas(resPrueba.salida, 40)}`
+          : `El verificador aprobo pero \`${cfg.comandoPrueba}\` termino con codigo ${resPrueba.codigo}. Ultimas lineas:\n${ultimasLineas(resPrueba.salida, 40)}`;
+        log(resPrueba.timedOut ? `r${k} prueba: tiempo agotado` : `r${k} prueba: fallo (codigo ${resPrueba.codigo})`);
+
+        const sintetico = {
+          archivo: '',
+          criterio: '',
+          bloqueante: true,
+          descripcion: descripcionFallo,
+        };
+        bloqueantes = [...bloqueantes, sintetico];
+        decision = 'CAMBIOS';
+      } else {
+        log(`r${k} verificador: CAMBIOS`);
+      }
+
+      estadoCiclo.hallazgosPendientes = bloqueantes;
+
+      if (estadoCiclo.correcciones < cfg.maxCorrecciones) {
+        estadoCiclo.correcciones += 1;
+        const n = estadoCiclo.correcciones;
+        const detalles = veredictoActual.hallazgos.filter((h) => !h.bloqueante);
+        const contenidoHallazgos = generarHallazgosMd({
+          ronda: n,
+          permitidos: cfg.permitidos,
+          pruebasVerificador: cfg.pruebasVerificador,
+          criterios: veredictoActual.criterios,
+          hallazgos: [...bloqueantes, ...detalles],
+        });
+        fs.writeFileSync(path.join(bloqueDir, `hallazgos-r${n}.md`), contenidoHallazgos, 'utf8');
+        continue;
+      }
+
+      const motivo = `no aprobo tras ${estadoCiclo.correcciones} correcciones`;
+      log(`ESCALADO NO_CONVERGE: ${motivo}`);
+      await finalizar('ESCALADO', 'NO_CONVERGE', motivo, 1);
+      return;
+    }
+  } catch (err) {
+    const mensaje = err instanceof Error ? err.message : String(err);
+    const motivo = `error interno: ${mensaje}`;
+    log(`ESCALADO ERROR_INTERNO: ${motivo}`);
+    await finalizar('ESCALADO', 'ERROR_INTERNO', motivo, 1);
+  }
+}
+
+const esPrincipal =
+  typeof process.argv[1] === 'string' &&
+  (import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href ||
+    (process.platform === 'win32' &&
+      import.meta.url.toLowerCase() === pathToFileURL(path.resolve(process.argv[1])).href.toLowerCase()));
+
+if (esPrincipal) {
+  await main();
+}
