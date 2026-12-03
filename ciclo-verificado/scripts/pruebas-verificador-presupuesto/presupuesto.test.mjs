@@ -385,6 +385,8 @@ describe('V-C4/C8 modo --presupuesto', () => {
     fs.writeFileSync(usoPath, JSON.stringify([usage({ semanal: 0.55 })]));
     const envProc = { ...process.env, CICLO_AGY: RUTA_AGY_FALSO, AGY_FALSO_USAGE: usoPath, CICLO_AHORA_MS: String(AHORA) };
     delete envProc.CICLO_ESTADO_CUOTA;
+    const leerEstadoReal = () => { const r = path.join(RAIZ_SKILL, 'estado', 'cuota-gemini.json'); return fs.existsSync(r) ? fs.readFileSync(r, 'utf8') : null; };
+    const estadoRealAntes = leerEstadoReal();
     const res = spawnSync(process.execPath, [path.join(copia, 'scripts', 'ciclo.mjs'), '--presupuesto', '--reserva', '0.35'], {
       encoding: 'utf8',
       windowsHide: true,
@@ -400,7 +402,7 @@ describe('V-C4/C8 modo --presupuesto', () => {
     assert.equal(salida.gastadoHoy, 0);
     const estado = JSON.parse(fs.readFileSync(path.join(copia, 'estado', 'cuota-gemini.json'), 'utf8'));
     assert.deepEqual(estado, { fecha: '2026-12-03', reset: RESET, inicioDia: 0.55, diasRestantes: 4 });
-    assert.equal(fs.existsSync(path.join(RAIZ_SKILL, 'estado')), false);
+    assert.equal(leerEstadoReal(), estadoRealAntes);
   });
 
   test('--presupuesto con JSON invalido en el estado lo reemplaza y sale con 0', (t) => {
