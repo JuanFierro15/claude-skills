@@ -136,10 +136,19 @@ async function main() {
     return;
   }
 
+  // Con --settings guarda lo que tenia el archivo en el momento de la llamada.
+  const argv = process.argv.slice(2);
+  const iAjustes = argv.indexOf('--settings');
+  const ajustes = {};
+  if (iAjustes !== -1) {
+    const rutaAjustes = argv[iAjustes + 1];
+    ajustes.ajustes = fs.existsSync(rutaAjustes) ? fs.readFileSync(rutaAjustes, 'utf8') : null;
+  }
+
   const llamadasPath = `${escenarioPath}.llamadas.jsonl`;
   fs.appendFileSync(
     llamadasPath,
-    `${JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() })}\n`,
+    `${JSON.stringify({ argv, cwd: process.cwd(), ...ajustes })}\n`,
     'utf8',
   );
 
