@@ -19,7 +19,8 @@ planificacion/
 ├── INDICE-BLOQUES.md       una fila por bloque (se consulta solo cuando hace falta)
 ├── DESIGN_SYSTEM.md        (si el proyecto lo tiene)
 ├── comun/
-│   └── base.md             empieza con [MODO EJECUTOR]; contexto, stack, convenciones y reglas: va al inicio de toda instrucción de bloque
+│   ├── base.md             empieza con [MODO EJECUTOR]; contexto, stack, convenciones y reglas: va al inicio de toda instrucción de bloque
+│   └── agy-permisos.json   comandos que agy puede correr en los bloques (si hace falta, ver paso 3)
 ├── etapas/
 │   └── <n>-<nombre-corto>/ numeración cronológica: 1-fase-1, 2-ajustes, ...
 │       ├── PLAN.md         plan (dice si está aprobado)
@@ -32,6 +33,7 @@ planificacion/
 │       │       ├── instruccion.md           base.md + tarea.md (o base + retoma + tarea)
 │       │       ├── criterios.md             criterios de aceptación (ciclo verificado)
 │       │       ├── ciclo.json               configuración del ciclo
+│       │       ├── agy-permisos.json        solo si el bloque necesita una lista de agy propia
 │       │       ├── verificacion.md          la genera el script del ciclo
 │       │       ├── hallazgos-r<n>.md        los genera el script en cada corrección
 │       │       ├── resultado.json           resultado del ciclo
@@ -70,6 +72,8 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    - los criterios de aceptación del bloque.
 
    Armar `instruccion.md = comun/base.md + tarea.md` en UTF-8 sin BOM. Empieza con `[MODO EJECUTOR]` porque `base.md` empieza así; el script rechaza la instrucción que no la tenga. Escribir `criterios.md` y `ciclo.json` como dice la skill `ciclo-verificado` (sección 2) y agregar la fila del bloque a `INDICE-BLOQUES.md`.
+
+   **Permisos de agy:** si el implementador es agy y quien lanza no tiene `always-proceed` en su agy (Miguel, por ejemplo), el bloque necesita su lista de comandos permitidos (skill `ciclo-verificado`, "Permisos de agy"). La lista del proyecto va en `comun/agy-permisos.json` y cada `ciclo.json` la apunta con `"permisosAgy": "../../../../comun/agy-permisos.json"`. Si un bloque necesita comandos que los demás no usan, lleva su propio `agy-permisos.json` junto a `ciclo.json`. Antes de lanzar, revisar que la lista cubra `comandoPrueba` y los comandos que piden los criterios.
 4. **Lanzar el ciclo** en segundo plano, un proceso por bloque:
 
    ```
