@@ -146,6 +146,76 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `timeoutMinutos` | no (60) | Límite por turno de agente y para `comandoPrueba` |
 | `cuotaMinima` | no (0.1) | Fracción de cuota de agy (mayor que 0 y menor que 1) por debajo de la cual el script no lanza un turno de agy |
 | `esperaCuotaMaxMinutos` | no (300) | Cuánto espera, como máximo, a que se renueve la cuota de 5 h antes de escalar `SIN_CUOTA` |
+| `permisosAgy` | no (sin lista) | Ruta al JSON con los comandos que agy puede correr en el bloque. Relativa a la carpeta del bloque, o absoluta. Ver "Permisos de agy" |
+
+### Permisos de agy (`permisosAgy`)
+
+En `-p`, lo que agy puede correr depende de `toolPermission` en su
+`settings.json`:
+
+- Con `request-review` (el valor por defecto de agy, el que usa Miguel) solo
+  corre lo que está en `permissions.allow`. Si intenta otro comando, lo niega
+  y cancela el turno entero.
+- Con `always-proceed` (el que tiene Juan) lo corre todo sin preguntar.
+
+`permisosAgy` le da al bloque su propia lista sin tocar la global. El script
+valida el archivo, escribe `logs/agy-settings.json` antes de cada turno de agy
+(así un agente no puede cambiar su lista entre turnos) y se lo pasa con
+`--settings`, que solo vale para esa sesión:
+
+- `toolPermission` queda en `request-review` (o en `strict`, si el archivo lo
+  pide), aunque la configuración global tenga `always-proceed`.
+- El `allow` de la sesión reemplaza al global: lo que el bloque necesita tiene
+  que estar en su lista.
+- Las `deny` globales siguen activas. Por eso el archivo solo acepta
+  `permissions.allow` y `toolPermission`: un `deny` reemplazaría el del
+  usuario.
+
+Comprobado con agy real: Miguel, con 1.5.23 el 04-12-2026 (el `allow` se
+reemplaza y la `deny` global sigue), y Juan, con 1.5.24 el 05-12-2026
+(`request-review` en la sesión le gana a `always-proceed`).
+
+Cuándo se usa:
+
+- Si el agy de quien lanza no tiene `always-proceed`, lo necesita todo bloque
+  con agy.
+- Con `always-proceed` es opcional: sirve para correr restringido un bloque de
+  alto riesgo.
+
+Cómo armar la lista:
+
+- Se deriva del proyecto antes de lanzar: los scripts del manifiesto
+  (`package.json` u otro), el runner de pruebas, `comandoPrueba`, los comandos
+  que piden los criterios y los de lectura (`git status`, `git diff`, `rg`,
+  `Get-Content`...).
+- Cada regla es `command(<comando exacto>)` o `command(regex:<expresión>)`.
+  La expresión tiene que cubrir el comando entero.
+- **La cola de una regex es una lista de caracteres permitidos, nunca `.*`.**
+  Con `command(regex:hostname.*)`, agy corrió `hostname; whoami`. Con
+  `[^;&|]*` bloqueó el `;`, pero corrió `echo $(whoami)`. La cola segura es
+  `[\w ./:=,+'*-]*`: letras, números, espacios y `. / : = , + ' * -`, sin
+  `$`, comillas dobles, paréntesis ni separadores. Se comprobó el
+  05-12-2026.
+- Para compartirla entre los bloques de un proyecto, va en
+  `planificacion/comun/agy-permisos.json` y cada `ciclo.json` la apunta con
+  `"permisosAgy": "../../../../comun/agy-permisos.json"`.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "command(regex:npm(\\.cmd)? (test|run (lint|build|test:unit))[\\w ./:=,+'*-]*)",
+      "command(regex:npx(\\.cmd)? (tsc|eslint|prettier|playwright test)[\\w ./:=,+'*-]*)",
+      "command(regex:git (status|diff|log|show|ls-files|rev-parse|grep)[\\w ./:=,+'*-]*)",
+      "command(regex:(rg|ls|cat|head|tail|wc|pwd)[\\w ./:=,+'*-]*)",
+      "command(regex:(Get-Content|Get-ChildItem|Select-String|Test-Path)[\\w ./:=,+'*-]*)"
+    ]
+  }
+}
+```
+
+Si agy niega algo, `consumo[].accionesNegadas` lo registra y el log de
+progreso lo anota (ver la sección 5).
 
 ## 3. Lanzar
 
@@ -185,7 +255,10 @@ node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloq
    del modelo está por debajo de `cuotaMinima`, escala `SIN_CUOTA`; si lo
    que está bajo es la de 5 h, espera a que se renueve (hasta
    `esperaCuotaMaxMinutos`). Si `agy usage` falla, sigue sin revisar. Lanza
-   al implementador (`--mode accept-edits`) con `instruccion.md`.
+   al implementador (`--mode accept-edits`) con `instruccion.md`. Con
+   `permisosAgy`, toda llamada `-p` de agy (implementador o verificador, también
+   al retomar) lleva `--settings` con `logs/agy-settings.json`, reescrito antes
+   de cada turno. `agy usage` nunca lo lleva.
 4. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`.
 5. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
@@ -218,14 +291,16 @@ un veredicto válido tras un reintento.
 `criterios` (con evidencia), `detalles` (hallazgos no bloqueantes),
 `hallazgosPendientes`, los archivos que cambió cada agente, la prueba final,
 los ids de conversación y, al final, cinco campos para medir el gasto por
-bloque:
+bloque, más `permisosAgy` (la ruta resuelta del archivo, o `null` sin él):
 
 - `modelos`: `{ implementador, verificador }` como `agy:<modelo>` o
   `claude:<modelo>@<effort>`.
 - `consumo`: un elemento por turno con `turno`, `motor`, `modelo`,
   `effort`, `estado`, `tokensEntrada`, `tokensCache`, `tokensSalida`,
-  `costoUsd` (solo Claude Code: lo de ese turno, aunque retome la sesión) y
-  `duracionSegundos`. En la prueba de humo del 02-12-2026, Sonnet `medium`
+  `costoUsd` (solo Claude Code: lo de ese turno, aunque retome la sesión),
+  `duracionSegundos` y `accionesNegadas`: en turnos de agy, la lista
+  `denied_actions` de su salida (`[]` si no la trae), y en turnos de Claude
+  Code, `null`. En la prueba de humo del 02-12-2026, Sonnet `medium`
   verificó un bloque mínimo por unos 0,33 USD de precio de lista: 0,28 en
   r0 (61k tokens de contexto base) y 0,05 en la reverificación.
 - `cuotaGemini`: `{ inicio, fin }`, cada uno `{ semanal, cincoHoras }` con la
@@ -240,6 +315,11 @@ bloque:
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones). Los
   `detalles` baratos se arreglan en la misma entrega.
+- **`accionesNegadas` no vacío** en un turno de agy: el turno se canceló en
+  ese punto, aunque agy responda `status: SUCCESS` (sin texto y con código
+  0). No cambia el estado del ciclo, así que el verificador encuentra el
+  trabajo a medias. Agregar el comando que falta a la lista (el log del turno
+  en `logs/` muestra qué intentaba) y relanzar con un `retoma.md`.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
     equivocado, corregirlo y relanzar. Si es una decisión de Juan,
@@ -314,9 +394,10 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
   por cambio. Sin `.bak`: el historial está en git.
 - El script tiene sus pruebas en `scripts/ciclo.test.mjs`, y las de los
   verificadores que aprobaron sus cambios en `scripts/pruebas-verificador/`,
-  `scripts/pruebas-verificador-presupuesto/` y
-  `scripts/pruebas-verificador-reservas/` (cerca de un minuto cada una). Si
-  se cambia el script, correr las cuatro. Usan agentes falsos
+  `scripts/pruebas-verificador-presupuesto/`,
+  `scripts/pruebas-verificador-reservas/` y
+  `scripts/pruebas-verificador-permisos/` (cerca de un minuto cada una). Si
+  se cambia el script, correr las cinco. Usan agentes falsos
   (`scripts/pruebas/agy-falso.mjs` y `claude-falso.mjs`, elegidos con
   `CICLO_AGY` y `CICLO_CLAUDE`); `CICLO_POLL_CUOTA_MS` acorta la espera
   entre lecturas de cuota. Para el presupuesto, `CICLO_ESTADO_CUOTA` apunta a
