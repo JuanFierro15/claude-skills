@@ -170,6 +170,12 @@ valida el archivo, escribe `logs/agy-settings.json` antes de cada turno de agy
 - Las `deny` globales siguen activas. Por eso el archivo solo acepta
   `permissions.allow` y `toolPermission`: un `deny` reemplazaría el del
   usuario.
+- Una regla `deny` se escribe `command(regex:.*<comando>.*)`, para que lo
+  encuentre en cualquier parte de la línea. Con `command(regex:whoami...)`,
+  agy bloqueó `whoami` pero corrió `hostname; whoami`. Con
+  `command(regex:.*whoami.*)` bloqueó los dos y también `echo $(whoami)`.
+  En turbo, un `deny` no cancela el turno ni aparece en `denied_actions`:
+  agy recibe el error y sigue.
 
 Comprobado con agy real: Miguel, con 1.5.23 el 04-12-2026 (el `allow` se
 reemplaza y la `deny` global sigue), y Juan, con 1.5.24 el 05-12-2026
@@ -214,8 +220,8 @@ Cómo armar la lista:
 }
 ```
 
-Si agy niega algo, `consumo[].accionesNegadas` lo registra y el log de
-progreso lo anota (ver la sección 5).
+Si agy niega algo, `consumo[].accionesNegadas` lo registra, el log de
+progreso lo anota y el ciclo escala `PERMISO_NEGADO` (ver la sección 5).
 
 ## 3. Lanzar
 
@@ -282,8 +288,9 @@ node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloq
 9. Escribe `resultado.json` e imprime el resumen.
 
 Escala de inmediato, sin gastar rondas, si `HEAD` cambia, si un agente toca
-archivos que no le tocan, si se acaba la cuota, o si el verificador no devuelve
-un veredicto válido tras un reintento.
+archivos que no le tocan, si se acaba la cuota, si agy niega una acción
+(`denied_actions` no vacío), o si el verificador no devuelve un veredicto
+válido tras un reintento.
 
 ## 5. Leer el resultado
 
@@ -315,11 +322,6 @@ bloque, más `permisosAgy` (la ruta resuelta del archivo, o `null` sin él):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones). Los
   `detalles` baratos se arreglan en la misma entrega.
-- **`accionesNegadas` no vacío** en un turno de agy: el turno se canceló en
-  ese punto, aunque agy responda `status: SUCCESS` (sin texto y con código
-  0). No cambia el estado del ciclo, así que el verificador encuentra el
-  trabajo a medias. Agregar el comando que falta a la lista (el log del turno
-  en `logs/` muestra qué intentaba) y relanzar con un `retoma.md`.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
     equivocado, corregirlo y relanzar. Si es una decisión de Juan,
@@ -347,6 +349,13 @@ bloque, más `permisosAgy` (la ruta resuelta del archivo, o `null` sin él):
       trabajo hecho sigue en el árbol: anteponer un `retoma.md` a la
       instrucción que lo diga.
     - Si se acabó el plan de Claude, avisar a Juan.
+  - `PERMISO_NEGADO`: agy intentó una acción fuera de su lista
+    (`permisosAgy`) y canceló el turno en ese punto, aunque respondió
+    `status: SUCCESS` sin texto. El `motivo` dice en qué turno y cuántas
+    acciones; el log del turno en `logs/` muestra qué intentaba. Si el
+    comando es legítimo, agregarlo a la lista y relanzar con un `retoma.md`
+    (el trabajo hecho sigue en el árbol). Si no lo es, revisar la
+    instrucción.
   - `VEREDICTO_INVALIDO`, `TIEMPO_AGOTADO`, `AGY_NO_DISPONIBLE`,
     `CLAUDE_NO_DISPONIBLE`, `SIN_CONVERSACION`: relanzar una vez; si se
     repite, verificar a mano o avisar a Juan.
@@ -395,9 +404,10 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
 - El script tiene sus pruebas en `scripts/ciclo.test.mjs`, y las de los
   verificadores que aprobaron sus cambios en `scripts/pruebas-verificador/`,
   `scripts/pruebas-verificador-presupuesto/`,
-  `scripts/pruebas-verificador-reservas/` y
-  `scripts/pruebas-verificador-permisos/` (cerca de un minuto cada una). Si
-  se cambia el script, correr las cinco. Usan agentes falsos
+  `scripts/pruebas-verificador-reservas/`,
+  `scripts/pruebas-verificador-permisos/` y
+  `scripts/pruebas-verificador-permiso-negado/` (cerca de un minuto cada
+  una). Si se cambia el script, correr las seis. Usan agentes falsos
   (`scripts/pruebas/agy-falso.mjs` y `claude-falso.mjs`, elegidos con
   `CICLO_AGY` y `CICLO_CLAUDE`); `CICLO_POLL_CUOTA_MS` acorta la espera
   entre lecturas de cuota. Para el presupuesto, `CICLO_ESTADO_CUOTA` apunta a
