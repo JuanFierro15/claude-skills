@@ -156,7 +156,8 @@ En `-p`, lo que agy puede correr depende de `toolPermission` en su
 - Con `request-review` (el valor por defecto de agy, el que usa Miguel) solo
   corre lo que está en `permissions.allow`. Si intenta otro comando, lo niega
   y cancela el turno entero.
-- Con `always-proceed` (el que tiene Juan) lo corre todo sin preguntar.
+- Con `always-proceed` (el que tiene Juan) corre todo sin preguntar, salvo lo
+  que bloquea su lista `deny` global (ver el `CLAUDE.md` global).
 
 `permisosAgy` le da al bloque su propia lista sin tocar la global. El script
 valida el archivo, escribe `logs/agy-settings.json` antes de cada turno de agy
@@ -170,12 +171,15 @@ valida el archivo, escribe `logs/agy-settings.json` antes de cada turno de agy
 - Las `deny` globales siguen activas. Por eso el archivo solo acepta
   `permissions.allow` y `toolPermission`: un `deny` reemplazaría el del
   usuario.
-- Una regla `deny` se escribe `command(regex:.*<comando>.*)`, para que lo
-  encuentre en cualquier parte de la línea. Con `command(regex:whoami...)`,
+- Una regla `deny` se escribe `command(regex:(?i).*<comando>.*)`, para que
+  encuentre el comando en cualquier parte de la línea y sin importar
+  mayúsculas (PowerShell no las distingue). Con `command(regex:whoami...)`,
   agy bloqueó `whoami` pero corrió `hostname; whoami`. Con
   `command(regex:.*whoami.*)` bloqueó los dos y también `echo $(whoami)`.
-  En turbo, un `deny` no cancela el turno ni aparece en `denied_actions`:
-  agy recibe el error y sigue.
+  Una `deny` gana sobre un `allow` exacto: con `command(git push origin main)`
+  en `allow`, ese comando igual quedó bloqueado. En turbo, un `deny` no
+  cancela el turno ni aparece en `denied_actions`: agy recibe el error
+  ("Matches user-configured deny rule") y sigue.
 
 Comprobado con agy real: Miguel, con 1.5.23 el 04-12-2026 (el `allow` se
 reemplaza y la `deny` global sigue), y Juan, con 1.5.24 el 05-12-2026
