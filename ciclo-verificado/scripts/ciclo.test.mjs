@@ -3297,7 +3297,7 @@ describe('Permisos de agy por bloque', () => {
       const env = crearEntorno(t, {
         ciclo: { ...AMBOS_AGY, ...(conPermisos ? { permisosAgy: 'permisos.json' } : {}) },
         pasos: [
-          con(pasoImpl('src/app.js', 'v0'), negadas),
+          pasoImpl('src/app.js', 'v0'),
           con(pasoVerifAgy(veredictoFallaC2()), 'RunCommand'),
           pasoImpl('src/app.js', 'v1'),
           con(pasoVerifAgy(veredictoC2Ok()), { action: 'command' }),
@@ -3307,11 +3307,27 @@ describe('Permisos de agy por bloque', () => {
       const res = correrMixto(env);
 
       assert.equal(res.status, 0);
-      assert.deepStrictEqual(res.resultado.consumo.map((c) => c.accionesNegadas), [negadas, [], [], []]);
+      assert.deepStrictEqual(res.resultado.consumo.map((c) => c.accionesNegadas), [[], [], [], []]);
       assert.equal(Object.keys(res.resultado.consumo[0]).at(-1), 'accionesNegadas');
       assert.equal(res.resultado.permisosAgy, conPermisos ? path.join(env.bloque, 'permisos.json') : null);
       assert.equal(res.stderr.includes('r0 verificador: acciones negadas'), false);
       assert.equal(res.stderr.includes('r1 implementador: acciones negadas'), false);
+
+      // Con lista no vacia de denied_actions en agy: escala PERMISO_NEGADO y conserva la copia en consumo.
+      const envNeg = crearEntorno(t, {
+        ciclo: { ...AMBOS_AGY, ...(conPermisos ? { permisosAgy: 'permisos.json' } : {}) },
+        pasos: [con(pasoImpl('src/app.js', 'v0'), negadas)],
+      });
+      escribirPermisos(path.join(envNeg.bloque, 'permisos.json'));
+      const resNeg = correrMixto(envNeg);
+      assert.equal(resNeg.status, 1);
+      assert.equal(resNeg.resultado.codigo, 'PERMISO_NEGADO');
+      assert.equal(
+        resNeg.resultado.motivo,
+        'acciones negadas por agy en el turno del implementador (r0): 2 (RunCommand, write_file)',
+      );
+      assert.deepStrictEqual(resNeg.resultado.consumo.map((c) => c.accionesNegadas), [negadas]);
+      assert.equal(Object.keys(resNeg.resultado.consumo[0]).at(-1), 'accionesNegadas');
     }
 
     // Salida que no es JSON y escalado: el campo sigue ahi.
@@ -3332,7 +3348,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(error.resultado.permisosAgy, path.join(otro.bloque, 'permisos.json'));
   });
 
-  test('A8. las acciones negadas se anotan en el log sin cambiar el resultado', (t) => {
+  test('A8. las acciones negadas se anotan en el log y escalan PERMISO_NEGADO', (t) => {
     const negadas = [
       { display_name: 'Ejecutar comando', action: 'command' },
       { display_name: '', action: 'write_file' },
@@ -3347,16 +3363,21 @@ describe('Permisos de agy por bloque', () => {
     const con = correr(negadas);
     const sin = correr(null);
 
-    for (const campo of ['estado', 'codigo', 'correcciones', 'criterios', 'motivo', 'archivosImplementador']) {
-      assert.deepStrictEqual(con.res.resultado[campo], sin.res.resultado[campo], campo);
-    }
-    assert.equal(con.res.status, sin.res.status);
+    assert.equal(con.res.status, 1);
+    assert.equal(con.res.resultado.estado, 'ESCALADO');
+    assert.equal(con.res.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(
+      con.res.resultado.motivo,
+      'acciones negadas por agy en el turno del implementador (r0): 3 (Ejecutar comando, write_file, ?)',
+    );
     assert.ok(
       con.res.stderr.includes(
         `[ciclo ${con.env.bloqueNombre}] r0 implementador: acciones negadas por agy: 3 (Ejecutar comando, write_file, ?)\n`,
       ),
       con.res.stderr,
     );
+    assert.equal(sin.res.status, 0);
+    assert.equal(sin.res.resultado.estado, 'APROBADO');
     assert.equal(sin.res.stderr.includes('acciones negadas'), false);
     assert.equal(correr([]).res.stderr.includes('acciones negadas'), false);
   });
@@ -3371,9 +3392,13 @@ describe('Permisos de agy por bloque', () => {
       impl.salida.denied_actions = [{ display_name: displayName, action: 'command' }];
       const env = crearEntorno(t, { pasos: [impl, pasoVerifAgy(hacerVeredicto('APROBADO'))] });
       const res = correrMixto(env);
-      assert.equal(res.status, 0, res.stderr);
-      assert.equal(res.resultado.estado, 'APROBADO');
-      assert.equal(res.resultado.codigo, 'OK');
+      assert.equal(res.status, 1, res.stderr);
+      assert.equal(res.resultado.estado, 'ESCALADO');
+      assert.equal(res.resultado.codigo, 'PERMISO_NEGADO');
+      assert.equal(
+        res.resultado.motivo,
+        `acciones negadas por agy en el turno del implementador (r0): 1 (${displayName})`,
+      );
       assert.deepStrictEqual(res.resultado.consumo[0].accionesNegadas, [
         { display_name: displayName, action: 'command' },
       ]);
@@ -3491,5 +3516,250 @@ describe('Permisos de agy por bloque', () => {
       assert.deepStrictEqual(JSON.parse(llamada.ajustes), esperado);
     }
     assert.deepStrictEqual(leerAjustes(envDel), esperado);
+  });
+
+  test('A12 (C1/C6). implementador en r0 con denied_actions escala PERMISO_NEGADO de inmediato y completa resultado.json y stderr', (t) => {
+    const negadas = [{ display_name: 'npm test', action: 'command' }, { action: 'write_file' }];
+    const impl = pasoImpl('src/app.js', 'v0', 'ci-perm');
+    impl.salida.denied_actions = negadas;
+
+    const env = crearEntorno(t, {
+      ciclo: { ...AMBOS_AGY, permisosAgy: 'permisos.json' },
+      pasos: [impl, pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const rutaPermisos = escribirPermisos(path.join(env.bloque, 'permisos.json'));
+    const res = correrMixto(env, { cwd: env.raiz });
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(
+      res.resultado.motivo,
+      'acciones negadas por agy en el turno del implementador (r0): 2 (npm test, write_file)',
+    );
+    assert.equal(res.llamadas.length, 1);
+    assert.equal(fs.existsSync(path.join(env.bloque, 'logs', 'r0-prueba.log')), false);
+    assert.equal(res.resultado.pruebaFinal, null);
+    assert.equal(res.resultado.consumo.length, 1);
+    assert.deepStrictEqual(res.resultado.consumo[0].accionesNegadas, negadas);
+    assert.deepStrictEqual(res.resultado.archivosImplementador, ['src/app.js']);
+    assert.deepStrictEqual(res.resultado.archivosVerificador, []);
+    assert.deepStrictEqual(res.resultado.conversaciones, { implementador: 'ci-perm', verificador: null });
+    assert.equal(res.resultado.permisosAgy, rutaPermisos);
+    assert.deepStrictEqual(res.resultado.modelos, {
+      implementador: 'agy:gemini-4-hydrogen-high',
+      verificador: 'agy:gemini-4-neon-high',
+    });
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepStrictEqual(res.resultado.cuotaGemini, {
+      inicio: { semanal: 1, cincoHoras: 1 },
+      fin: { semanal: 1, cincoHoras: 1 },
+    });
+
+    const lineaNegadas = `[ciclo ${env.bloqueNombre}] r0 implementador: acciones negadas por agy: 2 (npm test, write_file)\n`;
+    const lineaEscalado = `[ciclo ${env.bloqueNombre}] ESCALADO PERMISO_NEGADO: acciones negadas por agy en el turno del implementador (r0): 2 (npm test, write_file)\n`;
+    const posNegadas = res.stderr.indexOf(lineaNegadas);
+    const posEscalado = res.stderr.indexOf(lineaEscalado);
+    assert.ok(posNegadas !== -1, res.stderr);
+    assert.ok(posEscalado > posNegadas, res.stderr);
+  });
+
+  test('A13 (C2). escala PERMISO_NEGADO en correccion r1 y cuando el verificador es agy sin reintentar', (t) => {
+    // 1. Implementador en r1 retoma con --conversation y devuelve denied_actions.
+    const implR1 = pasoImpl('src/app.js', 'v1', 'ci-1');
+    implR1.salida.denied_actions = [{ display_name: 'git diff', action: 'command' }];
+    const envR1 = crearEntorno(t, {
+      ciclo: AMBOS_AGY,
+      pasos: [
+        pasoImpl('src/app.js', 'v0', 'ci-1'),
+        pasoVerifAgy(veredictoFallaC2()),
+        implR1,
+        pasoVerifAgy(veredictoC2Ok()),
+      ],
+    });
+    const resR1 = correrMixto(envR1, { cwd: envR1.raiz });
+    assert.equal(resR1.status, 1);
+    assert.equal(resR1.resultado.estado, 'ESCALADO');
+    assert.equal(resR1.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(
+      resR1.resultado.motivo,
+      'acciones negadas por agy en el turno del implementador (r1): 1 (git diff)',
+    );
+    assert.equal(resR1.resultado.correcciones, 1);
+    assert.equal(resR1.llamadas.length, 3);
+    assert.equal(valorFlag(resR1.llamadas[2].argv, '--conversation'), 'ci-1');
+    assert.equal(fs.existsSync(path.join(envR1.bloque, 'logs', 'r1-prueba.log')), false);
+
+    // 2. Verificador agy en r0 devuelve denied_actions sin veredicto: escala sin reintento.
+    const envVerif = crearEntorno(t, {
+      ciclo: AMBOS_AGY,
+      pasos: [
+        pasoImpl('src/app.js', 'v0'),
+        { salida: { conversation_id: 'cv-1', status: 'SUCCESS', denied_actions: [{ action: 'node --test' }] } },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+    const resVerif = correrMixto(envVerif, { cwd: envVerif.raiz });
+    assert.equal(resVerif.status, 1);
+    assert.equal(resVerif.resultado.estado, 'ESCALADO');
+    assert.equal(resVerif.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(
+      resVerif.resultado.motivo,
+      'acciones negadas por agy en el turno del verificador (r0): 1 (node --test)',
+    );
+    assert.equal(resVerif.llamadas.length, 2);
+    assert.equal(fs.existsSync(path.join(envVerif.bloque, 'logs', 'r0-verificador-reintento.json')), false);
+  });
+
+  test('A14 (C3). controles previos tienen prioridad sobre PERMISO_NEGADO', (t) => {
+    const negadas = [{ display_name: 'npm test', action: 'command' }];
+
+    // 1. SIN_CUOTA + denied_actions
+    const envCuota = crearEntorno(t, {
+      pasos: [{ salida: { status: 'ERROR', error: 'quota exceeded', denied_actions: negadas } }],
+    });
+    const rCuota = correrMixto(envCuota, { cwd: envCuota.raiz });
+    assert.equal(rCuota.status, 1);
+    assert.equal(rCuota.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(rCuota.resultado.motivo, 'cuota agotada en turno del implementador (r0)');
+
+    // 2. HEAD_CAMBIO + denied_actions (cwd fuera de todo repo)
+    const envHead = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'v0' },
+          commit: true,
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS', denied_actions: negadas },
+        },
+      ],
+    });
+    const refAntes = gitEn(envHead.repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const shaAntes = gitEn(envHead.repo, ['rev-parse', 'HEAD']);
+    const rHead = correrMixto(envHead, { cwd: envHead.raiz });
+    const refDespues = gitEn(envHead.repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const shaDespues = gitEn(envHead.repo, ['rev-parse', 'HEAD']);
+    assert.equal(rHead.status, 1);
+    assert.equal(rHead.resultado.codigo, 'HEAD_CAMBIO');
+    assert.equal(
+      rHead.resultado.motivo,
+      `HEAD o la rama cambio durante el turno del implementador (antes ${refAntes} ${shaAntes}, despues ${refDespues} ${shaDespues})`,
+    );
+
+    // 3. FUERA_DE_PERMITIDOS + denied_actions
+    const envFuera = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'otro/archivo.js': 'no' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS', denied_actions: negadas },
+        },
+      ],
+    });
+    const rFuera = correrMixto(envFuera, { cwd: envFuera.raiz });
+    assert.equal(rFuera.status, 1);
+    assert.equal(rFuera.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(rFuera.resultado.motivo, 'el implementador modifico archivos fuera de permitidos: otro/archivo.js');
+
+    // 4. TOCO_PRUEBAS_VERIFICADOR + denied_actions
+    const envToco = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'tests/verif/a.test.js': 'no' },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS', denied_actions: negadas },
+        },
+      ],
+    });
+    const rToco = correrMixto(envToco, { cwd: envToco.raiz });
+    assert.equal(rToco.status, 1);
+    assert.equal(rToco.resultado.codigo, 'TOCO_PRUEBAS_VERIFICADOR');
+    assert.equal(rToco.resultado.motivo, 'el implementador modifico pruebas del verificador: tests/verif/a.test.js');
+
+    // 5. VERIFICADOR_FUERA_DE_CARPETA + denied_actions
+    const envVerifFuera = crearEntorno(t, {
+      ciclo: AMBOS_AGY,
+      pasos: [
+        pasoImpl('src/app.js', 'v0'),
+        {
+          escribir: { 'src/tocado.js': 'no' },
+          salida: {
+            conversation_id: 'cv-1',
+            status: 'SUCCESS',
+            denied_actions: negadas,
+            structured_output: hacerVeredicto('APROBADO'),
+          },
+        },
+      ],
+    });
+    const rVerifFuera = correrMixto(envVerifFuera, { cwd: envVerifFuera.raiz });
+    assert.equal(rVerifFuera.status, 1);
+    assert.equal(rVerifFuera.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(rVerifFuera.resultado.motivo, 'el verificador modifico archivos fuera de su carpeta: src/tocado.js');
+    assert.deepStrictEqual(rVerifFuera.resultado.consumo[1].accionesNegadas, negadas);
+  });
+
+  test('A15 (C4). denied_actions vacio, ausente, null, texto u objeto no escala por permisos y aprueba', (t) => {
+    const variantes = [
+      ['vacio', []],
+      ['ausente', undefined],
+      ['null', null],
+      ['texto', 'npm test'],
+      ['objeto', { action: 'command' }],
+    ];
+    for (const [etiqueta, valor] of variantes) {
+      const impl = pasoImpl();
+      if (valor !== undefined) impl.salida.denied_actions = valor;
+      const env = crearEntorno(t, { pasos: [impl, pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+      const res = correrMixto(env, { cwd: env.raiz });
+      assert.equal(res.status, 0, `${etiqueta}: ${res.stderr}`);
+      assert.equal(res.resultado.estado, 'APROBADO', etiqueta);
+      assert.equal(res.resultado.codigo, 'OK', etiqueta);
+      assert.deepStrictEqual(res.resultado.consumo[0].accionesNegadas, [], etiqueta);
+      assert.equal(res.stderr.includes('acciones negadas'), false, etiqueta);
+    }
+  });
+
+  test('A16 (C5). Claude Code con permission_denials no escala PERMISO_NEGADO y mantiene accionesNegadas en null', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl('src/app.js', 'v0')],
+    });
+    const res = correrMixto(env, {
+      cwd: env.raiz,
+      claude: [
+        {
+          salida: {
+            ...salidaClaude({ structured: hacerVeredicto('APROBADO') }),
+            permission_denials: [{ tool_name: 'Bash', tool_use_id: 'tu-1' }],
+          },
+        },
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.deepStrictEqual(res.resultado.consumo.map((c) => c.accionesNegadas), [[], null]);
+    assert.equal(res.stderr.includes('acciones negadas'), false);
+  });
+
+  test('A17 (C6). PERMISO_NEGADO con respaldo y presupuesto suficiente quita la reserva al cerrar', (t) => {
+    const impl = pasoImpl('src/app.js', 'v0');
+    impl.salida.denied_actions = [{ display_name: 'npm test', action: 'command' }];
+    const env = crearEntorno(t, {
+      ciclo: { respaldo: RESPALDO },
+      pasos: [impl],
+    });
+    const res = correrMixto(env, {
+      cwd: env.raiz,
+      usage: [bucketsUsage({ semanal: 0.55, resetSemanal: RESET })],
+      extraEnv: envAhora(),
+    });
+    assert.equal(res.status, 1, res.stderr);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(
+      res.resultado.motivo,
+      'acciones negadas por agy en el turno del implementador (r0): 1 (npm test)',
+    );
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')), estadoDe());
   });
 });

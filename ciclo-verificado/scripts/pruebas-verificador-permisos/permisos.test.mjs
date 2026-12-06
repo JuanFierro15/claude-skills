@@ -136,7 +136,7 @@ describe('Verificador permisosAgy', () => {
         { escribir: { 'src/a.js': 'v1' }, salida: salC('si', null) },
       ],
       agy: [
-        verifAgy(FALLA, { denied_actions: [{ display_name: 'A' }, { action: 'B' }] }),
+        verifAgy(FALLA),
         verifAgy(OK2),
       ],
     });
@@ -154,9 +154,8 @@ describe('Verificador permisosAgy', () => {
     for (const l of r.usage) assert.equal(l.argv.includes('--settings'), false);
     assert.deepStrictEqual(
       r.resultado.consumo.map((c) => c.accionesNegadas),
-      [null, [{ display_name: 'A' }, { action: 'B' }], null, []],
+      [null, [], null, []],
     );
-    assert.ok(r.stderr.includes('[ciclo b1] r0 verificador: acciones negadas por agy: 2 (A, B)\n'), r.stderr);
   });
 
   test('V2 (C7 literal). display_name o action de solo espacios es "texto no vacio"', (t) => {
@@ -167,7 +166,10 @@ describe('Verificador permisosAgy', () => {
         verifAgy(ver('APROBADO', { C1: true, C2: true })),
       ],
     });
-    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.resultado.estado, 'ESCALADO');
+    assert.equal(r.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(r.resultado.motivo, 'acciones negadas por agy en el turno del implementador (r0): 2 (  ,  )');
     const linea = r.stderr.split('\n').find((l) => l.includes('acciones negadas'));
     assert.equal(linea, '[ciclo b1] r0 implementador: acciones negadas por agy: 2 (  ,  )');
   });

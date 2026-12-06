@@ -1161,6 +1161,10 @@ function nombreAccionNegada(accion) {
   return nombre ?? '?';
 }
 
+function resumenAccionesNegadas(negadas) {
+  return `${negadas.length} (${negadas.map(nombreAccionNegada).join(', ')})`;
+}
+
 // Los comandos negados son texto libre: no deben leerse como un mensaje de cuota.
 function textoParaCuotaAgy(stdout, stderr, salidaAgy) {
   if (!esObjetoPlano(salidaAgy) || !Object.hasOwn(salidaAgy, 'denied_actions')) return `${stdout}\n${stderr}`;
@@ -1978,8 +1982,7 @@ export async function main() {
       estadoCiclo.consumo.push(consumoTurno);
       const negadas = consumoTurno.accionesNegadas ?? [];
       if (negadas.length > 0) {
-        const nombres = negadas.map(nombreAccionNegada).join(', ');
-        log(`r${ronda} ${rol}: acciones negadas por agy: ${negadas.length} (${nombres})`);
+        log(`r${ronda} ${rol}: acciones negadas por agy: ${resumenAccionesNegadas(negadas)}`);
       }
 
       if (proc.timedOut) {
@@ -2058,6 +2061,12 @@ export async function main() {
           log(`r${ronda} ${rol}: ${motivo}`);
           return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
         }
+      }
+
+      if (!esClaude && negadas.length > 0) {
+        const motivo = `acciones negadas por agy en el turno del ${rol} (r${ronda}): ${resumenAccionesNegadas(negadas)}`;
+        log(`ESCALADO PERMISO_NEGADO: ${motivo}`);
+        return { escalado: { codigo: 'PERMISO_NEGADO', motivo } };
       }
 
       log(`r${ronda} ${rol}: fin (${cambios.length} archivos cambiados)`);
