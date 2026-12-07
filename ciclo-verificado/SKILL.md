@@ -89,6 +89,23 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 - Incluyen los casos para romperlo: valor límite exacto, segundo y último
   elemento, repetir la acción, fallo de red, datos de otro usuario y otro rol.
 - Un bloque visual lleva un criterio con revisión headless o captura.
+- Un bloque que cambia archivos de interfaz (HTML, CSS o SCSS, plantillas de
+  componentes) lleva además un criterio con el detector de impeccable
+  (`~/.claude/skills/impeccable/scripts/impeccable`). No usa modelo: cuesta
+  casi nada y atrapa lo que las pruebas no ven (contraste, texto gris sobre
+  color, tamaños). Desde el 07-12-2026.
+
+  ```
+  - Cn: `impeccable detect --json` sobre los archivos de interfaz que cambió
+    el bloque no reporta hallazgos nuevos frente a `HEAD`.
+    Cómo comprobarlo: correr el detector sobre cada archivo y sobre su
+    versión de `HEAD` (`git show HEAD:<ruta>`, copiada a la carpeta del
+    verificador) y comparar `antipattern` y `snippet`. En un archivo nuevo,
+    todo hallazgo cuenta como nuevo.
+  ```
+
+  Un hallazgo que el diseño pide a propósito se acepta solo si el plan lo
+  dice.
 
 Ejemplo, back del login:
 
