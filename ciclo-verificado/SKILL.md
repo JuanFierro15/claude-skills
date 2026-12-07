@@ -1,6 +1,6 @@
 ---
 name: ciclo-verificado
-description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio, a OpenCode con los modelos de NaN o (sin presupuesto de NaN) a Claude Code: lo ejecuta como un par implementador + verificador independiente (DeepSeek implementa y GLM verifica; Sonnet con Opus si no hay presupuesto de NaN) con criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script que elige el par según el presupuesto del día, y solo escala al orquestador lo que no converge."
+description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio, a OpenCode con los modelos de NaN o (sin cupo de NaN) a Claude Code: lo ejecuta como un par implementador + verificador independiente (DeepSeek implementa y GLM verifica; Sonnet con Opus si no hay cupo de NaN) con criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script que elige el par según el cupo de NaN, y solo escala al orquestador lo que no converge."
 ---
 
 # Ciclo verificado
@@ -32,13 +32,13 @@ cosa, manda el proyecto.
 | Rol | Quién | Qué hace |
 |---|---|---|
 | Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, revisión dirigida, commits |
-| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin presupuesto de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
+| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
 | Verificador | GLM 5.3 Flash de NaN, con OpenCode; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
-| Script | `scripts/ciclo.mjs` | Corre el ciclo, elige el par según el presupuesto de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
+| Script | `scripts/ciclo.mjs` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
 
 Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
 
-| Bloque | Par principal (OpenCode, NaN) | Respaldo, sin presupuesto de NaN (Claude Code) |
+| Bloque | Par principal (OpenCode, NaN) | Respaldo, sin cupo de NaN (Claude Code) |
 |---|---|---|
 | Mecánico: docs, CSS, textos, config, cambios con receta exacta | `nan/deepseek-v4-flash#high` implementa, `nan/glm5.3-flash#high` verifica | Sonnet `medium` implementa, Opus `medium` verifica |
 | Normal: implementar y escribir pruebas | igual | Sonnet `high` implementa, Opus `high` verifica |
@@ -54,7 +54,7 @@ Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
   Carbon en el PR.
 - **Gemini salió del ciclo** (decisión de Juan, 06-12-2026): toda su cuota
   queda para Carbon, que revisa el PR. El motor `agy` sigue en el script
-  (para Miguel, o si Juan lo pide), con su presupuesto diario y
+  (para Miguel, o si Juan lo pide), con el presupuesto diario de Gemini y
   `permisosAgy`: ver "Si un bloque usa agy" en la sección 2.
 - Implementador y verificador son siempre modelos distintos. En el respaldo
   son de la misma familia, y Carbon sigue siendo otra familia en la revisión
@@ -63,25 +63,29 @@ Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
   verificando costó 1,90 USD y Sonnet implementando 0,54 (3,5 veces). Con
   tres o cuatro bloques más con el respaldo, Opus compara los `consumo` de
   sus `resultado.json` y le propone a Juan si conviene cambiar ese par.
-- **Presupuesto diario de NaN**, por modelo, desde el 07-12-2026:
-  - Cada modelo tiene su cupo por periodo de facturación (DeepSeek 1.000 M y
-    GLM 500 M de tokens, con la caché incluida), que se renueva el día 6.
-  - Presupuesto del día = (límite × (1 − margen) − lo usado antes de hoy) ÷
-    días que faltan para la renovación, contando hoy.
-  - Con `respaldo` en `ciclo.json`, el script consulta `/v1/usage` de NaN al
-    empezar el bloque y corre el bloque entero con el respaldo si a un modelo
-    del par le queda menos del margen, o si lo gastado hoy más el costo
-    estimado del bloque pasa su presupuesto del día.
-  - No hay reservas entre bloques en paralelo. Lo que un día se pasa, el
-    día siguiente lo descuenta.
+- **Cupo de NaN**, por modelo:
+  - Cada modelo tiene su cupo por periodo de facturación: DeepSeek 1.000 M y
+    GLM 500 M de tokens, con la caché incluida. Se renueva el día 6 de cada
+    mes.
+  - Sin límite diario (decisión de Juan, 07-12-2026): con `respaldo` en
+    `ciclo.json`, el script consulta `/v1/usage` de NaN al empezar el
+    bloque. Corre el bloque entero con el respaldo solo si a un modelo del
+    par le queda menos del margen (5 %) de su cupo, o si no pudo leer el
+    cupo.
   - Todo bloque lleva `respaldo`. Sin él, el bloque corre con el par
-    principal aunque no haya presupuesto (el log lo dice).
-  - La configuración está en `estado/cupo-nan.json` (ver la sección 2). La
-    key de NaN la lee el script de `opencode auth export`, tomando solo la
-    credencial de NaN. Nunca pasa por el chat ni por un archivo del bloque.
-  - `node scripts/ciclo.mjs --presupuesto` muestra el presupuesto del día de
-    cada modelo sin lanzar nada. Un hook lo corre al abrir cada sesión de
-    Claude Code.
+    principal aunque no haya cupo (el log lo dice).
+  - La configuración está en `estado/cupo-nan.json` (ver la sección 2).
+  - La key de NaN la lee el script de `opencode auth export`, tomando solo
+    la credencial de NaN. Nunca pasa por el chat ni por un archivo del
+    bloque.
+  - `node scripts/ciclo.mjs --presupuesto` muestra el cupo de cada modelo
+    (campo `cupoNan`) sin lanzar nada. Un hook lo corre al abrir cada sesión
+    de Claude Code.
+- **Si Juan pide otro par** (por ejemplo, Sonnet y Opus porque le sobra
+  cuota de Claude), ese par va como principal en el `ciclo.json` de los
+  bloques que diga. Si el par no usa modelos de NaN, el script no consulta
+  el cupo. La regla global no cambia: aplica a lo que Juan pidió (hoy, esta
+  etapa o un proyecto, y entonces va en el `CLAUDE.md` del proyecto).
 - **Lo que cuesta un bloque en NaN** es casi todo contexto reenviado: cada
   paso del agente vuelve a mandar la conversación, así que el costo es más o
   menos pasos × contexto, y la salida más el razonamiento no llega al 1 %. Por
@@ -172,9 +176,9 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `repo` | sí | Raíz del checkout donde trabaja el par (su worktree si corre en paralelo) |
 | `implementador` | sí | Rol según la tabla "Modelos del par": un objeto `{ motor, modelo, effort }` con `motor` `opencode`, `claude` o `agy`. Con `opencode`, `modelo` es `<proveedor>/<modelo>#<variante>`; `effort` solo vale con `claude`. Un texto suelto es un modelo de agy |
 | `verificador` | sí | Igual que `implementador`. Nunca el mismo motor y modelo que el implementador |
-| `respaldo` | no (sin respaldo) | Par de Claude Code para cuando no hay presupuesto: `{ "implementador": <rol>, "verificador": <rol> }`, los dos con `motor` `claude` y modelos distintos (ver "Modelos del par"). Todo bloque lo lleva |
+| `respaldo` | no (sin respaldo) | Par de Claude Code para cuando no hay cupo de NaN (o presupuesto de Gemini, si el par principal usa agy): `{ "implementador": <rol>, "verificador": <rol> }`, los dos con `motor` `claude` y modelos distintos (ver "Modelos del par"). Todo bloque lo lleva |
 | `reservaRevision` | no (0.15) | Solo si el par principal usa agy: fracción de la semanal de Gemini (mayor que 0 y menor que 1) reservada para revisar PR |
-| `costoEstimadoBloque` | no (0.02) | Solo si el par principal usa agy: fracción de la semanal de Gemini (mayor que 0 y menor que 1) que se estima que gasta el bloque. El de NaN va en `estado/cupo-nan.json` |
+| `costoEstimadoBloque` | no (0.02) | Solo si el par principal usa agy: fracción de la semanal de Gemini (mayor que 0 y menor que 1) que se estima que gasta el bloque |
 | `permitidos` | sí | Globs relativos al repo (`*` dentro de una carpeta, `**` a cualquier profundidad). Incluye todo archivo que un criterio obliga a tocar, como una prueba existente que hay que ajustar: si falta, el bloque escala `FUERA_DE_PERMITIDOS` después de hacer todo el trabajo, y la pasada se paga dos veces (le pasó al primer bloque del presupuesto, el 03-12-2026) |
 | `pruebasVerificador` | no (`null`) | Carpeta del verificador. El implementador no la puede tocar y el verificador no puede tocar nada fuera de ella |
 | `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch) |
@@ -194,18 +198,18 @@ con el respaldo y el motivo queda en `resultado.json`.
 ```json
 {
   "diaRenovacion": 6,
+  "horaRenovacionUtc": "19:33",
   "margen": 0.05,
-  "costoEstimadoBloque": 0.008,
   "modelos": { "deepseek-v4-flash": 1000000000, "glm5.3-flash": 500000000 }
 }
 ```
 
 - `diaRenovacion`: día del mes (1 a 31) en que se renueva el cupo, en UTC. Un
   31 se toma como el último día de los meses más cortos.
+- `horaRenovacionUtc` ("00:00" por defecto): hora de la renovación, en UTC
+  y en formato "HH:MM". El panel de NaN dice 19:33. Antes de esa hora, el
+  día de la renovación todavía cuenta como el periodo anterior.
 - `margen` (0.05 por defecto): fracción de cada cupo que no se toca.
-- `costoEstimadoBloque` (0.008 por defecto): fracción del cupo de cada modelo
-  que se estima que gasta un bloque. Con el límite de GLM, 0,008 son 4 M; el
-  verificador de o5 gastó 4,1 M (07-12-2026).
 - `modelos`: límite por periodo de cada modelo, en tokens, con el id sin
   `nan/` ni variante.
 
@@ -227,9 +231,12 @@ con el respaldo y el motivo queda en `resultado.json`.
   script audita cada turno (ver la sección 4).
 - Al verificador le agrega al final del encargo el formato del veredicto, y
   valida la respuesta como con los otros motores.
-- Se le acaba el cupo cuando un evento de error del turno nombra `429`,
-  `quota`, `rate limit`, `insufficient` o `exceeded`: el bloque escala
-  `SIN_CUOTA`.
+- Se le acaba el cupo cuando el error de un evento de error del turno (su
+  campo `error` o `part.error`, no el texto del agente) o la salida de
+  errores nombra `429`, `too many requests`, `rate limit`, `usage
+  limit`, `quota` o `insufficient balance`, `credits` o `funds`: el
+  bloque escala `SIN_CUOTA`. Así, un agente que solo escribe "quota" en su
+  respuesta no corta el bloque.
 
 ### Si un bloque usa agy
 
@@ -356,11 +363,9 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
 
 1. Valida la configuración (sin lanzar nada si algo falta).
 2. Si el par principal usa modelos de NaN, lee `estado/cupo-nan.json`, la key
-   (`opencode auth export`) y `/v1/usage` dos veces: el uso del periodo y el
-   de hoy. Con `respaldo`, lo usa si a un modelo le queda menos que `margen`
-   o si lo gastado hoy más el costo estimado pasa su presupuesto del día (el
-   motivo del margen gana si se cumplen los dos). Si la lectura falla, usa
-   el respaldo. El par elegido no cambia dentro del bloque.
+   (`opencode auth export`) y `/v1/usage` desde el inicio del periodo. Con
+   `respaldo`, lo usa si a un modelo le queda menos que `margen` o si la
+   lectura falla. El par elegido no cambia dentro del bloque.
    Si el par principal usa agy, elige el par con la primera
    lectura de `agy usage`. Usa el respaldo si la cuota de 5 h está bajo
    `cuotaMinima`, si la semanal está dentro de `reservaRevision` o si lo
@@ -394,7 +399,13 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    - Cada cierre queda en `procesosCerrados` y en el log.
    Con OpenCode, además audita los eventos del turno: acceso a la web, rutas
    fuera del repositorio y de la carpeta del bloque, comandos de terminal que
-   salen y permisos negados. Lo que encuentra queda en `accesosFuera`; no
+   salen y permisos negados. En la terminal mira el `workdir` de la
+   herramienta y cada comando de una línea compuesta (`;`, `&&`, `||`,
+   `|`, `&`): `cd`, `git -C` (también pegado, `-C../otro`),
+   `--prefix=` y las rutas, también las de una redirección. Un `cd` o
+   `pushd` cambia la carpeta desde la que se leen las rutas que siguen, y
+   las opciones de Windows con `//` (`tasklist //FI`) no cuentan como
+   rutas. Lo que encuentra queda en `accesosFuera`; no
    escala, lo revisa el orquestador.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`.
@@ -460,9 +471,8 @@ bloque y los controles:
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
   `huerfano`).
 - `cupoNan`: `{ periodoDesde, margen, modelos, usarRespaldo, motivo }` con
-  lo que decidió el par. Cada modelo trae `usados`, `limite`, `restante`,
-  `usadosHoy`, `presupuestoDia`, `costoEstimado` y `diasQueFaltan`. Si la
-  lectura falló, `{ error, usarRespaldo }`. `null` si el par principal no
+  lo que decidió el par. Cada modelo trae `usados`, `limite` y
+  `restante`. Si la lectura falló, `{ error, usarRespaldo }`. `null` si el par principal no
   usa NaN.
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones). Los
@@ -481,7 +491,7 @@ bloque y los controles:
     | Opus `high` | Lo toma el orquestador o se consulta a Juan |
 
     El escalón siguiente al de NaN ya es de Claude Code, así que no pasa por
-    el presupuesto de NaN: en `ciclo.json` va como par principal, sin
+    el cupo de NaN: en `ciclo.json` va como par principal, sin
     `respaldo`.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
@@ -489,9 +499,9 @@ bloque y los controles:
   - `SIN_CUOTA`: el `motivo` dice qué cuota se acabó.
     - Si fue la de NaN (`cuota de NaN/OpenCode agotada...`), relanzar con el
       respaldo de Claude Code. El trabajo hecho sigue en el árbol: anteponer
-      un `retoma.md` a la instrucción que lo diga. Si pasó con presupuesto
-      del día, revisar `estado/cupo-nan.json`: el límite o el margen no
-      reflejan el cupo real.
+      un `retoma.md` a la instrucción que lo diga. Si pasó cuando el cupo
+      decía que quedaba más del margen, revisar `estado/cupo-nan.json`: el
+      límite, la hora de renovación o el margen no reflejan el cupo real.
     - Si fue la de agy, el `motivo` dice cuándo se renueva. Todos los Gemini
       comparten cuota, así que pasar a otro Gemini no sirve: relanzar con el
       respaldo.
@@ -587,8 +597,15 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
   repositorio: el script también llama a agy desde su carpeta actual (para
   `agy usage`), y la prueba C8 llegó a cambiar la rama del repositorio
   desde donde se corrían las pruebas.
-- El presupuesto se decide una vez por bloque, con un costo estimado: un
-  bloque que gasta más que `costoEstimadoBloque` puede pasar el presupuesto
+- El cupo de NaN se mira una vez, al empezar el bloque, y los bloques en
+  paralelo no reservan nada: un bloque que arranca con poco más del margen
+  puede terminar por debajo. El margen (5 %) existe para absorber eso; si el
+  cupo se acaba a media corrida, el turno escala `SIN_CUOTA`. La consulta
+  de uso va por fechas: el día de la renovación cuenta también las horas
+  previas a la hora de renovación, y el error va hacia el lado de usar
+  Claude.
+- Con agy, el presupuesto de Gemini se decide una vez por bloque, con un
+  costo estimado: un bloque que gasta más que `costoEstimadoBloque` puede pasar el presupuesto
   del día. Mientras un bloque corre, lo que ya gastó cuenta dos veces (en lo
   gastado hoy y en su reserva); el error va hacia el lado de usar Claude. Si
   Gemini se usa fuera del ciclo (Carbon, agy a mano) antes de la primera
