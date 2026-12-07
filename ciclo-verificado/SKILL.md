@@ -403,9 +403,12 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    herramienta y cada comando de una línea compuesta (`;`, `&&`, `||`,
    `|`, `&`): `cd`, `git -C` (también pegado, `-C../otro`),
    `--prefix=` y las rutas, también las de una redirección. Un `cd` o
-   `pushd` cambia la carpeta desde la que se leen las rutas que siguen, y
-   las opciones de Windows con `//` (`tasklist //FI`) no cuentan como
-   rutas. Lo que encuentra queda en `accesosFuera`; no
+   `pushd` a una carpeta del repositorio cambia la carpeta desde la que se
+   leen las rutas que siguen, solo si va unido a ellas por `&&`, `;` o un
+   salto de línea y el comando no tiene paréntesis, acentos graves ni
+   `popd`. Así, el seguimiento nunca esconde una salida. Un `cd` sin
+   carpeta cuenta como salida (va a la carpeta personal). Las opciones de
+   Windows con `//` (`tasklist //FI`) no cuentan como rutas. Lo que encuentra queda en `accesosFuera`; no
    escala, lo revisa el orquestador.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`.
