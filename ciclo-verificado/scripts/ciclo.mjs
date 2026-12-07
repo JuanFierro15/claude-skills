@@ -1216,6 +1216,12 @@ function motivoCupoInvalido(campo) {
   return `cupo NaN: configuracion invalida (${campo})`;
 }
 
+const HORA_RENOVACION_NAN_DEFECTO = '00:00';
+
+function esHoraUtcValida(valor) {
+  return typeof valor === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(valor);
+}
+
 /**
  * Lee y valida el archivo de cupo de NaN (CICLO_CUPO_NAN o estado/cupo-nan.json).
  */
@@ -1251,6 +1257,14 @@ export function leerConfiguracionCupoNan() {
     margen = datos.margen;
   }
 
+  let horaRenovacionUtc = HORA_RENOVACION_NAN_DEFECTO;
+  if (datos.horaRenovacionUtc !== undefined) {
+    if (!esHoraUtcValida(datos.horaRenovacionUtc)) {
+      return { ok: false, motivo: motivoCupoInvalido('horaRenovacionUtc') };
+    }
+    horaRenovacionUtc = datos.horaRenovacionUtc;
+  }
+
   if (!esObjetoPlano(datos.modelos) || Object.keys(datos.modelos).length === 0) {
     return { ok: false, motivo: motivoCupoInvalido('modelos') };
   }
@@ -1267,6 +1281,7 @@ export function leerConfiguracionCupoNan() {
     ok: true,
     ruta,
     config: { diaRenovacion: datos.diaRenovacion, margen, modelos },
+    horaRenovacionUtc,
   };
 }
 
@@ -1279,39 +1294,49 @@ function diasEnMesUtc(anio, mes) {
   return new Date(Date.UTC(anio, mes, 0)).getUTCDate();
 }
 
+function diaRenovacionEnMes(anio, mes, diaRenovacion) {
+  return Math.min(diaRenovacion, diasEnMesUtc(anio, mes));
+}
+
+// Instante (ms) de la renovacion de un mes: el dia recortado al ultimo del mes,
+// a la hora configurada, en UTC.
+function instanteRenovacionUtc(anio, mes, diaRenovacion, horaRenovacionUtc) {
+  const [horas, minutos] = horaRenovacionUtc.split(':').map(Number);
+  return Date.UTC(anio, mes - 1, diaRenovacionEnMes(anio, mes, diaRenovacion), horas, minutos, 0, 0);
+}
+
 /**
  * Devuelve en AAAA-MM-DD (UTC) la renovacion del cupo de NaN mas reciente que
- * no es posterior a hoy. Un dia 31 se recorta al ultimo dia de cada mes.
+ * no es posterior a ahora. Un dia 31 se recorta al ultimo dia de cada mes. La
+ * renovacion ocurre a la hora indicada (por defecto, medianoche UTC).
  */
-export function inicioPeriodoNan(ahoraMs, diaRenovacion) {
+export function inicioPeriodoNan(ahoraMs, diaRenovacion, horaRenovacionUtc = HORA_RENOVACION_NAN_DEFECTO) {
   const fecha = new Date(ahoraMs);
   let anio = fecha.getUTCFullYear();
   let mes = fecha.getUTCMonth() + 1;
-  const diaHoy = fecha.getUTCDate();
-  const diaDeEsteMes = Math.min(diaRenovacion, diasEnMesUtc(anio, mes));
-  if (diaHoy >= diaDeEsteMes) return formatearFechaUtc(anio, mes, diaDeEsteMes);
+  if (ahoraMs >= instanteRenovacionUtc(anio, mes, diaRenovacion, horaRenovacionUtc)) {
+    return formatearFechaUtc(anio, mes, diaRenovacionEnMes(anio, mes, diaRenovacion));
+  }
   mes -= 1;
   if (mes === 0) {
     mes = 12;
     anio -= 1;
   }
-  return formatearFechaUtc(anio, mes, Math.min(diaRenovacion, diasEnMesUtc(anio, mes)));
+  return formatearFechaUtc(anio, mes, diaRenovacionEnMes(anio, mes, diaRenovacion));
 }
 
-function proximaRenovacionNan(ahoraMs, diaRenovacion) {
+export function proximaRenovacionNan(ahoraMs, diaRenovacion, horaRenovacionUtc = HORA_RENOVACION_NAN_DEFECTO) {
   const fecha = new Date(ahoraMs);
   let anio = fecha.getUTCFullYear();
   let mes = fecha.getUTCMonth() + 1;
-  const diaHoy = fecha.getUTCDate();
-  const diaDeEsteMes = Math.min(diaRenovacion, diasEnMesUtc(anio, mes));
-  if (diaHoy >= diaDeEsteMes) {
+  if (ahoraMs >= instanteRenovacionUtc(anio, mes, diaRenovacion, horaRenovacionUtc)) {
     mes += 1;
     if (mes === 13) {
       mes = 1;
       anio += 1;
     }
   }
-  return formatearFechaUtc(anio, mes, Math.min(diaRenovacion, diasEnMesUtc(anio, mes)));
+  return formatearFechaUtc(anio, mes, diaRenovacionEnMes(anio, mes, diaRenovacion));
 }
 
 // El primer texto que empieza con sk- en el arbol JSON, en orden de aparicion.
@@ -1528,7 +1553,11 @@ async function leerCupoNan(modelos) {
   if (!conf.ok) return { ok: false, motivo: conf.motivo };
 
   const ahoraMs = resolverAhoraMs();
-  const periodoDesde = inicioPeriodoNan(ahoraMs, conf.config.diaRenovacion);
+  const periodoDesde = inicioPeriodoNan(
+    ahoraMs,
+    conf.config.diaRenovacion,
+    conf.horaRenovacionUtc,
+  );
   const key = await leerKeyNan();
   if (!key.ok) return { ok: false, motivo: key.motivo };
 
@@ -1537,7 +1566,7 @@ async function leerCupoNan(modelos) {
 
   const ids = modelos === null ? Object.keys(conf.config.modelos) : modelos;
   const evaluacion = evaluarCupoNan({ respuesta: uso.respuesta, config: conf.config, modelos: ids });
-  return { ok: true, periodoDesde, config: conf.config, evaluacion };
+  return { ok: true, periodoDesde, horaRenovacionUtc: conf.horaRenovacionUtc, config: conf.config, evaluacion };
 }
 
 
@@ -2201,31 +2230,82 @@ function tokensDeComando(comando) {
     .filter((token) => token.length > 0);
 }
 
+// Parte un comando compuesto en segmentos por `;`, `&` y `|` fuera de comillas.
+function segmentosDeComando(comando) {
+  const segmentos = [];
+  let actual = '';
+  let comilla = null;
+  for (const caracter of comando) {
+    if (comilla) {
+      actual += caracter;
+      if (caracter === comilla) comilla = null;
+      continue;
+    }
+    if (caracter === '"' || caracter === "'") {
+      comilla = caracter;
+      actual += caracter;
+      continue;
+    }
+    if (caracter === ';' || caracter === '&' || caracter === '|') {
+      segmentos.push(actual);
+      actual = '';
+      continue;
+    }
+    actual += caracter;
+  }
+  segmentos.push(actual);
+  return segmentos;
+}
+
+// Una opcion de Windows escrita con `//` (tasklist //FI, taskkill //PID) no es
+// una ruta; `//servidor/compartido/x` si lo es.
+function esOpcionWindowsConDobleBarra(token) {
+  return /^\/\/[A-Za-z]+$/.test(token);
+}
+
 // `base` es la carpeta donde corre el comando.
 function comandoSaleDelRepo(comando, alcance, base) {
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
   const fuera = (ruta) => {
     // El dispositivo nulo no es un acceso (`2>/dev/null`).
     if (ruta === '/dev/null') return false;
-    const absoluta = rutaDesdeToken(ruta, base);
+    const absoluta = rutaDesdeToken(ruta, baseActual);
     return absoluta !== null && !rutaPermitida(absoluta, alcance);
   };
   const nombraFuera = (ruta) => (pareceRutaAbsoluta(ruta) || tieneSegmentoPadre(ruta)) && fuera(ruta);
-  const tokens = tokensDeComando(comando);
-  for (let i = 0; i < tokens.length; i += 1) {
-    let token = tokens[i];
-    if (i > 0 && tokens[i - 1] === '-C') {
-      if (fuera(token)) return true;
+  let baseActual = base;
+  for (const segmento of segmentosDeComando(comando)) {
+    const tokens = tokensDeComando(segmento);
+    if (tokens[0] === 'cd' || tokens[0] === 'pushd') {
+      // La carpeta del `cd` cambia la base de los segmentos que siguen. Sin
+      // carpeta resoluble (sin argumento, `-` o una variable) la base no cambia.
+      const carpeta = tokens.slice(1).find((token) => !token.startsWith('-'));
+      if (carpeta && !carpeta.includes('$')) {
+        const absoluta = rutaDesdeToken(carpeta, baseActual);
+        if (absoluta !== null) {
+          if (!rutaPermitida(absoluta, alcance)) return true;
+          baseActual = absoluta;
+        }
+      }
       continue;
     }
-    if (token.startsWith('-')) {
-      // `-C<ruta>` pegado vale como `-C <ruta>`.
-      if (token.startsWith('-C') && nombraFuera(token.slice(2))) return true;
-      const igual = token.indexOf('=');
-      if (igual === -1) continue;
-      token = quitarComillasExtremas(token.slice(igual + 1));
+    for (let i = 0; i < tokens.length; i += 1) {
+      let token = tokens[i];
+      if (esOpcionWindowsConDobleBarra(token)) continue;
+      if (i > 0 && tokens[i - 1] === '-C') {
+        if (fuera(token)) return true;
+        continue;
+      }
+      if (token.startsWith('-')) {
+        // `-C<ruta>` pegado vale como `-C <ruta>`.
+        if (token.startsWith('-C') && nombraFuera(token.slice(2))) return true;
+        const igual = token.indexOf('=');
+        if (igual === -1) continue;
+        token = quitarComillasExtremas(token.slice(igual + 1));
+      }
+      if (esOpcionWindowsConDobleBarra(token)) continue;
+      if (nombraFuera(token)) return true;
     }
-    if (nombraFuera(token)) return true;
   }
   return false;
 }
@@ -2773,7 +2853,12 @@ async function mostrarPresupuesto(args) {
   const cupoNan = cupoLectura.ok
     ? {
         periodoDesde: cupoLectura.periodoDesde,
-        renueva: proximaRenovacionNan(resolverAhoraMs(), cupoLectura.config.diaRenovacion),
+        renueva: proximaRenovacionNan(
+          resolverAhoraMs(),
+          cupoLectura.config.diaRenovacion,
+          cupoLectura.horaRenovacionUtc,
+        ),
+        horaRenovacionUtc: cupoLectura.horaRenovacionUtc,
         margen: cupoLectura.config.margen,
         modelos: cupoLectura.evaluacion.modelos,
       }

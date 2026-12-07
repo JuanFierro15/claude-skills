@@ -28,6 +28,7 @@ import {
   parsearPorcelain,
   parsearSalidaAgy,
   parsearSalidaOpencode,
+  proximaRenovacionNan,
   resolverPollProcesosMs,
   auditarAccesosOpencode,
   sinCuotaOpencode,
@@ -5530,6 +5531,7 @@ describe('cupo NaN: configuracion y periodo', () => {
         margen: 0.05,
         modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
       },
+      horaRenovacionUtc: '00:00',
     });
 
     const conMargen = archivoCupoTemporal(t, { ...CUPO_NAN, margen: 0.2 });
@@ -5547,6 +5549,48 @@ describe('cupo NaN: configuracion y periodo', () => {
     assert.equal(inicioPeriodoNan(dia(2027, 2, 28), 31), '2027-02-28');
     assert.equal(inicioPeriodoNan(dia(2027, 3, 1), 31), '2027-02-28');
     assert.equal(inicioPeriodoNan(dia(2028, 3, 1), 31), '2028-02-29');
+  });
+
+  test('C1: con horaRenovacionUtc el periodo cambia en el instante exacto de la renovacion', () => {
+    const ahora = (texto) => Date.parse(texto);
+    assert.equal(inicioPeriodoNan(ahora('2027-01-06T19:32:59Z'), 6, '19:33'), '2026-12-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-06T19:32:59Z'), 6, '19:33'), '2027-01-06');
+    assert.equal(inicioPeriodoNan(ahora('2027-01-06T19:33:00Z'), 6, '19:33'), '2027-01-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-06T19:33:00Z'), 6, '19:33'), '2027-02-06');
+  });
+
+  test('C2: sin horaRenovacionUtc el cambio de periodo sigue a medianoche UTC', () => {
+    const ahora = (texto) => Date.parse(texto);
+    assert.equal(inicioPeriodoNan(ahora('2027-01-05T23:59:59Z'), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(ahora('2027-01-06T00:00:00Z'), 6), '2027-01-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-05T23:59:59Z'), 6), '2027-01-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-06T00:00:00Z'), 6), '2027-02-06');
+  });
+
+  test('C3: el cambio de año con hora usa la renovacion del mes anterior', () => {
+    assert.equal(inicioPeriodoNan(Date.parse('2027-01-06T10:00:00Z'), 6, '19:33'), '2026-12-06');
+    assert.equal(proximaRenovacionNan(Date.parse('2027-01-06T10:00:00Z'), 6, '19:33'), '2027-01-06');
+  });
+
+  test('C4: el recorte del dia 31 funciona con hora', () => {
+    assert.equal(inicioPeriodoNan(Date.parse('2027-02-28T09:59:59Z'), 31, '10:00'), '2027-01-31');
+    assert.equal(inicioPeriodoNan(Date.parse('2027-02-28T10:00:00Z'), 31, '10:00'), '2027-02-28');
+    assert.equal(proximaRenovacionNan(Date.parse('2027-01-31T10:00:00Z'), 31, '10:00'), '2027-02-28');
+    assert.equal(proximaRenovacionNan(Date.parse('2027-03-31T10:00:00Z'), 31, '10:00'), '2027-04-30');
+  });
+
+  test('C5: horaRenovacionUtc invalida falla con el motivo exacto y los limites validos se aceptan', (t) => {
+    for (const valor of ['24:00', '7:05', '19:60', '19:3', 1933, '', null]) {
+      const ruta = archivoCupoTemporal(t, { ...CUPO_NAN, horaRenovacionUtc: valor });
+      assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), {
+        ok: false,
+        motivo: 'cupo NaN: configuracion invalida (horaRenovacionUtc)',
+      });
+    }
+    for (const valor of ['00:00', '23:59']) {
+      const ruta = archivoCupoTemporal(t, { ...CUPO_NAN, horaRenovacionUtc: valor });
+      assert.equal(conRutaCupo(ruta, () => leerConfiguracionCupoNan()).horaRenovacionUtc, valor);
+    }
   });
 });
 
@@ -5728,6 +5772,52 @@ describe('cupo NaN: key y consulta', () => {
       opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
     });
     assert.equal(resTimeout.resultado.cupoNan.error, 'cupo NaN: la consulta supero 0.05 s');
+  });
+});
+
+describe('cupo NaN: hora de renovacion', () => {
+  test('C5: con horaRenovacionUtc invalida y respaldo, el bloque usa el respaldo con el motivo exacto', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const res = await correrConCupo(env, {
+      cupo: { ...CUPO_NAN, horaRenovacionUtc: '24:00' },
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res.resultado.cupoNan, {
+      error: 'cupo NaN: configuracion invalida (horaRenovacionUtc)',
+      usarRespaldo: true,
+    });
+    assert.ok(res.stderr.includes('cupo NaN: configuracion invalida (horaRenovacionUtc)'));
+  });
+
+  test('C6: la consulta de punta a punta usa la fecha del periodo segun el instante de renovacion', async (t) => {
+    const casos = [
+      ['2027-01-06T19:32:59Z', '2026-12-06'],
+      ['2027-01-06T19:33:00Z', '2027-01-06'],
+    ];
+    for (const [instante, esperado] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+      const servidor = await crearServidorCupo(
+        t,
+        servirUsoNan([
+          { model: 'deepseek-v4-flash', total_tokens: 0 },
+          { model: 'glm5.3-flash', total_tokens: 0 },
+        ]),
+      );
+      const res = await correrConCupo(env, {
+        cupo: { ...CUPO_NAN, horaRenovacionUtc: '19:33' },
+        url: servidor.url,
+        extraEnv: { CICLO_AHORA_MS: String(Date.parse(instante)) },
+        opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(
+        servidor.peticiones.map((peticion) => peticion.url),
+        [`/v1/usage?start_date=${esperado}`],
+      );
+      assert.equal(res.resultado.cupoNan.periodoDesde, esperado);
+    }
   });
 });
 
@@ -6063,6 +6153,7 @@ describe('cupo NaN: C9 --presupuesto', () => {
     assert.deepEqual(res.salida.cupoNan, {
       periodoDesde: '2026-12-06',
       renueva: '2027-01-06',
+      horaRenovacionUtc: '00:00',
       margen: 0.05,
       modelos: {
         'deepseek-v4-flash': { usados: 100000000, limite: 1000000000, restante: restanteNan(100000000, 1000000000) },
@@ -6070,6 +6161,31 @@ describe('cupo NaN: C9 --presupuesto', () => {
       },
     });
     assert.equal(servidor.peticiones[0].authorization, `Bearer ${KEY_NAN_PRUEBA}`);
+  });
+
+  test('C7: --presupuesto muestra horaRenovacionUtc dentro de cupoNan y conserva sus claves', async (t) => {
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ]),
+    );
+    const res = await correrPresupuestoNan(t, {
+      cupo: { ...CUPO_NAN, horaRenovacionUtc: '19:33' },
+      url: servidor.url,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(Object.keys(res.salida.cupoNan), [
+      'periodoDesde',
+      'renueva',
+      'horaRenovacionUtc',
+      'margen',
+      'modelos',
+    ]);
+    assert.equal(res.salida.cupoNan.horaRenovacionUtc, '19:33');
+    assert.equal(res.salida.cupoNan.periodoDesde, '2026-12-06');
+    assert.equal(res.salida.cupoNan.renueva, '2027-01-06');
   });
 
   test('sin configuracion el cupoNan trae solo el error y el resto de la salida sigue igual', async (t) => {
@@ -6282,6 +6398,29 @@ describe('PR4: auditoria de comandos de OpenCode', () => {
       assert.deepEqual(detalles({ command }), []);
     });
   }
+
+  test('C8: un cd o pushd dentro de un comando compuesto cambia la base de las partes que siguen', () => {
+    const sinRegistrar = [
+      'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+      'cd sub; cat ../x.txt',
+      'pushd sub && cat ../x.txt',
+    ];
+    for (const command of sinRegistrar) {
+      assert.deepEqual(detalles({ command }), [], command);
+    }
+    const registrados = ['cd sub && cat ../../x.txt', 'cd ../otro && ls', 'cd && cat ../x.txt'];
+    for (const command of registrados) {
+      assert.deepEqual(detalles({ command }), [command], command);
+    }
+  });
+
+  test('C9: las opciones de Windows con // no son rutas, pero una ruta de red si', () => {
+    assert.deepEqual(detalles({ command: 'tasklist //FI "IMAGENAME eq node.exe"' }), []);
+    assert.deepEqual(detalles({ command: 'taskkill //PID 123 //T //F' }), []);
+    assert.deepEqual(detalles({ command: 'cat //servidor/compartido/x.txt' }), [
+      'cat //servidor/compartido/x.txt',
+    ]);
+  });
 });
 
 describe('PR4: par de opencode con variantes', () => {
