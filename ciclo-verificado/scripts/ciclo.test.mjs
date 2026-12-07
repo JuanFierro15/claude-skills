@@ -12,6 +12,7 @@ import {
   conCandadoEstado,
   decidirVeredicto,
   diferenciaInstantaneas,
+  elegirProcesosACerrar,
   estaEnCarpeta,
   evaluarPresupuestoGemini,
   extraerIdsCriterios,
@@ -19,9 +20,11 @@ import {
   generarVerificacionMd,
   limpiarReservas,
   normalizarSalidaClaude,
+  parsearListaProcesos,
   parsearPorcelain,
   parsearSalidaAgy,
   parsearSalidaOpencode,
+  resolverPollProcesosMs,
   auditarAccesosOpencode,
   textoParaCuotaAgy,
   validarVeredicto,
@@ -137,6 +140,9 @@ function ejecutarCiclo(bloqueDir, escenarioPath, extraEnv = {}, { cwd } = {}) {
       AGY_FALSO_ESCENARIO: escenarioPath,
       // Nunca la carpeta estado/ real de la skill.
       CICLO_ESTADO_CUOTA: rutaEstadoPrueba(path.dirname(escenarioPath)),
+      // Sin observador por defecto: las pruebas del cierre de procesos lo piden
+      // explicitamente con CICLO_PROCESOS_CMD: ''.
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...extraEnv,
     },
   });
@@ -355,6 +361,228 @@ describe('Funciones puras de ciclo.mjs', () => {
     assert.ok(hallazgosMd.includes('## Detalles (corrige solo si es barato)\n- `src/a.js:12` (C2): Detalle menor'));
 
     assert.deepEqual(extraerIdsCriterios('- C1: a\n- C2: b\n- C2: c'), { ids: ['C1', 'C2'], repetidos: ['C2'] });
+  });
+});
+
+describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
+  const P = (pid, ppid, nombre, comando, inicioMs) => ({ pid, ppid, nombre, comando, inicioMs });
+
+  test('C1. solo devuelve finales nacidos desde desdeMs y nunca el script ni sus ancestros', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const finales = [
+      P(process.pid, process.ppid, 'node', 'node ciclo.test.mjs', 1200),
+      P(process.ppid, 1, 'shell', 'shell', 400),
+      P(101, raizPid, 'node', `node ${repo}/directo.mjs`, 1000),
+      P(102, raizPid, 'node', `node ${repo}/viejo.mjs`, 999),
+    ];
+    assert.deepEqual(elegirProcesosACerrar({ vistos: [], finales, raizPid, desdeMs, repo }), [
+      { ...P(101, raizPid, 'node', `node ${repo}/directo.mjs`, 1000), regla: 'descendiente' },
+    ]);
+  });
+
+  test('C2. descendiente cubre hijo, nieto con padre muerto visto, bisnieto y corta el PID reutilizado', () => {
+    const raizPid = 10;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const vistos = [
+      P(30, raizPid, 'node', 'padre', 1500),
+      P(40, 30, 'node', 'hijo', 2000),
+    ];
+    const finales = [
+      P(20, raizPid, 'node', 'hijo directo', 1200),
+      P(50, 40, 'node', 'bisnieto', 2500),
+    ];
+    assert.deepEqual(
+      elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo }).map((p) => [p.pid, p.regla]),
+      [
+        [20, 'descendiente'],
+        [50, 'descendiente'],
+      ],
+    );
+
+    // El unico 30 nacio despues del hijo: el PID reutilizado corta la cadena.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [P(30, raizPid, 'node', 'padre reutilizado', 4000)],
+        finales: [P(40, 30, 'node', '', 2500)],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+
+    // Un eslabon nacido antes de desdeMs no cuenta.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [P(30, raizPid, 'node', '', 900)],
+        finales: [P(40, 30, 'node', '', 1200)],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+  });
+
+  test('C3. huerfano por repo o navegador headless, con limite exacto y padre vivo que no desciende', () => {
+    const raizPid = 10;
+    const desdeMs = 1000;
+    const repo = 'C:/Proyectos/Repo';
+    const huerfanoRepo = P(60, 999, 'node', 'node c:\\proyectos\\repo\\x.mjs', 2000);
+    assert.deepEqual(elegirProcesosACerrar({ vistos: [], finales: [huerfanoRepo], raizPid, desdeMs, repo }), [
+      { ...huerfanoRepo, regla: 'huerfano' },
+    ]);
+
+    for (const nombre of ['chrome.exe', 'msedge', 'chromium', 'headless_shell.exe']) {
+      const navegador = P(61, 999, nombre, `${nombre} --headless=new`, 2000);
+      assert.deepEqual(
+        elegirProcesosACerrar({ vistos: [], finales: [navegador], raizPid, desdeMs, repo }).map((p) => p.regla),
+        ['huerfano'],
+        nombre,
+      );
+    }
+
+    // No nombra el repo y no es un navegador headless: no se cierra.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [P(62, 999, 'node', 'node C:/otro/x.mjs', 2000)],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+
+    // Padre vivo que no desciende de la raiz: no se cierra aunque nombre el repo.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [
+          P(70, 1, 'node', 'padre vivo', 500),
+          P(80, 70, 'node', `node ${repo}/x.mjs`, 2000),
+        ],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+
+    // Padre vivo pero nacido despues: la instancia anterior murio, es huerfano.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [
+          P(70, 1, 'node', 'padre reutilizado', 3000),
+          P(80, 70, 'node', `node ${repo}/x.mjs`, 2000),
+        ],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.pid),
+      [80],
+    );
+
+    // Limite exacto: inicioMs === desdeMs si se considera; uno menos no.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [
+          P(81, 999, 'node', `node ${repo}/exacto.mjs`, 1000),
+          P(82, 999, 'node', `node ${repo}/viejo.mjs`, 999),
+        ],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.pid),
+      [81],
+    );
+
+    // Si ademas desciende de la raiz, gana la regla descendiente.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [P(30, raizPid, 'node', '', 1500)],
+        finales: [P(40, 30, 'node', `node ${repo}/x.mjs`, 2000)],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.regla),
+      ['descendiente'],
+    );
+  });
+
+  test('C1 y C2. la ruta del repo solo cuenta con limite de ruta, comilla, espacio o final', () => {
+    const raizPid = 10;
+    const desdeMs = 1000;
+    const repo = 'C:/trabajo/convite';
+    const cerrar = (comando) =>
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [P(60, 999, 'node', comando, 2000)],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.regla);
+
+    const nombranElRepo = [
+      'node C:/trabajo/convite/x.js',
+      'node C:\\trabajo\\convite\\x.js',
+      'node "C:/trabajo/convite"',
+      "node 'C:/Trabajo/Convite'",
+      'cmd /c cd C:/trabajo/convite && npm test',
+      'node C:/trabajo/convite',
+    ];
+    for (const comando of nombranElRepo) {
+      assert.deepEqual(cerrar(comando), ['huerfano'], comando);
+    }
+
+    const noNombranElRepo = [
+      'node C:/trabajo/convite-worktrees/x/a.js',
+      'node C:/trabajo/convite2/a.js',
+      'node C:\\trabajo\\convite.bak\\a.js',
+    ];
+    for (const comando of noNombranElRepo) {
+      assert.deepEqual(cerrar(comando), [], comando);
+    }
+
+    // Una aparicion con limite basta aunque otra sea un worktree hermano.
+    assert.deepEqual(
+      cerrar('node C:/trabajo/convite-worktrees/x/a.js C:/trabajo/convite/a.js'),
+      ['huerfano'],
+    );
+
+    // La ruta con barra final tambien cuenta, igual que sin ella.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [P(61, 999, 'node', 'node C:/trabajo/convite/', 2000)],
+        raizPid,
+        desdeMs,
+        repo: 'C:/trabajo/convite/',
+      }).map((p) => p.regla),
+      ['huerfano'],
+    );
+  });
+
+  test('C10. resolverPollProcesosMs usa 3000 con valores ausentes o invalidos y respeta los validos', () => {
+    for (const valor of [undefined, '', 'abc', '0', '-1', '0.5', 'NaN', 'Infinity', '  ']) {
+      assert.equal(resolverPollProcesosMs(valor), 3000, String(valor));
+    }
+    assert.equal(resolverPollProcesosMs('3000'), 3000);
+    assert.equal(resolverPollProcesosMs('250'), 250);
+    assert.equal(resolverPollProcesosMs('1.9'), 1);
+  });
+
+  test('parsearListaProcesos acepta un objeto o un arreglo y rechaza lo que no se entiende', () => {
+    const proceso = { pid: 1, ppid: 0, nombre: 'node', comando: 'node x', inicioMs: 10 };
+    assert.deepEqual(parsearListaProcesos(JSON.stringify(proceso)), [proceso]);
+    assert.deepEqual(parsearListaProcesos(JSON.stringify([proceso])), [proceso]);
+    assert.equal(parsearListaProcesos('{malformed'), null);
+    assert.equal(parsearListaProcesos('{"pid":1}'), null);
   });
 });
 
@@ -1558,6 +1786,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'presupuestoGemini',
       'permisosAgy',
       'accesosFuera',
+      'procesosCerrados',
     ]);
   });
 
@@ -1611,6 +1840,34 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
         ['C3', true, 'ok C3'],
       ],
     );
+  });
+
+  test('N5b. C4: toda llamada a claude lleva --strict-mcp-config y ninguna lleva --mcp-config, en r0 y en r1', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrMixto(env, {
+      claude: [pasoClaudeImpl('v0'), pasoClaudeVerif(r0), pasoClaudeImpl('v1'), pasoClaudeVerif(r1)],
+    });
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasClaude.length, 4);
+    for (const llamada of res.llamadasClaude) {
+      assert.equal(llamada.argv.filter((a) => a === '--strict-mcp-config').length, 1, JSON.stringify(llamada.argv));
+      assert.equal(llamada.argv.includes('--mcp-config'), false, JSON.stringify(llamada.argv));
+    }
+    // r0 arranca sin --resume; r1 retoma cada conversacion de su rol.
+    assert.equal(res.llamadasClaude[0].argv.includes('--resume'), false);
+    assert.equal(res.llamadasClaude[1].argv.includes('--resume'), false);
+    assert.equal(valorFlag(res.llamadasClaude[2].argv, '--resume'), 'sess-i');
+    assert.equal(valorFlag(res.llamadasClaude[3].argv, '--resume'), 'sess-v');
   });
 
   test('N6. reverificacion lista "ninguno" cuando lo que fallo fue la prueba final', (t) => {
@@ -2548,6 +2805,7 @@ function ejecutarCicloAsync(bloqueDir, escenarioPath, extraEnv = {}) {
         CICLO_AGY: RUTA_AGY_FALSO,
         CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
         AGY_FALSO_ESCENARIO: escenarioPath,
+        CICLO_PROCESOS_CMD: 'ninguno',
         ...extraEnv,
       },
     });
@@ -4520,5 +4778,442 @@ describe('opencode: C11 y C13f accesosFuera', () => {
     const resError = correrOpencode(envError, { opencode: [] });
     assert.equal(resError.status, 2);
     assert.deepEqual(resError.resultado.accesosFuera, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Procesos que quedan vivos: observador, cierre y resultado
+// ---------------------------------------------------------------------------
+
+function crearScriptVivo(repo, nombre, contenido = 'setInterval(() => {}, 1000);\n') {
+  const dir = path.join(repo, '.procesos');
+  fs.mkdirSync(dir, { recursive: true });
+  const ruta = path.join(dir, nombre);
+  fs.writeFileSync(ruta, contenido, 'utf8');
+  return ruta;
+}
+
+function esperarHasta(condicion, limiteMs, pasoMs = 50) {
+  const limite = Date.now() + limiteMs;
+  return new Promise((resolve) => {
+    const revisar = () => {
+      if (condicion()) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() >= limite) {
+        resolve(false);
+        return;
+      }
+      setTimeout(revisar, pasoMs);
+    };
+    revisar();
+  });
+}
+
+function lanzarProcesoVivo(script, cwd, args = []) {
+  const hijo = spawn(process.execPath, [script, ...args], {
+    cwd,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  hijo.unref();
+  return hijo.pid;
+}
+
+function procesoSigueVivo(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function matarProcesoDePrueba(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Ya termino
+  }
+}
+
+function pidDeArchivo(ruta) {
+  return Number.parseInt(fs.readFileSync(ruta, 'utf8').trim(), 10);
+}
+
+// Observadores hijos del script: en Windows son powershell.exe y en Unix el
+// node con el script -e que contiene el nombre del disparo `ciclo-procesos-`.
+function observadoresHijosDe(pidPadre) {
+  if (process.platform === 'win32') {
+    const consulta = [
+      `@(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pidPadre}"`,
+      "| Where-Object { $_.CommandLine -like '*ciclo-procesos-*' }).Count",
+    ].join(' ');
+    const salida = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', consulta], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+    });
+    return Number.parseInt(salida.trim(), 10) || 0;
+  }
+  const salida = execFileSync('ps', ['-eo', 'ppid=,args='], { encoding: 'utf8', windowsHide: true });
+  return salida.split(/\r?\n/).filter((linea) => {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(linea);
+    return m && Number(m[1]) === pidPadre && m[2].includes('ciclo-procesos-');
+  }).length;
+}
+
+async function contarObservadoresHastaFin(child, limiteMs = 30000) {
+  let maximo = 0;
+  const limite = Date.now() + limiteMs;
+  while (child.exitCode === null && Date.now() < limite) {
+    maximo = Math.max(maximo, observadoresHijosDe(child.pid));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return maximo;
+}
+
+function ejecutarCicloConHijo(bloqueDir, escenarioPath, extraEnv = {}) {
+  const child = spawn(process.execPath, [RUTA_CICLO, bloqueDir], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      CICLO_AGY: RUTA_AGY_FALSO,
+      CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+      AGY_FALSO_ESCENARIO: escenarioPath,
+      CICLO_PROCESOS_CMD: 'ninguno',
+      ...extraEnv,
+    },
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const fin = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (status) => {
+      const resultadoPath = path.join(bloqueDir, 'resultado.json');
+      const resultado = fs.existsSync(resultadoPath)
+        ? JSON.parse(fs.readFileSync(resultadoPath, 'utf8'))
+        : null;
+      resolve({ status, stdout, stderr, resultado });
+    });
+  });
+  return { child, fin };
+}
+
+describe('Procesos que quedan vivos', () => {
+  test('C9a y C6: un descendiente directo del agente, mas longevo que el intervalo, se cierra como descendiente y se registra', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const script = crearScriptVivo(env.repo, 'directo.mjs');
+    const pidPath = path.join(env.raiz, 'directo.pid');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            lanzarProceso: { archivoPid: pidPath, script, args: ['x'.repeat(250)] },
+            esperarMs: 1500,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    const cerrado = res.resultado.procesosCerrados.find(
+      (p) => p.pid === pid && p.turno === 'r0-implementador',
+    );
+    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.equal(cerrado.regla, 'descendiente');
+    assert.equal(cerrado.comando.length, 200);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+
+    const linea = res.stderr
+      .split(/\r?\n/)
+      .find((l) => l.includes(`PID ${pid}`) && l.includes('r0-implementador') && l.includes('descendiente'));
+    assert.ok(linea, res.stderr);
+  });
+
+  test('C9b: un huerfano de un intermediario que termino enseguida se cierra como huerfano por nombrar el repo', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const script = crearScriptVivo(env.repo, 'huerfano.mjs');
+    const pidPath = path.join(env.raiz, 'huerfano.pid');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            lanzarProceso: { archivoPid: pidPath, script, intermediario: true },
+            esperarArchivo: pidPath,
+            esperarArchivoTimeoutMs: 10000,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    // Con un intervalo largo el observador no alcanza a ver al intermediario:
+    // el padre ya murio y el proceso queda como huerfano.
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '5000',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    const cerrado = res.resultado.procesosCerrados.find(
+      (p) => p.pid === pid && p.turno === 'r0-implementador',
+    );
+    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.equal(cerrado.regla, 'huerfano');
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C9c: un proceso lanzado antes del turno, con el repo en su linea de comando, sigue vivo', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const script = crearScriptVivo(env.repo, 'antes.mjs');
+    const pid = lanzarProcesoVivo(script, os.tmpdir());
+    t.after(() => matarProcesoDePrueba(pid));
+    assert.equal(await esperarHasta(() => procesoSigueVivo(pid), 5000), true);
+
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          { salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(procesoSigueVivo(pid), true);
+    assert.equal(res.resultado.procesosCerrados.some((p) => p.pid === pid), false);
+    matarProcesoDePrueba(pid);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C9d: un proceso lanzado durante el turno por la prueba, con su padre vivo fuera del agente, sigue vivo', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const aviso = path.join(env.raiz, 'agente-aviso.txt');
+    const senal = path.join(env.raiz, 'agente-senal.txt');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            avisarArchivo: aviso,
+            esperarArchivo: senal,
+            esperarArchivoTimeoutMs: 10000,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const promesa = ejecutarCicloAsync(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(await esperarHasta(() => fs.existsSync(aviso), 10000), true, 'el agente no aviso');
+    // Fuera del repo: el archivo no puede aparecer como cambio del implementador.
+    const script = crearScriptVivo(env.raiz, 'durante.mjs');
+    const pid = lanzarProcesoVivo(script, os.tmpdir());
+    t.after(() => matarProcesoDePrueba(pid));
+    assert.equal(await esperarHasta(() => procesoSigueVivo(pid), 5000), true);
+    fs.writeFileSync(senal, 'sigue', 'utf8');
+
+    const res = await promesa;
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(procesoSigueVivo(pid), true);
+    assert.equal(res.resultado.procesosCerrados.some((p) => p.pid === pid), false);
+    matarProcesoDePrueba(pid);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C9e: un proceso que deja comandoPrueba se cierra con turno r0-prueba', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { comandoPrueba: 'node prueba-con-hijo.mjs' },
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const script = crearScriptVivo(env.repo, 'hijo-de-prueba.mjs');
+    const pidPath = path.join(env.raiz, 'prueba.pid');
+    fs.writeFileSync(
+      path.join(env.repo, 'prueba-con-hijo.mjs'),
+      [
+        "import { spawn } from 'node:child_process';",
+        "import fs from 'node:fs';",
+        `const hijo = spawn(process.execPath, [${JSON.stringify(script)}], {`,
+        '  detached: true,',
+        "  stdio: 'ignore',",
+        '  windowsHide: true,',
+        '});',
+        'hijo.unref();',
+        `fs.writeFileSync(${JSON.stringify(pidPath)}, String(hijo.pid), 'utf8');`,
+        "console.log('PRUEBA_OK');",
+      ].join('\n'),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    const cerrado = res.resultado.procesosCerrados.find((p) => p.pid === pid && p.turno === 'r0-prueba');
+    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C4: un turno que agota el tiempo no deja vivo al descendiente que dejo el agente', async (t) => {
+    const env = crearEntorno(t, { ciclo: { timeoutMinutos: 45 }, pasos: [] });
+    const script = crearScriptVivo(env.repo, 'timeout.mjs');
+    const pidPath = path.join(env.raiz, 'timeout.pid');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            lanzarProceso: { archivoPid: pidPath, script },
+            esperarMs: 30000,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+      CICLO_TIMEOUT_AGY_MS: '1500',
+    });
+    assert.equal(res.status, 1, res.stderr);
+    assert.equal(res.resultado.codigo, 'TIEMPO_AGOTADO');
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    assert.equal(Array.isArray(res.resultado.procesosCerrados), true);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C5: con CICLO_PROCESOS_CMD=ninguno no arranca observador, lo dice una vez y el resultado no cambia', async (t) => {
+    const pasos = [{ ...pasoImpl(), esperarMs: 2000 }, pasoVerifAgy(hacerVeredicto('APROBADO'))];
+
+    const envSinObservador = crearEntorno(t, { pasos });
+    const sinObservador = ejecutarCicloConHijo(envSinObservador.bloque, envSinObservador.escenario);
+    t.after(() => {
+      if (sinObservador.child.exitCode === null) matarProcesoDePrueba(sinObservador.child.pid);
+    });
+    const observadoresVistos = await contarObservadoresHastaFin(sinObservador.child);
+    const resSin = await sinObservador.fin;
+    assert.equal(resSin.status, 0, resSin.stderr);
+    assert.equal(resSin.resultado.estado, 'APROBADO');
+    assert.deepEqual(resSin.resultado.procesosCerrados, []);
+    assert.equal(observadoresVistos, 0);
+    const avisos = resSin.stderr
+      .split(/\r?\n/)
+      .filter((l) => l.includes('procesos: observacion desactivada (CICLO_PROCESOS_CMD=ninguno)'));
+    assert.equal(avisos.length, 1, resSin.stderr);
+
+    const envConObservador = crearEntorno(t, { pasos });
+    const conObservador = ejecutarCicloConHijo(envConObservador.bloque, envConObservador.escenario, {
+      CICLO_PROCESOS_CMD: '',
+    });
+    t.after(() => {
+      if (conObservador.child.exitCode === null) matarProcesoDePrueba(conObservador.child.pid);
+    });
+    const observadoresReales = await contarObservadoresHastaFin(conObservador.child);
+    const resCon = await conObservador.fin;
+    assert.equal(resCon.status, 0, resCon.stderr);
+    assert.equal(resCon.resultado.estado, 'APROBADO');
+    assert.equal(observadoresReales > 0, true, 'no se vio el observador real');
+    assert.equal(resCon.stderr.includes('observacion desactivada'), false);
+  });
+
+  test('C7: si la lista de procesos no se entiende, el turno sigue sin cerrar nada y lo dice una vez por turno', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const basura = path.join(env.raiz, 'procesos-basura.mjs');
+    fs.writeFileSync(basura, "process.stdout.write('esto no es json\\n');\n", 'utf8');
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: basura });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.procesosCerrados, []);
+    const lineas = res.stderr.split(/\r?\n/).filter((l) => l.includes('no se pudo obtener la lista de procesos'));
+    for (const turno of ['r0-implementador', 'r0-verificador', 'r0-prueba']) {
+      assert.equal(lineas.filter((l) => l.includes(turno)).length, 1, turno);
+    }
+  });
+
+  test('C7: si el comando que lista procesos no arranca, el ciclo tampoco falla', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const inexistente = path.join(env.raiz, 'no-existe-procesos.mjs');
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: inexistente });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.procesosCerrados, []);
+    assert.ok(res.stderr.includes('CICLO_PROCESOS_CMD apunta a un archivo inexistente'));
   });
 });

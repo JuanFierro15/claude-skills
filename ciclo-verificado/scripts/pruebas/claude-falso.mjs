@@ -1,9 +1,68 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 function esperar(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function esperarArchivo(ruta, timeoutMs) {
+  const limite = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const revisar = () => {
+      if (fs.existsSync(ruta)) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() >= limite) {
+        resolve(false);
+        return;
+      }
+      setTimeout(revisar, 50);
+    };
+    revisar();
+  });
+}
+
+function codigoIntermediario() {
+  return [
+    "const { spawn } = require('node:child_process');",
+    "const fs = require('node:fs');",
+    'const cfg = JSON.parse(process.argv[1]);',
+    'const hijo = spawn(process.execPath, [cfg.script, ...(cfg.args || [])], {',
+    '  detached: true,',
+    "  stdio: 'ignore',",
+    '  windowsHide: true,',
+    '});',
+    'hijo.unref();',
+    "fs.writeFileSync(cfg.archivoPid, String(hijo.pid), 'utf8');",
+  ].join('\n');
+}
+
+async function lanzarProcesoDelPaso(paso) {
+  const cfg = paso.lanzarProceso;
+  if (!cfg || typeof cfg !== 'object') return;
+  if (typeof cfg.archivoPid !== 'string' || typeof cfg.script !== 'string') return;
+  const args = Array.isArray(cfg.args) ? cfg.args : [];
+  if (cfg.intermediario === true) {
+    const hijo = spawn(
+      process.execPath,
+      ['-e', codigoIntermediario(), JSON.stringify({ archivoPid: cfg.archivoPid, script: cfg.script, args })],
+      { stdio: 'ignore', windowsHide: true },
+    );
+    await new Promise((resolve) => {
+      hijo.on('close', resolve);
+      hijo.on('error', resolve);
+    });
+    return;
+  }
+  const hijo = spawn(process.execPath, [cfg.script, ...args], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  hijo.unref();
+  fs.writeFileSync(cfg.archivoPid, String(hijo.pid), 'utf8');
 }
 
 function encontrarCorteMultibyte(buf) {
@@ -114,6 +173,19 @@ async function main() {
   if (paso.commit === true) {
     execFileSync('git', ['add', '-A'], { cwd: process.cwd(), stdio: 'pipe', windowsHide: true });
     execFileSync('git', ['commit', '-m', 'x'], { cwd: process.cwd(), stdio: 'pipe', windowsHide: true });
+  }
+
+  await lanzarProcesoDelPaso(paso);
+
+  if (typeof paso.avisarArchivo === 'string' && paso.avisarArchivo.length > 0) {
+    fs.mkdirSync(path.dirname(paso.avisarArchivo), { recursive: true });
+    fs.writeFileSync(paso.avisarArchivo, 'listo', 'utf8');
+  }
+
+  if (typeof paso.esperarArchivo === 'string' && paso.esperarArchivo.length > 0) {
+    const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
+    const llego = await esperarArchivo(paso.esperarArchivo, timeoutMs);
+    if (!llego) process.stderr.write(`claude-falso: no llego el archivo ${paso.esperarArchivo}\n`);
   }
 
   if (typeof paso.stderr === 'string' && paso.stderr.length > 0) {

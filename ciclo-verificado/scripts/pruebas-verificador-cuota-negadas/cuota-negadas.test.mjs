@@ -146,6 +146,7 @@ function correr(env, { agy = [], env: envExtra = {} } = {}) {
     windowsHide: true,
     env: {
       ...process.env,
+      CICLO_PROCESOS_CMD: 'ninguno',
       CICLO_AGY: AGY,
       AGY_FALSO_ESCENARIO: esc,
       CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado', 'cuota.json'),
@@ -315,6 +316,7 @@ describe('cuota y denied_actions: punta a punta (verificador)', () => {
       windowsHide: true,
       env: {
         ...process.env,
+        CICLO_PROCESOS_CMD: 'ninguno',
         CICLO_AGY: AGY,
         AGY_FALSO_ESCENARIO: esc,
         CICLO_CLAUDE: CLAUDE,

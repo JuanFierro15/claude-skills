@@ -138,6 +138,7 @@ function correr(env, { agy = [], claude = [], usos, extraEnv = {} }) {
       CICLO_ESTADO_CUOTA: env.estado,
       CICLO_AHORA_MS: String(AHORA),
       CICLO_POLL_CUOTA_MS: '50',
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...(usos ? { AGY_FALSO_USAGE: usoPath } : {}),
       ...extraEnv,
     },
@@ -306,7 +307,13 @@ describe('V-C5/C7 flujo con respaldo', () => {
     assert.deepEqual(r.resultado.modelos, { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@high' });
     assert.ok(r.stderr.includes('uso el par de respaldo: cuota semanal de Gemini en 10 %, dentro de la reserva de 15 % para revisar PR'));
     const claves = Object.keys(r.resultado);
-    assert.deepEqual(claves.slice(-4), ['parUsado', 'presupuestoGemini', 'permisosAgy', 'accesosFuera']);
+    assert.deepEqual(claves.slice(-5), [
+      'parUsado',
+      'presupuestoGemini',
+      'permisosAgy',
+      'accesosFuera',
+      'procesosCerrados',
+    ]);
     assert.equal(r.resultado.presupuestoGemini.disponible < 0, true);
     // estado guardado en carpeta anidada creada por el script
     assert.ok(fs.existsSync(env.estado));

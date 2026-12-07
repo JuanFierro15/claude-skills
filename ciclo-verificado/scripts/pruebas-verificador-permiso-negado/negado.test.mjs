@@ -72,6 +72,7 @@ function correr(env, { agy = [], claude = [], cwd = env.raiz, env: envExtra = {}
       CICLO_CLAUDE: CLAUDE,
       CLAUDE_FALSO_ESCENARIO: escC,
       CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado', 'cuota.json'),
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...envExtra,
     },
   });

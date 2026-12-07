@@ -152,6 +152,7 @@ function correrCiclo(env, { opencode } = {}) {
     windowsHide: true,
     env: {
       ...process.env,
+      CICLO_PROCESOS_CMD: 'ninguno',
       CICLO_AGY: RUTA_AGY_FALSO,
       AGY_FALSO_ESCENARIO: path.join(env.raiz, 'escenario-agy.json'),
       CICLO_OPENCODE: RUTA_OPENCODE_FALSO,

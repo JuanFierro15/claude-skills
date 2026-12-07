@@ -122,6 +122,7 @@ function correr(bloque, escenario, extraEnv = {}) {
       ...process.env,
       CICLO_AGY: RUTA_AGY_FALSO,
       AGY_FALSO_ESCENARIO: escenario,
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...extraEnv,
     },
   });
@@ -514,6 +515,7 @@ describe('Verificacion independiente C3..C13', () => {
       'parUsado',
       'permisosAgy',
       'presupuestoGemini',
+      'procesosCerrados',
       'pruebaFinal',
       'resumenVerificador',
     ];
