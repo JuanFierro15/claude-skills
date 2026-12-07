@@ -209,6 +209,7 @@ describe('Verificador permisosAgy', () => {
     const r = correr(env, { agy: [{ salida: { status: 'ERROR', error: 'quota exceeded' } }] });
     assert.equal(r.status, 1);
     assert.equal(r.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(r.resultado.motivo, 'cuota agotada en turno del implementador (r0)');
     assert.equal(r.resultado.permisosAgy, null);
   });
 
@@ -217,6 +218,7 @@ describe('Verificador permisosAgy', () => {
     const ruta = permisos(env);
     const r = correr(env, { agy: [{ salida: { status: 'ERROR', denied_actions: [] }, stderr: 'RESOURCE_EXHAUSTED\n' }] });
     assert.equal(r.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(r.resultado.motivo, 'cuota agotada en turno del implementador (r0)');
     assert.equal(r.resultado.permisosAgy, ruta);
     assert.deepStrictEqual(r.resultado.consumo.map((c) => c.accionesNegadas), [[]]);
 
@@ -227,7 +229,11 @@ describe('Verificador permisosAgy', () => {
         { salida: { status: 'ERROR', conversation_id: 'cv', denied_actions: [{ display_name: 'check-quota' }] } },
       ],
     });
-    assert.notEqual(r2.resultado.codigo, 'SIN_CUOTA', r2.stderr);
+    assert.equal(r2.resultado.codigo, 'PERMISO_NEGADO', r2.stderr);
+    assert.equal(
+      r2.resultado.motivo,
+      'acciones negadas por agy en el turno del verificador (r0): 1 (check-quota)',
+    );
   });
 
   test('V7 (C5). casos extra: BOM con JSON roto, allow con tab, toolPermission con espacio, permissions.__proto__', (t) => {
@@ -275,7 +281,3 @@ describe('Verificador permisosAgy', () => {
     for (const l of jsonl(`${esc}.llamadas.jsonl`)) assert.equal(path.isAbsolute(l.argv[l.argv.indexOf('--settings') + 1]), true);
   });
 });
-
-function FALSA_O(v) {
-  return v;
-}

@@ -21,6 +21,7 @@ import {
   normalizarSalidaClaude,
   parsearPorcelain,
   parsearSalidaAgy,
+  textoParaCuotaAgy,
   validarVeredicto,
   validarVeredictoParcial,
 } from './ciclo.mjs';
@@ -287,6 +288,25 @@ describe('Funciones puras de ciclo.mjs', () => {
     assert.equal(parsed.conversation_id, 'c-final');
     assert.deepEqual(parsed.structured_output, { x: 1 });
     assert.equal(parsearSalidaAgy('hola'), null);
+  });
+
+  test('20e2. textoParaCuotaAgy excluye solo el contenido de denied_actions', () => {
+    const negadas = [{ display_name: 'check-quota', action: 'quota exceeded' }];
+    const objeto = (d) => `{"status":"ERROR","denied_actions":${JSON.stringify(d)}}`;
+
+    const antes = `ERROR: RESOURCE_EXHAUSTED\n${objeto(negadas)}\n`;
+    const conAntes = textoParaCuotaAgy(antes, '', parsearSalidaAgy(antes));
+    assert.ok(conAntes.includes('RESOURCE_EXHAUSTED'), conAntes);
+    assert.equal(conAntes.includes('quota exceeded'), false, conAntes);
+
+    const despues = `${objeto(negadas)}\nERROR: RESOURCE_EXHAUSTED\n`;
+    const conDespues = textoParaCuotaAgy(despues, '', parsearSalidaAgy(despues));
+    assert.ok(conDespues.includes('RESOURCE_EXHAUSTED'), conDespues);
+    assert.equal(conDespues.includes('quota exceeded'), false, conDespues);
+
+    const soloDentro = `${objeto(negadas)}\n`;
+    const sinFuera = textoParaCuotaAgy(soloDentro, '', parsearSalidaAgy(soloDentro));
+    assert.equal(/quota|cuota|RESOURCE_EXHAUSTED/i.test(sinFuera), false, sinFuera);
   });
 
   test('20f. generarVerificacionMd y generarHallazgosMd formatean y validan marcadores', () => {
@@ -3330,6 +3350,21 @@ describe('Permisos de agy por bloque', () => {
       assert.equal(Object.keys(resNeg.resultado.consumo[0]).at(-1), 'accionesNegadas');
     }
 
+    // Turno de Claude Code: accionesNegadas es null aunque la salida traiga denied_actions.
+    const envClaude = crearEntorno(t, {
+      ciclo: { ...AMBOS_AGY, verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl('src/app.js', 'v0')],
+    });
+    const resClaude = correrMixto(envClaude, {
+      claude: [
+        {
+          salida: { ...salidaClaude({ structured: hacerVeredicto('APROBADO') }), denied_actions: negadas },
+        },
+      ],
+    });
+    assert.equal(resClaude.status, 0, resClaude.stderr);
+    assert.deepStrictEqual(resClaude.resultado.consumo.map((c) => c.accionesNegadas), [[], null]);
+
     // Salida que no es JSON y escalado: el campo sigue ahi.
     const sinJson = crearEntorno(t, {
       ciclo: { permisosAgy: 'permisos.json' },
@@ -3416,6 +3451,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(resError.status, 1, resError.stderr);
     assert.equal(resError.resultado.estado, 'ESCALADO');
     assert.equal(resError.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(resError.resultado.motivo, 'cuota agotada en turno del implementador (r0)');
     assert.deepStrictEqual(resError.resultado.consumo[0].accionesNegadas, negadas);
 
     // Error de cuota real en stderr.
@@ -3431,7 +3467,40 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(resStderr.status, 1, resStderr.stderr);
     assert.equal(resStderr.resultado.estado, 'ESCALADO');
     assert.equal(resStderr.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(resStderr.resultado.motivo, 'cuota agotada en turno del implementador (r0)');
     assert.deepStrictEqual(resStderr.resultado.consumo[0].accionesNegadas, negadas);
+  });
+
+  test('A9c (C1/C2). la cuota fuera del JSON de agy cuenta aunque haya denied_actions', (t) => {
+    const negadas = [{ display_name: 'check-quota', action: 'quota exceeded' }];
+    const motivo = 'cuota agotada en turno del implementador (r0)';
+    const casos = [
+      ['ERROR: RESOURCE_EXHAUSTED\n{"status":"ERROR","denied_actions":[]}\n', []],
+      ['{"status":"ERROR","denied_actions":[]}\nERROR: RESOURCE_EXHAUSTED\n', []],
+      [`ERROR: RESOURCE_EXHAUSTED\n{"status":"ERROR","denied_actions":${JSON.stringify(negadas)}}\n`, negadas],
+    ];
+    for (const [salidaCruda, esperadas] of casos) {
+      const env = crearEntorno(t, { pasos: [{ salidaCruda }] });
+      const res = correrMixto(env);
+      assert.equal(res.status, 1, res.stderr);
+      assert.equal(res.resultado.estado, 'ESCALADO');
+      assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+      assert.equal(res.resultado.motivo, motivo);
+      assert.deepStrictEqual(res.resultado.consumo[0].accionesNegadas, esperadas);
+    }
+
+    // C2: la cuota que solo aparece dentro de denied_actions no cuenta.
+    const envDentro = crearEntorno(t, {
+      pasos: [{ salida: { status: 'ERROR', denied_actions: negadas } }],
+    });
+    const resDentro = correrMixto(envDentro);
+    assert.equal(resDentro.status, 1, resDentro.stderr);
+    assert.equal(resDentro.resultado.estado, 'ESCALADO');
+    assert.equal(resDentro.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(
+      resDentro.resultado.motivo,
+      'acciones negadas por agy en el turno del implementador (r0): 1 (check-quota)',
+    );
   });
 
   test('A10. con el par de respaldo permisosAgy no cambia nada en los turnos ni en el cierre', (t) => {

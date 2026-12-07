@@ -202,35 +202,38 @@ function encontrarFinObjetoJson(texto, inicio) {
 }
 
 /**
- * Parsea la salida de stdout de agy intentando primero todo el texto y luego
- * el ultimo bloque que empiece con `{` y parsee como objeto JSON.
+ * Busca en `texto` el ultimo objeto JSON valido y devuelve tambien donde empieza
+ * y termina, para poder separar lo que queda fuera de el.
  */
-export function parsearSalidaAgy(stdout) {
-  if (typeof stdout !== 'string') return null;
-  const limpio = stdout.trim();
+function ultimoObjetoJsonConSpan(texto) {
+  if (typeof texto !== 'string') return null;
+  const limpio = texto.trim();
   if (!limpio) return null;
 
   try {
     const directo = JSON.parse(limpio);
-    if (esObjetoPlano(directo)) return directo;
+    if (esObjetoPlano(directo)) {
+      const inicio = texto.indexOf(limpio);
+      return { objeto: directo, inicio, fin: inicio + limpio.length - 1 };
+    }
   } catch {
     // Seguir buscando el ultimo bloque JSON
   }
 
   let ultimo = null;
   let i = 0;
-  while (i < stdout.length) {
-    if (stdout[i] !== '{') {
+  while (i < texto.length) {
+    if (texto[i] !== '{') {
       i += 1;
       continue;
     }
-    const fin = encontrarFinObjetoJson(stdout, i);
+    const fin = encontrarFinObjetoJson(texto, i);
     if (fin !== -1) {
-      const candidato = stdout.slice(i, fin + 1);
+      const candidato = texto.slice(i, fin + 1);
       try {
         const parsed = JSON.parse(candidato);
         if (esObjetoPlano(parsed)) {
-          ultimo = parsed;
+          ultimo = { objeto: parsed, inicio: i, fin };
           i = fin + 1;
           continue;
         }
@@ -241,6 +244,14 @@ export function parsearSalidaAgy(stdout) {
     i += 1;
   }
   return ultimo;
+}
+
+/**
+ * Parsea la salida de stdout de agy intentando primero todo el texto y luego
+ * el ultimo bloque que empiece con `{` y parsee como objeto JSON.
+ */
+export function parsearSalidaAgy(stdout) {
+  return ultimoObjetoJsonConSpan(stdout)?.objeto ?? null;
 }
 
 function extraerObjetoVeredicto(salidaAgy) {
@@ -1166,10 +1177,17 @@ function resumenAccionesNegadas(negadas) {
 }
 
 // Los comandos negados son texto libre: no deben leerse como un mensaje de cuota.
-function textoParaCuotaAgy(stdout, stderr, salidaAgy) {
-  if (!esObjetoPlano(salidaAgy) || !Object.hasOwn(salidaAgy, 'denied_actions')) return `${stdout}\n${stderr}`;
+// Solo se excluye el contenido de `denied_actions`; el resto del stdout sigue contando.
+export function textoParaCuotaAgy(stdout, stderr, salidaAgy) {
+  const texto = typeof stdout === 'string' ? stdout : '';
+  const error = typeof stderr === 'string' ? stderr : '';
+  if (!esObjetoPlano(salidaAgy) || !Object.hasOwn(salidaAgy, 'denied_actions')) return `${texto}\n${error}`;
   const { denied_actions: _negadas, ...resto } = salidaAgy;
-  return `${JSON.stringify(resto)}\n${stderr}`;
+  const restoJson = JSON.stringify(resto);
+  const ubicado = ultimoObjetoJsonConSpan(texto);
+  if (!ubicado) return `${texto}\n${restoJson}\n${error}`;
+  const exterior = `${texto.slice(0, ubicado.inicio)}\n${texto.slice(ubicado.fin + 1)}`;
+  return `${exterior}\n${restoJson}\n${error}`;
 }
 
 /**

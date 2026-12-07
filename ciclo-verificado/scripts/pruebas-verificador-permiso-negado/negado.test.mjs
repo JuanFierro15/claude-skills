@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +11,6 @@ const SCRIPTS = path.resolve(DIR, '..');
 const RUTA_CICLO = path.join(SCRIPTS, 'ciclo.mjs');
 const AGY = path.join(SCRIPTS, 'pruebas', 'agy-falso.mjs');
 const CLAUDE = path.join(SCRIPTS, 'pruebas', 'claude-falso.mjs');
-const ALLOW = ['command(node --test)', 'command(git diff)'];
 
 function git(repo, args) {
   execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe', windowsHide: true });
@@ -58,7 +56,7 @@ function jsonl(ruta) {
   return fs.readFileSync(ruta, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
 }
 
-function correr(env, { agy = [], claude = [], cwd = env.raiz } = {}) {
+function correr(env, { agy = [], claude = [], cwd = env.raiz, env: envExtra = {} } = {}) {
   const esc = path.join(env.raiz, 'agy.json');
   const escC = path.join(env.raiz, 'claude.json');
   fs.writeFileSync(esc, JSON.stringify(agy));
@@ -74,6 +72,7 @@ function correr(env, { agy = [], claude = [], cwd = env.raiz } = {}) {
       CICLO_CLAUDE: CLAUDE,
       CLAUDE_FALSO_ESCENARIO: escC,
       CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado', 'cuota.json'),
+      ...envExtra,
     },
   });
   const rp = path.join(env.bloque, 'resultado.json');
@@ -110,16 +109,6 @@ const salC = (session, structured, extra = {}) => ({
   ...(structured ? { structured_output: structured } : {}),
   ...extra,
 });
-
-function permisos(env, contenido = { permissions: { allow: ALLOW } }, nombre = 'permisos.json') {
-  const ruta = path.join(env.bloque, nombre);
-  fs.writeFileSync(ruta, typeof contenido === 'string' ? contenido : JSON.stringify(contenido));
-  return ruta;
-}
-
-function contarSettings(argv) {
-  return argv.filter((a) => a === '--settings').length;
-}
 
 const N = [{ display_name: 'npm test', action: 'command' }];
 const OK = ver('APROBADO', { C1: true, C2: true });
@@ -200,12 +189,13 @@ describe('Verificador PERMISO_NEGADO', () => {
 
   test('TIEMPO_AGOTADO tiene prioridad', (t) => {
     const env = entorno(t);
-    process.env.CICLO_TIMEOUT_AGY_MS = '1500';
-    t.after(() => delete process.env.CICLO_TIMEOUT_AGY_MS);
     // el JSON completo (sin el salto final) sale antes de colgarse
     const json = { status: 'SUCCESS', denied_actions: N };
     const corteByte = Buffer.byteLength(JSON.stringify(json));
-    const r = correr(env, { agy: [{ salidaPartida: { json, corteByte, pausaMs: 8000 } }] });
+    const r = correr(env, {
+      agy: [{ salidaPartida: { json, corteByte, pausaMs: 8000 } }],
+      env: { CICLO_TIMEOUT_AGY_MS: '1500' },
+    });
     assert.equal(r.resultado.codigo, 'TIEMPO_AGOTADO', r.stderr);
     assert.deepStrictEqual(r.resultado.consumo[0].accionesNegadas, N);
     assert.ok(r.stderr.includes('acciones negadas por agy: 1 (npm test)'), r.stderr);
@@ -218,6 +208,7 @@ describe('Verificador PERMISO_NEGADO', () => {
     const env2 = entorno(t);
     const b = correr(env2, { agy: [implAgy('v'), { salida: { status: 'ERROR', error: 'RESOURCE_EXHAUSTED quota', denied_actions: N } }] });
     assert.equal(b.resultado.codigo, 'SIN_CUOTA', b.stderr);
+    assert.equal(b.resultado.motivo, 'cuota agotada en turno del verificador (r0)');
   });
 
   test('Claude implementador con permission_denials y denied_actions no escala', (t) => {
