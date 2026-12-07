@@ -506,6 +506,7 @@ describe('Verificacion independiente C3..C13', () => {
       'correcciones',
       'criterios',
       'cuotaGemini',
+      'cupoNan',
       'detalles',
       'duracionSegundos',
       'estado',

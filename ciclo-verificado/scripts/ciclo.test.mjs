@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
@@ -11,13 +12,17 @@ import {
   coincideGlob,
   conCandadoEstado,
   decidirVeredicto,
+  diasQueFaltanNan,
   diferenciaInstantaneas,
   elegirProcesosACerrar,
   estaEnCarpeta,
+  evaluarCupoNan,
   evaluarPresupuestoGemini,
   extraerIdsCriterios,
   generarHallazgosMd,
   generarVerificacionMd,
+  inicioPeriodoNan,
+  leerConfiguracionCupoNan,
   limpiarReservas,
   normalizarSalidaClaude,
   parsearListaProcesos,
@@ -143,6 +148,7 @@ function ejecutarCiclo(bloqueDir, escenarioPath, extraEnv = {}, { cwd } = {}) {
       // Sin observador por defecto: las pruebas del cierre de procesos lo piden
       // explicitamente con CICLO_PROCESOS_CMD: ''.
       CICLO_PROCESOS_CMD: 'ninguno',
+      CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
       ...extraEnv,
     },
   });
@@ -1787,6 +1793,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'permisosAgy',
       'accesosFuera',
       'procesosCerrados',
+      'cupoNan',
     ]);
   });
 
@@ -2698,6 +2705,7 @@ describe('Modo --presupuesto', () => {
           AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
           AGY_FALSO_USAGE: usagePath,
           CICLO_ESTADO_CUOTA: rutaEstadoPrueba(raiz),
+          CICLO_CUPO_NAN: path.join(raiz, 'sin-cupo-nan.json'),
           ...envAhora(ahoraMs),
         },
       });
@@ -2726,6 +2734,7 @@ describe('Modo --presupuesto', () => {
       'disponible',
       'usarRespaldo',
       'motivo',
+      'cupoNan',
     ]);
     assert.deepEqual(
       [primera.salida.semanal, primera.salida.cincoHoras, primera.salida.reset, primera.salida.reserva],
@@ -2766,7 +2775,9 @@ describe('Modo --presupuesto', () => {
     const env = crearPresupuesto(t, [{ fallar: true }]);
     const res = env.correr();
     assert.equal(res.status, 1);
-    assert.deepEqual(res.salida, { error: 'agy usage termino con codigo 1' });
+    assert.deepEqual(Object.keys(res.salida), ['error', 'cupoNan']);
+    assert.equal(res.salida.error, 'agy usage termino con codigo 1');
+    assert.deepEqual(Object.keys(res.salida.cupoNan), ['error']);
     assert.equal(fs.existsSync(rutaEstadoPrueba(env.raiz)), false);
   });
 
@@ -3238,6 +3249,7 @@ describe('Reservas y candado del presupuesto de Gemini', () => {
           AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
           AGY_FALSO_USAGE: usagePath,
           CICLO_ESTADO_CUOTA: estadoPath,
+          CICLO_CUPO_NAN: path.join(raiz, 'sin-cupo-nan.json'),
           ...envAhora(),
         },
       });
@@ -3260,6 +3272,7 @@ describe('Reservas y candado del presupuesto de Gemini', () => {
       'disponible',
       'usarRespaldo',
       'motivo',
+      'cupoNan',
     ]);
     assert.equal(agotado.salida.costoEstimado, 0.07);
     assert.equal(agotado.salida.reservado, 0.03);
@@ -5215,5 +5228,1204 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.resultado.estado, 'APROBADO');
     assert.deepEqual(res.resultado.procesosCerrados, []);
     assert.ok(res.stderr.includes('CICLO_PROCESOS_CMD apunta a un archivo inexistente'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cupo de NaN: configuracion, periodo, key, consulta, par y --presupuesto
+// ---------------------------------------------------------------------------
+
+const CUPO_NAN = {
+  diaRenovacion: 6,
+  margen: 0.05,
+  modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
+};
+const KEY_NAN_PRUEBA = 'sk-prueba-NO-DEBE-SALIR-123';
+const AHORA_NAN = Date.UTC(2026, 11, 7, 12, 0, 0);
+const HOY_NAN = new Date(AHORA_NAN).toISOString().slice(0, 10);
+
+function restanteNan(usados, limite) {
+  return 1 - usados / limite;
+}
+
+function escribirCupoNan(raiz, contenido, nombre = 'cupo-nan.json') {
+  const ruta = path.join(raiz, nombre);
+  fs.writeFileSync(ruta, typeof contenido === 'string' ? contenido : JSON.stringify(contenido), 'utf8');
+  return ruta;
+}
+
+function archivoCupoTemporal(t, contenido) {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'cupo-nan-'));
+  t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+  const ruta = path.join(raiz, 'cupo-nan.json');
+  if (contenido !== undefined) {
+    fs.writeFileSync(ruta, typeof contenido === 'string' ? contenido : JSON.stringify(contenido), 'utf8');
+  }
+  return ruta;
+}
+
+function conRutaCupo(ruta, fn) {
+  const previo = process.env.CICLO_CUPO_NAN;
+  process.env.CICLO_CUPO_NAN = ruta;
+  try {
+    return fn();
+  } finally {
+    if (previo === undefined) delete process.env.CICLO_CUPO_NAN;
+    else process.env.CICLO_CUPO_NAN = previo;
+  }
+}
+
+function respuestaUsoNan(porModelo, data = []) {
+  return {
+    object: 'usage.report',
+    start_date: '2026-12-06',
+    end_date: '2026-12-07',
+    data,
+    totals: {
+      total_tokens: porModelo.reduce((acc, item) => acc + item.total_tokens, 0),
+      by_model: porModelo,
+    },
+    has_more: false,
+    next_cursor: null,
+  };
+}
+
+function responderJsonNan(respuesta, datos, codigo = 200) {
+  respuesta.writeHead(codigo, { 'Content-Type': 'application/json' });
+  respuesta.end(JSON.stringify(datos));
+}
+
+function crearServidorCupo(t, responder) {
+  const peticiones = [];
+  const servidor = http.createServer((req, res) => {
+    const peticion = { metodo: req.method, url: req.url, authorization: req.headers.authorization };
+    peticiones.push(peticion);
+    responder(req, res, peticiones.length, peticion);
+  });
+  return new Promise((resolve, reject) => {
+    servidor.once('error', reject);
+    servidor.listen(0, '127.0.0.1', () => {
+      const url = `http://127.0.0.1:${servidor.address().port}`;
+      let cerrado = false;
+      const cerrar = () =>
+        new Promise((listo) => {
+          if (cerrado) {
+            listo();
+            return;
+          }
+          cerrado = true;
+          servidor.close(() => listo());
+          servidor.closeAllConnections?.();
+        });
+      t.after(cerrar);
+      resolve({ url, peticiones, cerrar });
+    });
+  });
+}
+
+// El periodo recibe `porModelo`; la consulta de hoy queda sin gasto.
+function servirUsoNan(porModelo, codigo = 200) {
+  return (req, res) => {
+    const datos = String(req.url).includes(`start_date=${HOY_NAN}`)
+      ? respuestaUsoNan([])
+      : respuestaUsoNan(porModelo);
+    responderJsonNan(res, datos, codigo);
+  };
+}
+
+function servirUsoNanDos({ periodo = [], hoy = [] } = {}, codigo = 200) {
+  return (req, res) => {
+    const datos = String(req.url).includes(`start_date=${HOY_NAN}`)
+      ? respuestaUsoNan(hoy)
+      : respuestaUsoNan(periodo);
+    responderJsonNan(res, datos, codigo);
+  };
+}
+
+function ejecutarCicloAsyncConCupo(bloqueDir, escenarioPath, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [RUTA_CICLO, bloqueDir], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        CICLO_AGY: RUTA_AGY_FALSO,
+        AGY_FALSO_ESCENARIO: escenarioPath,
+        CICLO_ESTADO_CUOTA: rutaEstadoPrueba(path.dirname(escenarioPath)),
+        CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
+        ...extraEnv,
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status) => {
+      const resultadoPath = path.join(bloqueDir, 'resultado.json');
+      const resultado = fs.existsSync(resultadoPath)
+        ? JSON.parse(fs.readFileSync(resultadoPath, 'utf8'))
+        : null;
+      const llamadasPath = `${escenarioPath}.llamadas.jsonl`;
+      const llamadas = fs.existsSync(llamadasPath)
+        ? fs
+            .readFileSync(llamadasPath, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map((linea) => JSON.parse(linea))
+        : [];
+      resolve({ status, stdout, stderr, resultado, llamadas });
+    });
+  });
+}
+
+async function correrConCupo(env, { cupo = CUPO_NAN, url, key = KEY_NAN_PRUEBA, opencode, claude, extraEnv = {} } = {}) {
+  const escenarioOpencode = path.join(env.raiz, 'opencode.json');
+  if (opencode !== undefined) fs.writeFileSync(escenarioOpencode, JSON.stringify(opencode, null, 2), 'utf8');
+  const escenarioClaude = path.join(env.raiz, 'claude-opencode.json');
+  if (claude !== undefined) fs.writeFileSync(escenarioClaude, JSON.stringify(claude, null, 2), 'utf8');
+  const rutaCupo = cupo === null ? path.join(env.raiz, 'sin-cupo-nan.json') : escribirCupoNan(env.raiz, cupo);
+  const res = await ejecutarCicloAsyncConCupo(env.bloque, env.escenario, {
+    CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
+    OPENCODE_FALSO_ESCENARIO: escenarioOpencode,
+    ...(claude !== undefined
+      ? { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenarioClaude }
+      : {}),
+    CICLO_CUPO_NAN: rutaCupo,
+    CICLO_AHORA_MS: String(AHORA_NAN),
+    NAN_API_KEY: key === null ? '' : key,
+    ...(url ? { CICLO_NAN_URL: url } : {}),
+    ...extraEnv,
+  });
+  return {
+    ...res,
+    llamadasOpencode: leerJsonl(`${escenarioOpencode}.llamadas.jsonl`),
+    llamadasClaude: leerJsonl(`${escenarioClaude}.llamadas.jsonl`),
+    llamadasUsage: leerJsonl(`${env.escenario}.usage.jsonl`),
+  };
+}
+
+function leerTextoArchivos(directorio) {
+  if (!fs.existsSync(directorio)) return [];
+  const textos = [];
+  const recorrer = (dir) => {
+    for (const entrada of fs.readdirSync(dir, { withFileTypes: true })) {
+      const completo = path.join(dir, entrada.name);
+      if (entrada.isDirectory()) recorrer(completo);
+      else if (entrada.isFile()) textos.push(fs.readFileSync(completo, 'utf8'));
+    }
+  };
+  recorrer(directorio);
+  return textos;
+}
+
+function afirmarSinKey(res, env, claves) {
+  const fuentes = [
+    res.stdout,
+    res.stderr,
+    JSON.stringify(res.resultado),
+    ...leerTextoArchivos(path.join(env.bloque, 'logs')),
+  ];
+  for (const clave of claves) {
+    for (const fuente of fuentes) {
+      assert.equal(fuente.includes(clave), false, `la key ${clave} aparecio en una salida`);
+    }
+  }
+}
+
+async function correrPresupuestoNan(t, { cupo = CUPO_NAN, url, key = KEY_NAN_PRUEBA, args = [], ahoraMs = AHORA_NAN, usage } = {}) {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'cupo-presupuesto-'));
+  t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+  const usagePath = path.join(raiz, 'usage.json');
+  fs.writeFileSync(
+    usagePath,
+    JSON.stringify(usage ?? [bucketsUsage({ semanal: 0.55, cinco: 1, resetSemanal: RESET })]),
+    'utf8',
+  );
+  const rutaCupo = cupo === null ? path.join(raiz, 'sin-cupo-nan.json') : escribirCupoNan(raiz, cupo);
+  const res = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [RUTA_CICLO, '--presupuesto', ...args], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        CICLO_AGY: RUTA_AGY_FALSO,
+        AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
+        AGY_FALSO_USAGE: usagePath,
+        CICLO_ESTADO_CUOTA: rutaEstadoPrueba(raiz),
+        CICLO_CUPO_NAN: rutaCupo,
+        CICLO_AHORA_MS: String(ahoraMs),
+        NAN_API_KEY: key === null ? '' : key,
+        ...(url ? { CICLO_NAN_URL: url } : {}),
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+  return {
+    status: res.status,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    salida: res.stdout.trim() ? JSON.parse(res.stdout) : null,
+    rutaCupo,
+  };
+}
+
+describe('cupo NaN: configuracion y periodo', () => {
+  test('C1: sin archivo, sin JSON o con un campo invalido el cupo queda sin leer con el motivo exacto', (t) => {
+    const faltante = archivoCupoTemporal(t);
+    assert.deepEqual(conRutaCupo(faltante, () => leerConfiguracionCupoNan()), {
+      ok: false,
+      motivo: `cupo NaN: no existe ${faltante}`,
+    });
+
+    const roto = archivoCupoTemporal(t, '{roto');
+    assert.deepEqual(conRutaCupo(roto, () => leerConfiguracionCupoNan()), {
+      ok: false,
+      motivo: `cupo NaN: ${roto} no es JSON valido`,
+    });
+
+    const casos = [
+      [{}, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: undefined }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: 0 }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: 32 }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: 6.5 }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, margen: 0 }, 'margen'],
+      [{ ...CUPO_NAN, margen: 1 }, 'margen'],
+      [{ ...CUPO_NAN, margen: -0.1 }, 'margen'],
+      [{ ...CUPO_NAN, margen: '0.05' }, 'margen'],
+      [{ ...CUPO_NAN, modelos: undefined }, 'modelos'],
+      [{ ...CUPO_NAN, modelos: {} }, 'modelos'],
+      [{ ...CUPO_NAN, modelos: [] }, 'modelos'],
+      [{ ...CUPO_NAN, modelos: { 'deepseek-v4-flash': 0 } }, 'modelos.deepseek-v4-flash'],
+      [{ ...CUPO_NAN, modelos: { 'deepseek-v4-flash': 1.5 } }, 'modelos.deepseek-v4-flash'],
+      [{ ...CUPO_NAN, modelos: { 'deepseek-v4-flash': '1000' } }, 'modelos.deepseek-v4-flash'],
+    ];
+    const raizCasos = fs.mkdtempSync(path.join(os.tmpdir(), 'cupo-casos-'));
+    t.after(() => fs.rmSync(raizCasos, { recursive: true, force: true }));
+    for (const [config, campo] of casos) {
+      const ruta = escribirCupoNan(fs.mkdtempSync(path.join(raizCasos, 'c-')), config);
+      assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), {
+        ok: false,
+        motivo: `cupo NaN: configuracion invalida (${campo})`,
+      });
+    }
+  });
+
+  test('C1: la configuracion valida aplica el margen 0.05 por defecto y conserva los limites', (t) => {
+    const ruta = archivoCupoTemporal(t, {
+      diaRenovacion: 6,
+      modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
+    });
+    assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), {
+      ok: true,
+      ruta,
+      config: {
+        diaRenovacion: 6,
+        margen: 0.05,
+        modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
+      },
+      costoEstimadoBloque: 0.008,
+    });
+
+    const conMargen = archivoCupoTemporal(t, { ...CUPO_NAN, margen: 0.2 });
+    assert.equal(conRutaCupo(conMargen, () => leerConfiguracionCupoNan()).config.margen, 0.2);
+
+    const conCosto = archivoCupoTemporal(t, { ...CUPO_NAN, costoEstimadoBloque: 0.01 });
+    assert.equal(conRutaCupo(conCosto, () => leerConfiguracionCupoNan()).costoEstimadoBloque, 0.01);
+  });
+
+  test('C5: costoEstimadoBloque ausente vale 0.008 y fuera de (0, 1) es configuracion invalida', (t) => {
+    for (const [costo, esperado] of [
+      [0, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      [1, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      [-0.1, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      ['0.01', 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      [null, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+    ]) {
+      const ruta = archivoCupoTemporal(t, { ...CUPO_NAN, costoEstimadoBloque: costo });
+      assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), { ok: false, motivo: esperado });
+    }
+  });
+
+  test('C2: inicioPeriodoNan devuelve la renovacion mas reciente en UTC, con el dia 31 recortado', () => {
+    const dia = (anio, mes, d, hora = 12) => Date.UTC(anio, mes - 1, d, hora);
+    assert.equal(inicioPeriodoNan(dia(2026, 12, 6), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(dia(2026, 12, 7), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(dia(2026, 12, 5), 6), '2026-11-06');
+    assert.equal(inicioPeriodoNan(dia(2027, 1, 5), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(dia(2027, 1, 6), 6), '2027-01-06');
+    assert.equal(inicioPeriodoNan(dia(2027, 1, 1), 31), '2026-12-31');
+    assert.equal(inicioPeriodoNan(dia(2027, 2, 28), 31), '2027-02-28');
+    assert.equal(inicioPeriodoNan(dia(2027, 3, 1), 31), '2027-02-28');
+    assert.equal(inicioPeriodoNan(dia(2028, 3, 1), 31), '2028-02-29');
+  });
+});
+
+describe('cupo NaN: key y consulta', () => {
+  test('C3: toma NAN_API_KEY y consulta la ruta y el header exactos', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 100000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(servidor.peticiones, [
+      {
+        metodo: 'GET',
+        url: '/v1/usage?start_date=2026-12-06',
+        authorization: `Bearer ${KEY_NAN_PRUEBA}`,
+      },
+      {
+        metodo: 'GET',
+        url: `/v1/usage?start_date=${HOY_NAN}`,
+        authorization: `Bearer ${KEY_NAN_PRUEBA}`,
+      },
+    ]);
+    assert.equal(res.resultado.cupoNan.periodoDesde, '2026-12-06');
+    assert.equal(res.resultado.parUsado, 'principal');
+  });
+
+  test('C3: la key sale de auth export --standalone, buscando dentro de nan', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const auth = JSON.stringify({ nan: { type: 'api', key: 'sk-auth-nan-456' } });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      key: null,
+      extraEnv: { OPENCODE_FALSO_AUTH: auth },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(servidor.peticiones[0].authorization, 'Bearer sk-auth-nan-456');
+    const authLog = leerJsonl(path.join(env.raiz, 'opencode.json.auth.jsonl'));
+    assert.equal(authLog.length, 1);
+    assert.deepEqual(authLog[0].argv, ['auth', 'export', '--standalone']);
+    assert.equal(authLog[0].cwd, process.cwd());
+  });
+
+  test('C1: la key sale solo de la credencial de nan de la lista, priorizando la activa', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const auth = JSON.stringify([
+      { integrationID: 'openai', value: { type: 'key', key: 'sk-openai-NO' } },
+      { integrationID: 'nan', active: false, value: { type: 'key', key: 'sk-nan-inactiva-NO' } },
+      { integrationID: 'nan', active: true, value: { type: 'key', key: 'sk-nan-SI' } },
+    ]);
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      key: null,
+      extraEnv: { OPENCODE_FALSO_AUTH: auth },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(
+      servidor.peticiones.map((peticion) => peticion.authorization),
+      ['Bearer sk-nan-SI', 'Bearer sk-nan-SI'],
+    );
+    afirmarSinKey(res, env, ['sk-openai-NO', 'sk-nan-inactiva-NO']);
+  });
+
+  test('C2: sin credencial de nan no consulta el servidor, usa el respaldo y NAN_API_KEY tiene prioridad', async (t) => {
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const casos = [
+      [JSON.stringify([{ integrationID: 'openai', value: { type: 'key', key: 'sk-openai-NO' } }]), 'sk-openai-NO'],
+      [JSON.stringify({ proveedor: { key: 'sk-otro-NO' } }), 'sk-otro-NO'],
+    ];
+    for (const [auth, clave] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+      const res = await correrConCupo(env, {
+        url: servidor.url,
+        key: null,
+        extraEnv: { OPENCODE_FALSO_AUTH: auth },
+        claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(res.resultado.cupoNan, {
+        error: 'cupo NaN: opencode auth export no trae una credencial de nan',
+        usarRespaldo: true,
+      });
+      assert.equal(res.resultado.parUsado, 'respaldo');
+      afirmarSinKey(res, env, [clave]);
+    }
+    assert.equal(servidor.peticiones.length, 0);
+
+    const envPrioridad = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidorPrioridad = await crearServidorCupo(t, servirUsoNan([]));
+    const authDistinta = JSON.stringify({ nan: { key: 'sk-auth-no-gana' } });
+    const resPrioridad = await correrConCupo(envPrioridad, {
+      url: servidorPrioridad.url,
+      extraEnv: { OPENCODE_FALSO_AUTH: authDistinta },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resPrioridad.status, 0, resPrioridad.stderr);
+    assert.equal(servidorPrioridad.peticiones[0].authorization, `Bearer ${KEY_NAN_PRUEBA}`);
+    assert.equal(fs.existsSync(path.join(envPrioridad.raiz, 'opencode.json.auth.jsonl')), false);
+  });
+
+  test('C3: auth export que falla, no es JSON o no trae key deja el cupo sin leer sin su salida', async (t) => {
+    const previoAuth = process.env.OPENCODE_FALSO_AUTH;
+    delete process.env.OPENCODE_FALSO_AUTH;
+    t.after(() => {
+      if (previoAuth !== undefined) process.env.OPENCODE_FALSO_AUTH = previoAuth;
+    });
+    const casos = [
+      [undefined, 'cupo NaN: opencode auth export termino con codigo 1'],
+      ['esto no es JSON', 'cupo NaN: opencode auth export no devolvio JSON valido'],
+      [JSON.stringify({ nan: { key: 'pk-no-sirve' } }), 'cupo NaN: opencode auth export no trae una key sk-'],
+      [
+        JSON.stringify([{ integrationID: 'nan', value: { type: 'key', key: 'pk-no-sirve' } }]),
+        'cupo NaN: opencode auth export no trae una key sk-',
+      ],
+    ];
+    for (const [auth, motivo] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+      const res = await correrConCupo(env, {
+        key: null,
+        extraEnv: auth === undefined ? {} : { OPENCODE_FALSO_AUTH: auth },
+        opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(res.resultado.cupoNan, { error: motivo, usarRespaldo: false });
+      assert.equal(res.resultado.parUsado, 'principal');
+      assert.ok(res.stderr.includes('sin respaldo: no se pudo leer el cupo NaN'));
+      if (auth !== undefined) {
+        assert.equal(res.stdout.includes(auth), false);
+        assert.equal(res.stderr.includes(auth), false);
+      }
+    }
+  });
+
+  test('C4: HTTP distinto de 200, respuesta no JSON, error de red y timeout dejan el cupo sin leer', async (t) => {
+    const env500 = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor500 = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(`error con ${KEY_NAN_PRUEBA}`);
+    });
+    const res500 = await correrConCupo(env500, {
+      url: servidor500.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res500.resultado.cupoNan.error, 'cupo NaN: la consulta respondio HTTP 500');
+    assert.equal(res500.status, 0, res500.stderr);
+
+    const envNoJson = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidorNoJson = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('no soy json');
+    });
+    const resNoJson = await correrConCupo(envNoJson, {
+      url: servidorNoJson.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resNoJson.resultado.cupoNan.error, 'cupo NaN: la respuesta no es JSON valido');
+
+    const servidorCerrado = await crearServidorCupo(t, servirUsoNan([]));
+    const urlCerrada = servidorCerrado.url;
+    await servidorCerrado.cerrar();
+    const envRed = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const resRed = await correrConCupo(envRed, {
+      url: urlCerrada,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.ok(resRed.resultado.cupoNan.error.startsWith('cupo NaN: error de red ('));
+
+    const envTimeout = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidorLento = await crearServidorCupo(t, () => {});
+    const resTimeout = await correrConCupo(envTimeout, {
+      url: servidorLento.url,
+      extraEnv: { CICLO_TIMEOUT_CUPO_NAN_MS: '50' },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resTimeout.resultado.cupoNan.error, 'cupo NaN: la consulta supero 0.05 s');
+  });
+
+  test('C4: si falla la segunda consulta (hoy) la lectura falla y el par se elige como hoy', async (t) => {
+    const periodo = [{ model: 'deepseek-v4-flash', total_tokens: 1000 }];
+    const casos = [
+      [
+        (req, res) => {
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end('fallo');
+        },
+        'cupo NaN: la consulta respondio HTTP 500',
+        {},
+      ],
+      [
+        (req, res) => {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('no soy json');
+        },
+        'cupo NaN: la respuesta no es JSON valido',
+        {},
+      ],
+      [() => {}, 'cupo NaN: la consulta supero 0.05 s', { CICLO_TIMEOUT_CUPO_NAN_MS: '50' }],
+    ];
+    for (const [fallar, motivo, extraEnv] of casos) {
+      const responder = (req, res) => {
+        if (String(req.url).includes(`start_date=${HOY_NAN}`)) fallar(req, res);
+        else responderJsonNan(res, respuestaUsoNan(periodo));
+      };
+
+      const servidorRespaldo = await crearServidorCupo(t, responder);
+      const envRespaldo = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+      const resRespaldo = await correrConCupo(envRespaldo, {
+        url: servidorRespaldo.url,
+        extraEnv,
+        claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      });
+      assert.equal(resRespaldo.status, 0, resRespaldo.stderr);
+      assert.equal(resRespaldo.resultado.parUsado, 'respaldo');
+      assert.deepEqual(resRespaldo.resultado.cupoNan, { error: motivo, usarRespaldo: true });
+
+      const servidorPrincipal = await crearServidorCupo(t, responder);
+      const envPrincipal = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+      const resPrincipal = await correrConCupo(envPrincipal, {
+        url: servidorPrincipal.url,
+        extraEnv,
+        opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      });
+      assert.equal(resPrincipal.status, 0, resPrincipal.stderr);
+      assert.equal(resPrincipal.resultado.parUsado, 'principal');
+      assert.deepEqual(resPrincipal.resultado.cupoNan, { error: motivo, usarRespaldo: false });
+      assert.ok(resPrincipal.stderr.includes('sin respaldo: no se pudo leer el cupo NaN'));
+    }
+  });
+});
+
+describe('cupo NaN: evaluarCupoNan', () => {
+  const config = { margen: 0.05, modelos: { 'deepseek-v4-flash': 1000, 'glm5.3-flash': 500 } };
+  const modelos = ['deepseek-v4-flash', 'glm5.3-flash'];
+
+  test('C5: usa totals.by_model, calcula restante y no usa respaldo si queda el margen exacto', () => {
+    const respuesta = {
+      totals: {
+        by_model: [
+          { model: 'deepseek-v4-flash', total_tokens: 950 },
+          { model: 'glm5.3-flash', total_tokens: 100 },
+        ],
+      },
+    };
+    const r = evaluarCupoNan({ respuesta, config, modelos });
+    assert.deepEqual(r, {
+      margen: 0.05,
+      modelos: {
+        'deepseek-v4-flash': {
+          usados: 950,
+          limite: 1000,
+          restante: restanteNan(950, 1000),
+          usadosHoy: 0,
+          presupuestoDia: 0,
+          costoEstimado: 8,
+          diasQueFaltan: 1,
+        },
+        'glm5.3-flash': {
+          usados: 100,
+          limite: 500,
+          restante: restanteNan(100, 500),
+          usadosHoy: 0,
+          presupuestoDia: 375,
+          costoEstimado: 4,
+          diasQueFaltan: 1,
+        },
+      },
+      usarRespaldo: false,
+      motivo: '',
+    });
+  });
+
+  test('C5: solo el segundo modelo bajo el margen usa respaldo con su motivo', () => {
+    const respuesta = {
+      totals: {
+        by_model: [
+          { model: 'deepseek-v4-flash', total_tokens: 0 },
+          { model: 'glm5.3-flash', total_tokens: 480 },
+        ],
+      },
+    };
+    const r = evaluarCupoNan({ respuesta, config, modelos });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %)');
+    assert.equal(r.modelos['glm5.3-flash'].restante, restanteNan(480, 500));
+  });
+
+  test('C5: justo debajo del margen usa respaldo y un modelo ausente tiene usados 0', () => {
+    const r = evaluarCupoNan({
+      respuesta: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 951 }] } },
+      config,
+      modelos,
+    });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: deepseek-v4-flash con 4.9 % restante (margen 5 %)');
+    assert.deepEqual(r.modelos['glm5.3-flash'], {
+      usados: 0,
+      limite: 500,
+      restante: 1,
+      usadosHoy: 0,
+      presupuestoDia: 475,
+      costoEstimado: 4,
+      diasQueFaltan: 1,
+    });
+  });
+
+  test('C5: sin totals.by_model suma total_tokens de data por modelo', () => {
+    const respuesta = {
+      data: [
+        { model: 'deepseek-v4-flash', total_tokens: 400 },
+        { model: 'deepseek-v4-flash', total_tokens: 300 },
+        { model: 'glm5.3-flash', total_tokens: 50 },
+        { model: 'otro-modelo', total_tokens: 999 },
+      ],
+    };
+    const r = evaluarCupoNan({ respuesta, config, modelos });
+    assert.equal(r.modelos['deepseek-v4-flash'].usados, 700);
+    assert.equal(r.modelos['glm5.3-flash'].usados, 50);
+    assert.equal(r.usarRespaldo, false);
+  });
+
+  test('C5: un modelo sin limite en la configuracion usa respaldo con el motivo exacto', () => {
+    const r = evaluarCupoNan({
+      respuesta: { totals: { by_model: [] } },
+      config: { margen: 0.05, modelos: { 'deepseek-v4-flash': 1000 } },
+      modelos,
+    });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: sin limite para glm5.3-flash');
+    assert.deepEqual(Object.keys(r.modelos), ['deepseek-v4-flash']);
+  });
+
+  test('C5: acepta ids pelados, modelos nan/... con variante y el objeto de roles', () => {
+    const respuesta = { totals: { by_model: [] } };
+    const esperados = ['deepseek-v4-flash', 'glm5.3-flash'];
+    assert.deepEqual(
+      Object.keys(evaluarCupoNan({ respuesta, config, modelos: ['nan/deepseek-v4-flash#high', 'glm5.3-flash'] }).modelos),
+      esperados,
+    );
+    assert.deepEqual(
+      Object.keys(
+        evaluarCupoNan({
+          respuesta,
+          config,
+          modelos: {
+            implementador: { modelo: 'nan/deepseek-v4-flash#high' },
+            verificador: { modelo: 'nan/glm5.3-flash#high' },
+          },
+        }).modelos,
+      ),
+      esperados,
+    );
+  });
+
+  test('C1: con 56000 usados hoy el presupuesto del dia alcanza y con 56001 no', () => {
+    const configC1 = { diaRenovacion: 6, margen: 0.05, modelos: { 'deepseek-v4-flash': 3000000 } };
+    const respuesta = { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 506000 }] } };
+    const base = {
+      respuesta,
+      config: configC1,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+      costoEstimadoBloque: 0.008,
+    };
+    const dentro = evaluarCupoNan({
+      ...base,
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 56000 }] } },
+    });
+    assert.equal(dentro.usarRespaldo, false);
+    assert.equal(dentro.motivo, '');
+    assert.deepEqual(dentro.modelos['deepseek-v4-flash'], {
+      usados: 506000,
+      limite: 3000000,
+      restante: 1 - 506000 / 3000000,
+      usadosHoy: 56000,
+      presupuestoDia: 80000,
+      costoEstimado: 24000,
+      diasQueFaltan: 30,
+    });
+
+    const fuera = evaluarCupoNan({
+      ...base,
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 56001 }] } },
+    });
+    assert.equal(fuera.usarRespaldo, true);
+    assert.equal(
+      fuera.motivo,
+      'presupuesto diario de NaN agotado: deepseek-v4-flash gasto hoy 56001 de 80000 (estimado del bloque 24000)',
+    );
+  });
+
+  test('C2: solo el segundo modelo pasado del presupuesto usa respaldo y lo nombra', () => {
+    const configC2 = {
+      diaRenovacion: 6,
+      margen: 0.05,
+      modelos: { primero: 1000000, segundo: 3000000 },
+    };
+    const respuesta = {
+      totals: {
+        by_model: [
+          { model: 'primero', total_tokens: 1000 },
+          { model: 'segundo', total_tokens: 506000 },
+        ],
+      },
+    };
+    const conExceso = evaluarCupoNan({
+      respuesta,
+      respuestaHoy: { totals: { by_model: [{ model: 'segundo', total_tokens: 56001 }] } },
+      config: configC2,
+      modelos: ['primero', 'segundo'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+    });
+    assert.equal(conExceso.usarRespaldo, true);
+    assert.equal(
+      conExceso.motivo,
+      'presupuesto diario de NaN agotado: segundo gasto hoy 56001 de 80000 (estimado del bloque 24000)',
+    );
+
+    const sinExceso = evaluarCupoNan({
+      respuesta,
+      respuestaHoy: { totals: { by_model: [{ model: 'segundo', total_tokens: 56000 }] } },
+      config: configC2,
+      modelos: ['primero', 'segundo'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+    });
+    assert.equal(sinExceso.usarRespaldo, false);
+    assert.equal(sinExceso.motivo, '');
+  });
+
+  test('C3: diasQueFaltan es 1 el dia antes de renovar y 31 el dia de la renovacion', () => {
+    assert.equal(diasQueFaltanNan(Date.UTC(2027, 0, 5, 12), 6), 1);
+    assert.equal(diasQueFaltanNan(Date.UTC(2027, 0, 6, 12), 6), 31);
+    assert.equal(diasQueFaltanNan(Date.UTC(2026, 3, 29, 12), 31), 1);
+    assert.equal(diasQueFaltanNan(Date.UTC(2026, 3, 30, 12), 31), 31);
+
+    const configDia = { diaRenovacion: 6, margen: 0.05, modelos: { 'deepseek-v4-flash': 3000000 } };
+    const vispera = evaluarCupoNan({
+      respuesta: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 500000 }] } },
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 100000 }] } },
+      config: configDia,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2027, 0, 5, 12, 0, 0),
+    });
+    assert.equal(vispera.modelos['deepseek-v4-flash'].diasQueFaltan, 1);
+    assert.equal(vispera.modelos['deepseek-v4-flash'].presupuestoDia, 2850000 - 400000);
+
+    const renovacion = evaluarCupoNan({
+      respuesta: { totals: { by_model: [] } },
+      respuestaHoy: { totals: { by_model: [] } },
+      config: configDia,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2027, 0, 6, 12, 0, 0),
+    });
+    assert.equal(renovacion.modelos['deepseek-v4-flash'].diasQueFaltan, 31);
+    assert.equal(renovacion.modelos['deepseek-v4-flash'].presupuestoDia, 2850000 / 31);
+  });
+
+  test('C6: si se cumplen la regla del margen y la del presupuesto manda el motivo del margen', () => {
+    const configC6 = { diaRenovacion: 6, margen: 0.5, modelos: { 'deepseek-v4-flash': 1000 } };
+    const r = evaluarCupoNan({
+      respuesta: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 510 }] } },
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 500 }] } },
+      config: configC6,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+    });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: deepseek-v4-flash con 49 % restante (margen 50 %)');
+    assert.equal(r.modelos['deepseek-v4-flash'].presupuestoDia, (1000 * 0.5 - 10) / 30);
+  });
+});
+
+describe('cupo NaN: par del ciclo y resultado', () => {
+  test('C11a/C7: con cupo suficiente corre el par principal y guarda cupoNan completo', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 100000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(servidor.peticiones.length, 2);
+    assert.deepEqual(res.resultado.cupoNan, {
+      periodoDesde: '2026-12-06',
+      margen: 0.05,
+      modelos: {
+        'deepseek-v4-flash': {
+          usados: 100000000,
+          limite: 1000000000,
+          restante: restanteNan(100000000, 1000000000),
+          usadosHoy: 0,
+          presupuestoDia: (1000000000 * 0.95 - 100000000) / 30,
+          costoEstimado: 8000000,
+          diasQueFaltan: 30,
+        },
+        'glm5.3-flash': {
+          usados: 100000000,
+          limite: 500000000,
+          restante: restanteNan(100000000, 500000000),
+          usadosHoy: 0,
+          presupuestoDia: (500000000 * 0.95 - 100000000) / 30,
+          costoEstimado: 4000000,
+          diasQueFaltan: 30,
+        },
+      },
+      usarRespaldo: false,
+      motivo: '',
+    });
+  });
+
+  test('C11b: solo a GLM, el segundo modelo, le queda menos que el margen y se usa el respaldo', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
+    assert.equal(res.llamadasOpencode.length, 0);
+    assert.deepEqual(
+      res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')),
+      ['opus', 'sonnet'],
+    );
+    assert.equal(res.resultado.cupoNan.usarRespaldo, true);
+    assert.equal(res.resultado.cupoNan.motivo, 'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %)');
+    assert.ok(res.stderr.includes('uso el par de respaldo: cupo NaN: glm5.3-flash con 4 % restante'));
+  });
+
+  test('C11c: sin configuracion, con HTTP 500 o sin key se usa el respaldo', async (t) => {
+    const previoAuth = process.env.OPENCODE_FALSO_AUTH;
+    delete process.env.OPENCODE_FALSO_AUTH;
+    t.after(() => {
+      if (previoAuth !== undefined) process.env.OPENCODE_FALSO_AUTH = previoAuth;
+    });
+    const sinConfig = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorSinConfig = await crearServidorCupo(t, servirUsoNan([]));
+    const resSinConfig = await correrConCupo(sinConfig, {
+      cupo: null,
+      url: servidorSinConfig.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(resSinConfig.status, 0, resSinConfig.stderr);
+    assert.equal(resSinConfig.resultado.parUsado, 'respaldo');
+    assert.deepEqual(Object.keys(resSinConfig.resultado.cupoNan), ['error', 'usarRespaldo']);
+    assert.equal(resSinConfig.resultado.cupoNan.usarRespaldo, true);
+    assert.equal(servidorSinConfig.peticiones.length, 0);
+    assert.equal(fs.existsSync(path.join(sinConfig.raiz, 'opencode.json.auth.jsonl')), false);
+
+    const env500 = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor500 = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('fallo');
+    });
+    const res500 = await correrConCupo(env500, {
+      url: servidor500.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res500.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res500.resultado.cupoNan, {
+      error: 'cupo NaN: la consulta respondio HTTP 500',
+      usarRespaldo: true,
+    });
+
+    const envSinKey = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorSinKey = await crearServidorCupo(t, servirUsoNan([]));
+    const resSinKey = await correrConCupo(envSinKey, {
+      url: servidorSinKey.url,
+      key: null,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(resSinKey.resultado.parUsado, 'respaldo');
+    assert.deepEqual(resSinKey.resultado.cupoNan, {
+      error: 'cupo NaN: opencode auth export termino con codigo 1',
+      usarRespaldo: true,
+    });
+    assert.equal(leerJsonl(path.join(envSinKey.raiz, 'opencode.json.auth.jsonl')).length, 1);
+    assert.equal(servidorSinKey.peticiones.length, 0);
+  });
+
+  test('C11d: sin respaldo y sin cupo legible se usa el par principal y el log lo dice', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = await correrConCupo(env, {
+      cupo: null,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(Object.keys(res.resultado.cupoNan), ['error', 'usarRespaldo']);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.ok(res.stderr.includes('sin respaldo: no se pudo leer el cupo NaN'));
+  });
+
+  test('C11e: un par sin modelos nan no consulta el servidor ni llama a auth export', async (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const rutaCupo = escribirCupoNan(env.raiz, CUPO_NAN);
+    const res = correrOpencode(env, {
+      opencode: [],
+      extraEnv: {
+        CICLO_CUPO_NAN: rutaCupo,
+        CICLO_NAN_URL: servidor.url,
+        CICLO_AHORA_MS: String(AHORA_NAN),
+        NAN_API_KEY: KEY_NAN_PRUEBA,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.resultado.cupoNan, null);
+    assert.equal(servidor.peticiones.length, 0);
+    assert.equal(fs.existsSync(path.join(env.raiz, 'opencode.json.auth.jsonl')), false);
+  });
+
+  test('C1 E2E: el presupuesto diario de 80000 decide entre 56000 y 56001 usados hoy', async (t) => {
+    const cupo = {
+      diaRenovacion: 6,
+      margen: 0.05,
+      costoEstimadoBloque: 0.008,
+      modelos: { 'deepseek-v4-flash': 3000000, 'glm5.3-flash': 1000000000 },
+    };
+    const periodo = [
+      { model: 'deepseek-v4-flash', total_tokens: 506000 },
+      { model: 'glm5.3-flash', total_tokens: 0 },
+    ];
+
+    const envLimite = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorLimite = await crearServidorCupo(
+      t,
+      servirUsoNanDos({ periodo, hoy: [{ model: 'deepseek-v4-flash', total_tokens: 56000 }] }),
+    );
+    const resLimite = await correrConCupo(envLimite, {
+      cupo,
+      url: servidorLimite.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resLimite.status, 0, resLimite.stderr);
+    assert.equal(resLimite.resultado.parUsado, 'principal');
+    const modeloLimite = resLimite.resultado.cupoNan.modelos['deepseek-v4-flash'];
+    assert.equal(modeloLimite.usadosHoy, 56000);
+    assert.equal(modeloLimite.presupuestoDia, 80000);
+    assert.equal(modeloLimite.costoEstimado, 24000);
+    assert.equal(modeloLimite.diasQueFaltan, 30);
+
+    const envExceso = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorExceso = await crearServidorCupo(
+      t,
+      servirUsoNanDos({
+        periodo: [{ model: 'deepseek-v4-flash', total_tokens: 506001 }, { model: 'glm5.3-flash', total_tokens: 0 }],
+        hoy: [{ model: 'deepseek-v4-flash', total_tokens: 56001 }],
+      }),
+    );
+    const resExceso = await correrConCupo(envExceso, {
+      cupo,
+      url: servidorExceso.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(resExceso.status, 0, resExceso.stderr);
+    assert.equal(resExceso.resultado.parUsado, 'respaldo');
+    assert.equal(
+      resExceso.resultado.cupoNan.motivo,
+      'presupuesto diario de NaN agotado: deepseek-v4-flash gasto hoy 56001 de 80000 (estimado del bloque 24000)',
+    );
+    assert.equal(resExceso.resultado.cupoNan.modelos['deepseek-v4-flash'].presupuestoDia, 80000);
+  });
+
+  test('C7: cupoNan es null cuando no se evaluo, tambien en los ERROR', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.resultado.cupoNan, null);
+
+    const envError = crearEntorno(t, { ciclo: { repo: '' }, pasos: [] });
+    const error = ejecutarCiclo(envError.bloque, envError.escenario);
+    assert.equal(error.status, 2);
+    assert.equal(error.resultado.cupoNan, null);
+
+    const sinArg = spawnSync(process.execPath, [RUTA_CICLO], { encoding: 'utf8', windowsHide: true });
+    assert.equal(JSON.parse(sinArg.stdout).cupoNan, null);
+  });
+});
+
+describe('cupo NaN: C8 la key nunca sale', () => {
+  test('la key de NAN_API_KEY no aparece aunque el servidor la repita en un error', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(`el servidor repite ${KEY_NAN_PRUEBA}`);
+    });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    afirmarSinKey(res, env, [KEY_NAN_PRUEBA]);
+  });
+
+  test('la key de auth export y cualquier otro sk- de su salida tampoco aparecen', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(`repite ${KEY_NAN_PRUEBA}`);
+    });
+    const auth = JSON.stringify({
+      nan: { key: KEY_NAN_PRUEBA, otra: 'sk-otra-NO-DEBE-SALIR-456' },
+    });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      key: null,
+      extraEnv: { OPENCODE_FALSO_AUTH: auth },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    afirmarSinKey(res, env, [KEY_NAN_PRUEBA, 'sk-otra-NO-DEBE-SALIR-456']);
+    assert.equal(fs.readFileSync(path.join(env.raiz, 'opencode.json.auth.jsonl'), 'utf8').includes(KEY_NAN_PRUEBA), false);
+  });
+});
+
+describe('cupo NaN: C9 --presupuesto', () => {
+  test('agrega cupoNan con todos los modelos, el periodo y la proxima renovacion', async (t) => {
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 500000000 },
+        { model: 'modelo-fuera-de-config', total_tokens: 1 },
+      ]),
+    );
+    const res = await correrPresupuestoNan(t, { url: servidor.url });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.salida.cupoNan, {
+      periodoDesde: '2026-12-06',
+      renueva: '2027-01-06',
+      margen: 0.05,
+      costoEstimadoBloque: 0.008,
+      modelos: {
+        'deepseek-v4-flash': {
+          usados: 100000000,
+          limite: 1000000000,
+          restante: restanteNan(100000000, 1000000000),
+          usadosHoy: 0,
+          presupuestoDia: (1000000000 * 0.95 - 100000000) / 30,
+          costoEstimado: 8000000,
+          diasQueFaltan: 30,
+        },
+        'glm5.3-flash': {
+          usados: 500000000,
+          limite: 500000000,
+          restante: restanteNan(500000000, 500000000),
+          usadosHoy: 0,
+          presupuestoDia: 0,
+          costoEstimado: 4000000,
+          diasQueFaltan: 30,
+        },
+      },
+    });
+    assert.equal(servidor.peticiones[0].authorization, `Bearer ${KEY_NAN_PRUEBA}`);
+  });
+
+  test('sin configuracion el cupoNan trae solo el error y el resto de la salida sigue igual', async (t) => {
+    const res = await correrPresupuestoNan(t, { cupo: null });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.salida.cupoNan, { error: `cupo NaN: no existe ${res.rutaCupo}` });
+    assert.equal(typeof res.salida.motivo, 'string');
+  });
+
+  test('si agy usage falla igual trae cupoNan junto al error y conserva el codigo 1', async (t) => {
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const res = await correrPresupuestoNan(t, {
+      url: servidor.url,
+      usage: [{ fallar: true }],
+    });
+    assert.equal(res.status, 1);
+    assert.deepEqual(Object.keys(res.salida), ['error', 'cupoNan']);
+    assert.equal(res.salida.error, 'agy usage termino con codigo 1');
+    assert.equal(res.salida.cupoNan.periodoDesde, '2026-12-06');
+    assert.equal(res.salida.cupoNan.renueva, '2027-01-06');
+  });
+});
+
+describe('cupo NaN: C10 opencode-falso auth export', () => {
+  function correrAuthFalso(escenario, auth) {
+    const env = { ...process.env, OPENCODE_FALSO_ESCENARIO: escenario };
+    if (auth !== undefined) env.OPENCODE_FALSO_AUTH = auth;
+    else delete env.OPENCODE_FALSO_AUTH;
+    const res = spawnSync(process.execPath, [RUTA_OPENCODE_FALSO, 'auth', 'export', '--standalone'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env,
+    });
+    return {
+      status: res.status,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      log: leerJsonl(`${escenario}.auth.jsonl`),
+    };
+  }
+
+  test('imprime OPENCODE_FALSO_AUTH, sale con 0, no consume pasos y registra cada llamada', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-falso-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const escenario = path.join(raiz, 'escenario.json');
+    fs.writeFileSync(escenario, JSON.stringify([{ salida: { status: 'SUCCESS' } }]), 'utf8');
+    const contenido = JSON.stringify({ nan: { key: 'sk-falsa-123' } });
+    const res = correrAuthFalso(escenario, contenido);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, contenido);
+    assert.equal(fs.existsSync(`${escenario}.n`), false);
+    assert.equal(res.log.length, 1);
+    assert.deepEqual(res.log[0].argv, ['auth', 'export', '--standalone']);
+
+    const segunda = correrAuthFalso(escenario, contenido);
+    assert.equal(segunda.status, 0);
+    assert.equal(segunda.log.length, 2);
+  });
+
+  test('sin OPENCODE_FALSO_AUTH termina con 1 y no imprime nada', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-falso-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const escenario = path.join(raiz, 'escenario.json');
+    fs.writeFileSync(escenario, '[]', 'utf8');
+    const res = correrAuthFalso(escenario, undefined);
+    assert.equal(res.status, 1);
+    assert.equal(res.stdout, '');
+    assert.equal(res.log.length, 1);
   });
 });

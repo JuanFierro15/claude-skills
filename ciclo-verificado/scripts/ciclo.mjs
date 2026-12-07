@@ -31,6 +31,12 @@ const RAIZ_SKILL = path.resolve(path.dirname(RUTA_SCRIPT), '..');
 const RUTA_PLANTILLA_VERIFICADOR = path.join(RAIZ_SKILL, 'plantillas', 'verificador.md');
 const RUTA_ESQUEMA_VEREDICTO = path.join(RAIZ_SKILL, 'esquemas', 'veredicto.json');
 const RUTA_ESTADO_CUOTA_DEFECTO = path.join(RAIZ_SKILL, 'estado', 'cuota-gemini.json');
+const RUTA_CUPO_NAN_DEFECTO = path.join(RAIZ_SKILL, 'estado', 'cupo-nan.json');
+const MARGEN_NAN_DEFECTO = 0.05;
+const COSTO_ESTIMADO_NAN_DEFECTO = 0.008;
+const URL_NAN_DEFECTO = 'https://api.nan.builders';
+const LIMITE_CONSULTA_NAN_MS = 15000;
+const LIMITE_AUTH_NAN_MS = 60000;
 
 function esObjetoPlano(valor) {
   return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
@@ -1191,6 +1197,420 @@ function resolverComandoOpencode(argsOpencode) {
   if (process.env.CICLO_OPENCODE) return resolverComando('CICLO_OPENCODE', 'opencode', argsOpencode);
   return { ok: true, cmd: rutaOpencodePorDefecto(), args: argsOpencode };
 }
+
+// ---------------------------------------------------------------------------
+// Cupo de NaN: configuracion, periodo, key, consulta y evaluacion
+// ---------------------------------------------------------------------------
+
+function resolverRutaCupoNan() {
+  return process.env.CICLO_CUPO_NAN || RUTA_CUPO_NAN_DEFECTO;
+}
+
+function motivoCupoInvalido(campo) {
+  return `cupo NaN: configuracion invalida (${campo})`;
+}
+
+/**
+ * Lee y valida el archivo de cupo de NaN (CICLO_CUPO_NAN o estado/cupo-nan.json).
+ */
+export function leerConfiguracionCupoNan() {
+  const ruta = resolverRutaCupoNan();
+  let esArchivo = false;
+  try {
+    esArchivo = fs.statSync(ruta).isFile();
+  } catch {
+    esArchivo = false;
+  }
+  if (!esArchivo) return { ok: false, motivo: `cupo NaN: no existe ${ruta}` };
+
+  let datos;
+  try {
+    datos = JSON.parse(quitarBom(fs.readFileSync(ruta, 'utf8')));
+  } catch {
+    return { ok: false, motivo: `cupo NaN: ${ruta} no es JSON valido` };
+  }
+
+  if (
+    !esObjetoPlano(datos) ||
+    !Number.isInteger(datos.diaRenovacion) ||
+    datos.diaRenovacion < 1 ||
+    datos.diaRenovacion > 31
+  ) {
+    return { ok: false, motivo: motivoCupoInvalido('diaRenovacion') };
+  }
+
+  let margen = MARGEN_NAN_DEFECTO;
+  if (datos.margen !== undefined) {
+    if (!esFraccionValida(datos.margen)) return { ok: false, motivo: motivoCupoInvalido('margen') };
+    margen = datos.margen;
+  }
+
+  if (!esObjetoPlano(datos.modelos) || Object.keys(datos.modelos).length === 0) {
+    return { ok: false, motivo: motivoCupoInvalido('modelos') };
+  }
+
+  const modelos = {};
+  for (const [id, limite] of Object.entries(datos.modelos)) {
+    if (!Number.isInteger(limite) || limite <= 0) {
+      return { ok: false, motivo: motivoCupoInvalido(`modelos.${id}`) };
+    }
+    modelos[id] = limite;
+  }
+
+  let costoEstimadoBloque = COSTO_ESTIMADO_NAN_DEFECTO;
+  if (datos.costoEstimadoBloque !== undefined) {
+    if (!esFraccionValida(datos.costoEstimadoBloque)) {
+      return { ok: false, motivo: motivoCupoInvalido('costoEstimadoBloque') };
+    }
+    costoEstimadoBloque = datos.costoEstimadoBloque;
+  }
+
+  return {
+    ok: true,
+    ruta,
+    config: { diaRenovacion: datos.diaRenovacion, margen, modelos },
+    costoEstimadoBloque,
+  };
+}
+
+function formatearFechaUtc(anio, mes, dia) {
+  const dos = (n) => String(n).padStart(2, '0');
+  return `${anio}-${dos(mes)}-${dos(dia)}`;
+}
+
+function diasEnMesUtc(anio, mes) {
+  return new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+}
+
+/**
+ * Devuelve en AAAA-MM-DD (UTC) la renovacion del cupo de NaN mas reciente que
+ * no es posterior a hoy. Un dia 31 se recorta al ultimo dia de cada mes.
+ */
+export function inicioPeriodoNan(ahoraMs, diaRenovacion) {
+  const fecha = new Date(ahoraMs);
+  let anio = fecha.getUTCFullYear();
+  let mes = fecha.getUTCMonth() + 1;
+  const diaHoy = fecha.getUTCDate();
+  const diaDeEsteMes = Math.min(diaRenovacion, diasEnMesUtc(anio, mes));
+  if (diaHoy >= diaDeEsteMes) return formatearFechaUtc(anio, mes, diaDeEsteMes);
+  mes -= 1;
+  if (mes === 0) {
+    mes = 12;
+    anio -= 1;
+  }
+  return formatearFechaUtc(anio, mes, Math.min(diaRenovacion, diasEnMesUtc(anio, mes)));
+}
+
+function proximaRenovacionNan(ahoraMs, diaRenovacion) {
+  const fecha = new Date(ahoraMs);
+  let anio = fecha.getUTCFullYear();
+  let mes = fecha.getUTCMonth() + 1;
+  const diaHoy = fecha.getUTCDate();
+  const diaDeEsteMes = Math.min(diaRenovacion, diasEnMesUtc(anio, mes));
+  if (diaHoy >= diaDeEsteMes) {
+    mes += 1;
+    if (mes === 13) {
+      mes = 1;
+      anio += 1;
+    }
+  }
+  return formatearFechaUtc(anio, mes, Math.min(diaRenovacion, diasEnMesUtc(anio, mes)));
+}
+
+function fechaHoyNan(ahoraMs) {
+  const fecha = new Date(ahoraMs);
+  return formatearFechaUtc(fecha.getUTCFullYear(), fecha.getUTCMonth() + 1, fecha.getUTCDate());
+}
+
+/**
+ * Dias UTC que faltan desde hoy (incluido) hasta la proxima renovacion (excluida).
+ * Nunca devuelve menos de 1.
+ */
+export function diasQueFaltanNan(ahoraMs, diaRenovacion) {
+  const fecha = new Date(ahoraMs);
+  const desdeMs = Date.UTC(fecha.getUTCFullYear(), fecha.getUTCMonth(), fecha.getUTCDate());
+  const proxima = proximaRenovacionNan(ahoraMs, diaRenovacion);
+  const [anio, mes, dia] = proxima.split('-').map(Number);
+  const hastaMs = Date.UTC(anio, mes - 1, dia);
+  return Math.max(1, Math.round((hastaMs - desdeMs) / MS_POR_DIA));
+}
+
+// El primer texto que empieza con sk- en el arbol JSON, en orden de aparicion.
+function buscarKeyNan(valor) {
+  if (typeof valor === 'string') return valor.startsWith('sk-') ? valor : null;
+  if (Array.isArray(valor)) {
+    for (const item of valor) {
+      const key = buscarKeyNan(item);
+      if (key) return key;
+    }
+    return null;
+  }
+  if (esObjetoPlano(valor)) {
+    for (const item of Object.values(valor)) {
+      const key = buscarKeyNan(item);
+      if (key) return key;
+    }
+  }
+  return null;
+}
+
+// Credenciales de NaN de la lista de auth export, primero las activas y en el orden recibido.
+function credencialesNanDeLista(datos) {
+  const deNan = datos.filter((item) => esObjetoPlano(item) && item.integrationID === 'nan');
+  if (deNan.length === 0) return null;
+  return [...deNan.filter((item) => item.active === true), ...deNan.filter((item) => item.active !== true)];
+}
+
+async function leerKeyNan() {
+  const envKey = process.env.NAN_API_KEY;
+  if (typeof envKey === 'string' && envKey.trim() !== '') {
+    return { ok: true, key: envKey.trim() };
+  }
+
+  const resuelto = resolverComandoOpencode(['auth', 'export', '--standalone']);
+  if (!resuelto.ok) {
+    return { ok: false, motivo: `cupo NaN: no se pudo leer la key de NaN (${resuelto.motivo})` };
+  }
+  const proc = await ejecutarProcesoConLimite({
+    cmd: resuelto.cmd,
+    args: resuelto.args,
+    shell: false,
+    cwd: process.cwd(),
+    limiteMs: LIMITE_AUTH_NAN_MS,
+  });
+  if (proc.spawnError) {
+    return { ok: false, motivo: `cupo NaN: no se pudo leer la key de NaN (${proc.spawnError})` };
+  }
+  if (proc.timedOut) return { ok: false, motivo: 'cupo NaN: opencode auth export no respondio a tiempo' };
+  if (proc.exitCode !== 0) {
+    return { ok: false, motivo: `cupo NaN: opencode auth export termino con codigo ${proc.exitCode}` };
+  }
+
+  let datos;
+  try {
+    datos = JSON.parse(quitarBom(proc.stdout).trim());
+  } catch {
+    return { ok: false, motivo: 'cupo NaN: opencode auth export no devolvio JSON valido' };
+  }
+  let credenciales;
+  if (Array.isArray(datos)) {
+    credenciales = credencialesNanDeLista(datos);
+    if (!credenciales) {
+      return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una credencial de nan' };
+    }
+  } else if (esObjetoPlano(datos) && Object.hasOwn(datos, 'nan')) {
+    credenciales = [datos.nan];
+  } else {
+    return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una credencial de nan' };
+  }
+  for (const credencial of credenciales) {
+    const key = buscarKeyNan(credencial);
+    if (key) return { ok: true, key };
+  }
+  return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una key sk-' };
+}
+
+function urlBaseNan() {
+  const valor = process.env.CICLO_NAN_URL;
+  const base = typeof valor === 'string' && valor.trim() !== '' ? valor.trim() : URL_NAN_DEFECTO;
+  return base.replace(/\/+$/, '');
+}
+
+function limiteConsultaNanMs() {
+  const crudo = process.env.CICLO_TIMEOUT_CUPO_NAN_MS;
+  if (crudo !== undefined && crudo !== '') {
+    const ms = Number(crudo);
+    if (Number.isFinite(ms) && ms > 0) return Math.min(Math.floor(ms), LIMITE_CONSULTA_NAN_MS);
+  }
+  return LIMITE_CONSULTA_NAN_MS;
+}
+
+async function consultarUsoNan(key, periodoDesde) {
+  const url = `${urlBaseNan()}/v1/usage?start_date=${encodeURIComponent(periodoDesde)}`;
+  const limiteMs = limiteConsultaNanMs();
+  const controlador = new AbortController();
+  const temporizador = setTimeout(() => controlador.abort(), limiteMs);
+  try {
+    const respuesta = await fetch(url, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: controlador.signal,
+    });
+    if (respuesta.status !== 200) {
+      return { ok: false, motivo: `cupo NaN: la consulta respondio HTTP ${respuesta.status}` };
+    }
+    let datos;
+    try {
+      datos = await respuesta.json();
+    } catch {
+      return { ok: false, motivo: 'cupo NaN: la respuesta no es JSON valido' };
+    }
+    if (!esObjetoPlano(datos)) {
+      return { ok: false, motivo: 'cupo NaN: la respuesta no es un objeto JSON' };
+    }
+    return { ok: true, respuesta: datos };
+  } catch (err) {
+    if (controlador.signal.aborted) {
+      return { ok: false, motivo: `cupo NaN: la consulta supero ${limiteMs / 1000} s` };
+    }
+    return { ok: false, motivo: `cupo NaN: error de red (${err?.name ?? 'Error'})` };
+  } finally {
+    clearTimeout(temporizador);
+  }
+}
+
+function tokensUsadosNan(respuesta, id) {
+  const porModelo = respuesta?.totals?.by_model;
+  if (Array.isArray(porModelo)) {
+    let total = 0;
+    for (const item of porModelo) {
+      if (item?.model === id && Number.isFinite(item.total_tokens)) total += item.total_tokens;
+    }
+    return total;
+  }
+  const datos = Array.isArray(respuesta?.data) ? respuesta.data : [];
+  let total = 0;
+  for (const item of datos) {
+    if (item?.model === id && Number.isFinite(item.total_tokens)) total += item.total_tokens;
+  }
+  return total;
+}
+
+function idNanDesdeValor(valor) {
+  if (typeof valor === 'string') {
+    const id = valor.replace(/^nan\//, '').split('#')[0];
+    return id || null;
+  }
+  if (esObjetoPlano(valor) && typeof valor.modelo === 'string') return idNanDesdeValor(valor.modelo);
+  return null;
+}
+
+function idsNanParaEvaluar(modelos) {
+  const crudos = Array.isArray(modelos)
+    ? modelos
+    : esObjetoPlano(modelos)
+      ? [modelos.implementador, modelos.verificador]
+      : [];
+  const ids = [];
+  for (const crudo of crudos) {
+    const id = idNanDesdeValor(crudo);
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Evalua el cupo de los modelos `nan/<id>` del par contra el uso que informa NaN.
+ * `respuesta` es el uso del periodo y `respuestaHoy` el de hoy (UTC). Usa respaldo
+ * si a algun modelo le queda menos que el margen, o si gastar hoy un bloque mas
+ * supera el presupuesto diario que queda del periodo.
+ */
+export function evaluarCupoNan({
+  respuesta = null,
+  respuestaHoy = null,
+  config,
+  modelos,
+  ahoraMs = null,
+  costoEstimadoBloque = null,
+}) {
+  const margen = config?.margen ?? MARGEN_NAN_DEFECTO;
+  const costoBloque =
+    typeof costoEstimadoBloque === 'number'
+      ? costoEstimadoBloque
+      : (config?.costoEstimadoBloque ?? COSTO_ESTIMADO_NAN_DEFECTO);
+  const ids = idsNanParaEvaluar(modelos);
+  const porModelo = {};
+  const bajos = [];
+  const excedidos = [];
+  const diasQueFaltan =
+    config?.diaRenovacion === undefined
+      ? 1
+      : diasQueFaltanNan(ahoraMs ?? resolverAhoraMs(), config.diaRenovacion);
+  // Sin periodo de renovacion ni uso de hoy no hay presupuesto diario que aplicar.
+  const evaluaPresupuesto = respuestaHoy !== null || config?.diaRenovacion !== undefined;
+
+  for (const id of ids) {
+    const limite = config?.modelos?.[id];
+    if (!Number.isInteger(limite) || limite <= 0) {
+      return {
+        margen,
+        modelos: porModelo,
+        usarRespaldo: true,
+        motivo: `cupo NaN: sin limite para ${id}`,
+      };
+    }
+    const usados = tokensUsadosNan(respuesta, id);
+    const usadosHoy = tokensUsadosNan(respuestaHoy, id);
+    const restante = 1 - usados / limite;
+    const presupuestoDia = Math.max(0, (limite * (1 - margen) - (usados - usadosHoy)) / diasQueFaltan);
+    const costoEstimado = costoBloque * limite;
+    porModelo[id] = { usados, limite, restante, usadosHoy, presupuestoDia, costoEstimado, diasQueFaltan };
+    if (restante < margen) bajos.push({ id, restante });
+    if (evaluaPresupuesto && usadosHoy + costoEstimado > presupuestoDia) {
+      excedidos.push({ id, usadosHoy, presupuestoDia, costoEstimado });
+    }
+  }
+
+  let motivo = '';
+  if (bajos.length > 0) {
+    motivo = `cupo NaN: ${bajos[0].id} con ${porcentaje(bajos[0].restante)} restante (margen ${porcentaje(margen)})`;
+  } else if (excedidos.length > 0) {
+    const excedido = excedidos[0];
+    motivo = `presupuesto diario de NaN agotado: ${excedido.id} gasto hoy ${excedido.usadosHoy} de ${Math.round(excedido.presupuestoDia)} (estimado del bloque ${Math.round(excedido.costoEstimado)})`;
+  }
+  return {
+    margen,
+    modelos: porModelo,
+    usarRespaldo: bajos.length > 0 || excedidos.length > 0,
+    motivo,
+  };
+}
+
+function modelosNanDelPar(par) {
+  const ids = [];
+  for (const campo of ['implementador', 'verificador']) {
+    const rol = par?.[campo];
+    if (rol?.motor !== 'opencode' || typeof rol.modelo !== 'string' || !rol.modelo.startsWith('nan/')) {
+      continue;
+    }
+    const id = rol.modelo.slice('nan/'.length).split('#')[0];
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+async function leerCupoNan(modelos) {
+  const conf = leerConfiguracionCupoNan();
+  if (!conf.ok) return { ok: false, motivo: conf.motivo };
+
+  const ahoraMs = resolverAhoraMs();
+  const periodoDesde = inicioPeriodoNan(ahoraMs, conf.config.diaRenovacion);
+  const key = await leerKeyNan();
+  if (!key.ok) return { ok: false, motivo: key.motivo };
+
+  const usoPeriodo = await consultarUsoNan(key.key, periodoDesde);
+  if (!usoPeriodo.ok) return { ok: false, motivo: usoPeriodo.motivo };
+
+  const usoHoy = await consultarUsoNan(key.key, fechaHoyNan(ahoraMs));
+  if (!usoHoy.ok) return { ok: false, motivo: usoHoy.motivo };
+
+  const ids = modelos === null ? Object.keys(conf.config.modelos) : modelos;
+  const evaluacion = evaluarCupoNan({
+    respuesta: usoPeriodo.respuesta,
+    respuestaHoy: usoHoy.respuesta,
+    config: conf.config,
+    modelos: ids,
+    ahoraMs,
+    costoEstimadoBloque: conf.costoEstimadoBloque,
+  });
+  return {
+    ok: true,
+    periodoDesde,
+    config: conf.config,
+    costoEstimadoBloque: conf.costoEstimadoBloque,
+    evaluacion,
+  };
+}
+
 
 /**
  * Arma el JSON de OPENCODE_CONFIG_CONTENT: niega todo acceso externo y solo
@@ -2385,8 +2805,17 @@ async function mostrarPresupuesto(args) {
     }
   }
 
-  const lectura = await leerCuotaAgy('gemini');
-  if (!lectura.ok) return responder({ error: lectura.motivo }, 1);
+  const [lectura, cupoLectura] = await Promise.all([leerCuotaAgy('gemini'), leerCupoNan(null)]);
+  const cupoNan = cupoLectura.ok
+    ? {
+        periodoDesde: cupoLectura.periodoDesde,
+        renueva: proximaRenovacionNan(resolverAhoraMs(), cupoLectura.config.diaRenovacion),
+        margen: cupoLectura.config.margen,
+        costoEstimadoBloque: cupoLectura.costoEstimadoBloque,
+        modelos: cupoLectura.evaluacion.modelos,
+      }
+    : { error: cupoLectura.motivo };
+  if (!lectura.ok) return responder({ error: lectura.motivo, cupoNan }, 1);
 
   const { evaluacion, bloquesEnCurso, avisos } = await evaluarPresupuestoConEstado({
     lectura,
@@ -2410,6 +2839,7 @@ async function mostrarPresupuesto(args) {
       disponible: evaluacion.disponible,
       usarRespaldo: evaluacion.usarRespaldo,
       motivo: evaluacion.motivo,
+      cupoNan,
     },
     0,
   );
@@ -2493,6 +2923,7 @@ export async function main() {
       permisosAgy: null,
       accesosFuera: [],
       procesosCerrados: [],
+      cupoNan: null,
     };
     process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
     escribirYFinalizar({ bloqueDir: null, resultado: res, exitCode: 2 });
@@ -2524,6 +2955,7 @@ export async function main() {
     permisosAgy: leerRutaPermisosAgy(bloqueDir),
     accesosFuera: [],
     procesosCerrados: [],
+    cupoNan: null,
   };
 
   let usaAgy = false;
@@ -2554,6 +2986,7 @@ export async function main() {
     permisosAgy: estadoCiclo.permisosAgy,
     accesosFuera: estadoCiclo.accesosFuera,
     procesosCerrados: estadoCiclo.procesosCerrados,
+    cupoNan: estadoCiclo.cupoNan,
   });
 
   const fraccionesGemini = (lectura) =>
@@ -2602,6 +3035,43 @@ export async function main() {
   estadoCiclo.permisosAgy = cfg.permisosAgy;
   usaAgy = cfg.implementador.motor === 'agy' || cfg.verificador.motor === 'agy';
 
+  const modelosNan = modelosNanDelPar(cfg);
+  if (modelosNan.length > 0) {
+    const lecturaCupo = await leerCupoNan(modelosNan);
+    if (lecturaCupo.ok) {
+      const { evaluacion, periodoDesde, config } = lecturaCupo;
+      const usarRespaldo = Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      estadoCiclo.cupoNan = {
+        periodoDesde,
+        margen: config.margen,
+        modelos: evaluacion.modelos,
+        usarRespaldo,
+        motivo: evaluacion.motivo,
+      };
+      if (usarRespaldo) {
+        Object.assign(cfg, cfg.respaldo);
+        estadoCiclo.modelos = etiquetasPar(cfg);
+        estadoCiclo.parUsado = 'respaldo';
+        log(`uso el par de respaldo: ${evaluacion.motivo}`);
+      } else if (cfg.respaldo) {
+        log('uso el par principal: cupo NaN disponible');
+      } else {
+        log('sin respaldo: este bloque no tiene respaldo; uso el par principal');
+      }
+    } else {
+      const usarRespaldo = Boolean(cfg.respaldo);
+      estadoCiclo.cupoNan = { error: lecturaCupo.motivo, usarRespaldo };
+      if (usarRespaldo) {
+        Object.assign(cfg, cfg.respaldo);
+        estadoCiclo.modelos = etiquetasPar(cfg);
+        estadoCiclo.parUsado = 'respaldo';
+        log(`uso el par de respaldo: ${lecturaCupo.motivo}`);
+      } else {
+        log(`sin respaldo: no se pudo leer el cupo NaN (${lecturaCupo.motivo}); uso el par principal`);
+      }
+    }
+  }
+
   try {
     let lecturaInicial = null;
     if (usaAgy) {
@@ -2611,7 +3081,7 @@ export async function main() {
     estadoCiclo.cicloIniciado = true;
 
     // El par se elige una sola vez, antes del primer turno.
-    if (cfg.respaldo && usaAgy) {
+    if (cfg.respaldo && usaAgy && estadoCiclo.parUsado !== 'respaldo') {
       if (!lecturaInicial.ok) {
         log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso el par principal`);
       } else {
