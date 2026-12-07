@@ -514,6 +514,7 @@ describe('Verificacion independiente C3..C13', () => {
       'parUsado',
       'permisosAgy',
       'presupuestoGemini',
+      'procesosCerrados',
       'pruebaFinal',
       'resumenVerificador',
     ];
