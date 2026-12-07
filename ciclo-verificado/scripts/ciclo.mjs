@@ -1111,6 +1111,13 @@ function buscarKeyNan(valor) {
   return null;
 }
 
+// Credenciales de NaN de la lista de auth export, primero las activas y en el orden recibido.
+function credencialesNanDeLista(datos) {
+  const deNan = datos.filter((item) => esObjetoPlano(item) && item.integrationID === 'nan');
+  if (deNan.length === 0) return null;
+  return [...deNan.filter((item) => item.active === true), ...deNan.filter((item) => item.active !== true)];
+}
+
 async function leerKeyNan() {
   const envKey = process.env.NAN_API_KEY;
   if (typeof envKey === 'string' && envKey.trim() !== '') {
@@ -1142,10 +1149,22 @@ async function leerKeyNan() {
   } catch {
     return { ok: false, motivo: 'cupo NaN: opencode auth export no devolvio JSON valido' };
   }
-  const ambito = esObjetoPlano(datos) && Object.hasOwn(datos, 'nan') ? datos.nan : datos;
-  const key = buscarKeyNan(ambito);
-  if (!key) return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una key sk-' };
-  return { ok: true, key };
+  let credenciales;
+  if (Array.isArray(datos)) {
+    credenciales = credencialesNanDeLista(datos);
+    if (!credenciales) {
+      return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una credencial de nan' };
+    }
+  } else if (esObjetoPlano(datos) && Object.hasOwn(datos, 'nan')) {
+    credenciales = [datos.nan];
+  } else {
+    return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una credencial de nan' };
+  }
+  for (const credencial of credenciales) {
+    const key = buscarKeyNan(credencial);
+    if (key) return { ok: true, key };
+  }
+  return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una key sk-' };
 }
 
 function urlBaseNan() {

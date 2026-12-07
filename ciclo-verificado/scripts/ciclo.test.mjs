@@ -4755,18 +4755,51 @@ describe('cupo NaN: key y consulta', () => {
     assert.equal(authLog[0].cwd, process.cwd());
   });
 
-  test('C3: sin la clave nan busca en el JSON completo y NAN_API_KEY tiene prioridad', async (t) => {
+  test('C1: la key sale solo de la credencial de nan de la lista, priorizando la activa', async (t) => {
     const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
     const servidor = await crearServidorCupo(t, servirUsoNan([]));
-    const auth = JSON.stringify({ proveedor: { key: 'sk-completa-789' } });
+    const auth = JSON.stringify([
+      { integrationID: 'openai', value: { type: 'key', key: 'sk-openai-NO' } },
+      { integrationID: 'nan', active: false, value: { type: 'key', key: 'sk-nan-inactiva-NO' } },
+      { integrationID: 'nan', active: true, value: { type: 'key', key: 'sk-nan-SI' } },
+    ]);
     const res = await correrConCupo(env, {
       url: servidor.url,
       key: null,
       extraEnv: { OPENCODE_FALSO_AUTH: auth },
       opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
     });
-    assert.equal(servidor.peticiones[0].authorization, 'Bearer sk-completa-789');
     assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(
+      servidor.peticiones.map((peticion) => peticion.authorization),
+      ['Bearer sk-nan-SI'],
+    );
+    afirmarSinKey(res, env, ['sk-openai-NO', 'sk-nan-inactiva-NO']);
+  });
+
+  test('C2: sin credencial de nan no consulta el servidor, usa el respaldo y NAN_API_KEY tiene prioridad', async (t) => {
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const casos = [
+      [JSON.stringify([{ integrationID: 'openai', value: { type: 'key', key: 'sk-openai-NO' } }]), 'sk-openai-NO'],
+      [JSON.stringify({ proveedor: { key: 'sk-otro-NO' } }), 'sk-otro-NO'],
+    ];
+    for (const [auth, clave] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+      const res = await correrConCupo(env, {
+        url: servidor.url,
+        key: null,
+        extraEnv: { OPENCODE_FALSO_AUTH: auth },
+        claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(res.resultado.cupoNan, {
+        error: 'cupo NaN: opencode auth export no trae una credencial de nan',
+        usarRespaldo: true,
+      });
+      assert.equal(res.resultado.parUsado, 'respaldo');
+      afirmarSinKey(res, env, [clave]);
+    }
+    assert.equal(servidor.peticiones.length, 0);
 
     const envPrioridad = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
     const servidorPrioridad = await crearServidorCupo(t, servirUsoNan([]));
@@ -4791,6 +4824,10 @@ describe('cupo NaN: key y consulta', () => {
       [undefined, 'cupo NaN: opencode auth export termino con codigo 1'],
       ['esto no es JSON', 'cupo NaN: opencode auth export no devolvio JSON valido'],
       [JSON.stringify({ nan: { key: 'pk-no-sirve' } }), 'cupo NaN: opencode auth export no trae una key sk-'],
+      [
+        JSON.stringify([{ integrationID: 'nan', value: { type: 'key', key: 'pk-no-sirve' } }]),
+        'cupo NaN: opencode auth export no trae una key sk-',
+      ],
     ];
     for (const [auth, motivo] of casos) {
       const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
