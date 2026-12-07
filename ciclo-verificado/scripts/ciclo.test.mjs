@@ -12,6 +12,7 @@ import {
   coincideGlob,
   conCandadoEstado,
   decidirVeredicto,
+  diasQueFaltanNan,
   diferenciaInstantaneas,
   estaEnCarpeta,
   evaluarCupoNan,
@@ -4406,6 +4407,7 @@ const CUPO_NAN = {
 };
 const KEY_NAN_PRUEBA = 'sk-prueba-NO-DEBE-SALIR-123';
 const AHORA_NAN = Date.UTC(2026, 11, 7, 12, 0, 0);
+const HOY_NAN = new Date(AHORA_NAN).toISOString().slice(0, 10);
 
 function restanteNan(usados, limite) {
   return 1 - usados / limite;
@@ -4486,8 +4488,23 @@ function crearServidorCupo(t, responder) {
   });
 }
 
+// El periodo recibe `porModelo`; la consulta de hoy queda sin gasto.
 function servirUsoNan(porModelo, codigo = 200) {
-  return (req, res) => responderJsonNan(res, respuestaUsoNan(porModelo), codigo);
+  return (req, res) => {
+    const datos = String(req.url).includes(`start_date=${HOY_NAN}`)
+      ? respuestaUsoNan([])
+      : respuestaUsoNan(porModelo);
+    responderJsonNan(res, datos, codigo);
+  };
+}
+
+function servirUsoNanDos({ periodo = [], hoy = [] } = {}, codigo = 200) {
+  return (req, res) => {
+    const datos = String(req.url).includes(`start_date=${HOY_NAN}`)
+      ? respuestaUsoNan(hoy)
+      : respuestaUsoNan(periodo);
+    responderJsonNan(res, datos, codigo);
+  };
 }
 
 function ejecutarCicloAsyncConCupo(bloqueDir, escenarioPath, extraEnv = {}) {
@@ -4691,10 +4708,27 @@ describe('cupo NaN: configuracion y periodo', () => {
         margen: 0.05,
         modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
       },
+      costoEstimadoBloque: 0.008,
     });
 
     const conMargen = archivoCupoTemporal(t, { ...CUPO_NAN, margen: 0.2 });
     assert.equal(conRutaCupo(conMargen, () => leerConfiguracionCupoNan()).config.margen, 0.2);
+
+    const conCosto = archivoCupoTemporal(t, { ...CUPO_NAN, costoEstimadoBloque: 0.01 });
+    assert.equal(conRutaCupo(conCosto, () => leerConfiguracionCupoNan()).costoEstimadoBloque, 0.01);
+  });
+
+  test('C5: costoEstimadoBloque ausente vale 0.008 y fuera de (0, 1) es configuracion invalida', (t) => {
+    for (const [costo, esperado] of [
+      [0, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      [1, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      [-0.1, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      ['0.01', 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+      [null, 'cupo NaN: configuracion invalida (costoEstimadoBloque)'],
+    ]) {
+      const ruta = archivoCupoTemporal(t, { ...CUPO_NAN, costoEstimadoBloque: costo });
+      assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), { ok: false, motivo: esperado });
+    }
   });
 
   test('C2: inicioPeriodoNan devuelve la renovacion mas reciente en UTC, con el dia 31 recortado', () => {
@@ -4730,6 +4764,11 @@ describe('cupo NaN: key y consulta', () => {
       {
         metodo: 'GET',
         url: '/v1/usage?start_date=2026-12-06',
+        authorization: `Bearer ${KEY_NAN_PRUEBA}`,
+      },
+      {
+        metodo: 'GET',
+        url: `/v1/usage?start_date=${HOY_NAN}`,
         authorization: `Bearer ${KEY_NAN_PRUEBA}`,
       },
     ]);
@@ -4772,7 +4811,7 @@ describe('cupo NaN: key y consulta', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.deepEqual(
       servidor.peticiones.map((peticion) => peticion.authorization),
-      ['Bearer sk-nan-SI'],
+      ['Bearer sk-nan-SI', 'Bearer sk-nan-SI'],
     );
     afirmarSinKey(res, env, ['sk-openai-NO', 'sk-nan-inactiva-NO']);
   });
@@ -4890,6 +4929,58 @@ describe('cupo NaN: key y consulta', () => {
     });
     assert.equal(resTimeout.resultado.cupoNan.error, 'cupo NaN: la consulta supero 0.05 s');
   });
+
+  test('C4: si falla la segunda consulta (hoy) la lectura falla y el par se elige como hoy', async (t) => {
+    const periodo = [{ model: 'deepseek-v4-flash', total_tokens: 1000 }];
+    const casos = [
+      [
+        (req, res) => {
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end('fallo');
+        },
+        'cupo NaN: la consulta respondio HTTP 500',
+        {},
+      ],
+      [
+        (req, res) => {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('no soy json');
+        },
+        'cupo NaN: la respuesta no es JSON valido',
+        {},
+      ],
+      [() => {}, 'cupo NaN: la consulta supero 0.05 s', { CICLO_TIMEOUT_CUPO_NAN_MS: '50' }],
+    ];
+    for (const [fallar, motivo, extraEnv] of casos) {
+      const responder = (req, res) => {
+        if (String(req.url).includes(`start_date=${HOY_NAN}`)) fallar(req, res);
+        else responderJsonNan(res, respuestaUsoNan(periodo));
+      };
+
+      const servidorRespaldo = await crearServidorCupo(t, responder);
+      const envRespaldo = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+      const resRespaldo = await correrConCupo(envRespaldo, {
+        url: servidorRespaldo.url,
+        extraEnv,
+        claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      });
+      assert.equal(resRespaldo.status, 0, resRespaldo.stderr);
+      assert.equal(resRespaldo.resultado.parUsado, 'respaldo');
+      assert.deepEqual(resRespaldo.resultado.cupoNan, { error: motivo, usarRespaldo: true });
+
+      const servidorPrincipal = await crearServidorCupo(t, responder);
+      const envPrincipal = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+      const resPrincipal = await correrConCupo(envPrincipal, {
+        url: servidorPrincipal.url,
+        extraEnv,
+        opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      });
+      assert.equal(resPrincipal.status, 0, resPrincipal.stderr);
+      assert.equal(resPrincipal.resultado.parUsado, 'principal');
+      assert.deepEqual(resPrincipal.resultado.cupoNan, { error: motivo, usarRespaldo: false });
+      assert.ok(resPrincipal.stderr.includes('sin respaldo: no se pudo leer el cupo NaN'));
+    }
+  });
 });
 
 describe('cupo NaN: evaluarCupoNan', () => {
@@ -4909,8 +5000,24 @@ describe('cupo NaN: evaluarCupoNan', () => {
     assert.deepEqual(r, {
       margen: 0.05,
       modelos: {
-        'deepseek-v4-flash': { usados: 950, limite: 1000, restante: restanteNan(950, 1000) },
-        'glm5.3-flash': { usados: 100, limite: 500, restante: restanteNan(100, 500) },
+        'deepseek-v4-flash': {
+          usados: 950,
+          limite: 1000,
+          restante: restanteNan(950, 1000),
+          usadosHoy: 0,
+          presupuestoDia: 0,
+          costoEstimado: 8,
+          diasQueFaltan: 1,
+        },
+        'glm5.3-flash': {
+          usados: 100,
+          limite: 500,
+          restante: restanteNan(100, 500),
+          usadosHoy: 0,
+          presupuestoDia: 375,
+          costoEstimado: 4,
+          diasQueFaltan: 1,
+        },
       },
       usarRespaldo: false,
       motivo: '',
@@ -4940,7 +5047,15 @@ describe('cupo NaN: evaluarCupoNan', () => {
     });
     assert.equal(r.usarRespaldo, true);
     assert.equal(r.motivo, 'cupo NaN: deepseek-v4-flash con 4.9 % restante (margen 5 %)');
-    assert.deepEqual(r.modelos['glm5.3-flash'], { usados: 0, limite: 500, restante: 1 });
+    assert.deepEqual(r.modelos['glm5.3-flash'], {
+      usados: 0,
+      limite: 500,
+      restante: 1,
+      usadosHoy: 0,
+      presupuestoDia: 475,
+      costoEstimado: 4,
+      diasQueFaltan: 1,
+    });
   });
 
   test('C5: sin totals.by_model suma total_tokens de data por modelo', () => {
@@ -4990,6 +5105,123 @@ describe('cupo NaN: evaluarCupoNan', () => {
       esperados,
     );
   });
+
+  test('C1: con 56000 usados hoy el presupuesto del dia alcanza y con 56001 no', () => {
+    const configC1 = { diaRenovacion: 6, margen: 0.05, modelos: { 'deepseek-v4-flash': 3000000 } };
+    const respuesta = { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 506000 }] } };
+    const base = {
+      respuesta,
+      config: configC1,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+      costoEstimadoBloque: 0.008,
+    };
+    const dentro = evaluarCupoNan({
+      ...base,
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 56000 }] } },
+    });
+    assert.equal(dentro.usarRespaldo, false);
+    assert.equal(dentro.motivo, '');
+    assert.deepEqual(dentro.modelos['deepseek-v4-flash'], {
+      usados: 506000,
+      limite: 3000000,
+      restante: 1 - 506000 / 3000000,
+      usadosHoy: 56000,
+      presupuestoDia: 80000,
+      costoEstimado: 24000,
+      diasQueFaltan: 30,
+    });
+
+    const fuera = evaluarCupoNan({
+      ...base,
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 56001 }] } },
+    });
+    assert.equal(fuera.usarRespaldo, true);
+    assert.equal(
+      fuera.motivo,
+      'presupuesto diario de NaN agotado: deepseek-v4-flash gasto hoy 56001 de 80000 (estimado del bloque 24000)',
+    );
+  });
+
+  test('C2: solo el segundo modelo pasado del presupuesto usa respaldo y lo nombra', () => {
+    const configC2 = {
+      diaRenovacion: 6,
+      margen: 0.05,
+      modelos: { primero: 1000000, segundo: 3000000 },
+    };
+    const respuesta = {
+      totals: {
+        by_model: [
+          { model: 'primero', total_tokens: 1000 },
+          { model: 'segundo', total_tokens: 506000 },
+        ],
+      },
+    };
+    const conExceso = evaluarCupoNan({
+      respuesta,
+      respuestaHoy: { totals: { by_model: [{ model: 'segundo', total_tokens: 56001 }] } },
+      config: configC2,
+      modelos: ['primero', 'segundo'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+    });
+    assert.equal(conExceso.usarRespaldo, true);
+    assert.equal(
+      conExceso.motivo,
+      'presupuesto diario de NaN agotado: segundo gasto hoy 56001 de 80000 (estimado del bloque 24000)',
+    );
+
+    const sinExceso = evaluarCupoNan({
+      respuesta,
+      respuestaHoy: { totals: { by_model: [{ model: 'segundo', total_tokens: 56000 }] } },
+      config: configC2,
+      modelos: ['primero', 'segundo'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+    });
+    assert.equal(sinExceso.usarRespaldo, false);
+    assert.equal(sinExceso.motivo, '');
+  });
+
+  test('C3: diasQueFaltan es 1 el dia antes de renovar y 31 el dia de la renovacion', () => {
+    assert.equal(diasQueFaltanNan(Date.UTC(2027, 0, 5, 12), 6), 1);
+    assert.equal(diasQueFaltanNan(Date.UTC(2027, 0, 6, 12), 6), 31);
+    assert.equal(diasQueFaltanNan(Date.UTC(2026, 3, 29, 12), 31), 1);
+    assert.equal(diasQueFaltanNan(Date.UTC(2026, 3, 30, 12), 31), 31);
+
+    const configDia = { diaRenovacion: 6, margen: 0.05, modelos: { 'deepseek-v4-flash': 3000000 } };
+    const vispera = evaluarCupoNan({
+      respuesta: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 500000 }] } },
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 100000 }] } },
+      config: configDia,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2027, 0, 5, 12, 0, 0),
+    });
+    assert.equal(vispera.modelos['deepseek-v4-flash'].diasQueFaltan, 1);
+    assert.equal(vispera.modelos['deepseek-v4-flash'].presupuestoDia, 2850000 - 400000);
+
+    const renovacion = evaluarCupoNan({
+      respuesta: { totals: { by_model: [] } },
+      respuestaHoy: { totals: { by_model: [] } },
+      config: configDia,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2027, 0, 6, 12, 0, 0),
+    });
+    assert.equal(renovacion.modelos['deepseek-v4-flash'].diasQueFaltan, 31);
+    assert.equal(renovacion.modelos['deepseek-v4-flash'].presupuestoDia, 2850000 / 31);
+  });
+
+  test('C6: si se cumplen la regla del margen y la del presupuesto manda el motivo del margen', () => {
+    const configC6 = { diaRenovacion: 6, margen: 0.5, modelos: { 'deepseek-v4-flash': 1000 } };
+    const r = evaluarCupoNan({
+      respuesta: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 510 }] } },
+      respuestaHoy: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 500 }] } },
+      config: configC6,
+      modelos: ['deepseek-v4-flash'],
+      ahoraMs: Date.UTC(2026, 11, 7, 12, 0, 0),
+    });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: deepseek-v4-flash con 49 % restante (margen 50 %)');
+    assert.equal(r.modelos['deepseek-v4-flash'].presupuestoDia, (1000 * 0.5 - 10) / 30);
+  });
 });
 
 describe('cupo NaN: par del ciclo y resultado', () => {
@@ -5009,13 +5241,29 @@ describe('cupo NaN: par del ciclo y resultado', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.resultado.parUsado, 'principal');
     assert.equal(res.llamadasClaude.length, 0);
-    assert.equal(servidor.peticiones.length, 1);
+    assert.equal(servidor.peticiones.length, 2);
     assert.deepEqual(res.resultado.cupoNan, {
       periodoDesde: '2026-12-06',
       margen: 0.05,
       modelos: {
-        'deepseek-v4-flash': { usados: 100000000, limite: 1000000000, restante: restanteNan(100000000, 1000000000) },
-        'glm5.3-flash': { usados: 100000000, limite: 500000000, restante: restanteNan(100000000, 500000000) },
+        'deepseek-v4-flash': {
+          usados: 100000000,
+          limite: 1000000000,
+          restante: restanteNan(100000000, 1000000000),
+          usadosHoy: 0,
+          presupuestoDia: (1000000000 * 0.95 - 100000000) / 30,
+          costoEstimado: 8000000,
+          diasQueFaltan: 30,
+        },
+        'glm5.3-flash': {
+          usados: 100000000,
+          limite: 500000000,
+          restante: restanteNan(100000000, 500000000),
+          usadosHoy: 0,
+          presupuestoDia: (500000000 * 0.95 - 100000000) / 30,
+          costoEstimado: 4000000,
+          diasQueFaltan: 30,
+        },
       },
       usarRespaldo: false,
       motivo: '',
@@ -5134,28 +5382,56 @@ describe('cupo NaN: par del ciclo y resultado', () => {
     assert.equal(fs.existsSync(path.join(env.raiz, 'opencode.json.auth.jsonl')), false);
   });
 
-  test('C11f: con restante igual al margen se usa el par principal', async (t) => {
-    const margen = restanteNan(950000000, 1000000000);
-    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
-    const servidor = await crearServidorCupo(
+  test('C1 E2E: el presupuesto diario de 80000 decide entre 56000 y 56001 usados hoy', async (t) => {
+    const cupo = {
+      diaRenovacion: 6,
+      margen: 0.05,
+      costoEstimadoBloque: 0.008,
+      modelos: { 'deepseek-v4-flash': 3000000, 'glm5.3-flash': 1000000000 },
+    };
+    const periodo = [
+      { model: 'deepseek-v4-flash', total_tokens: 506000 },
+      { model: 'glm5.3-flash', total_tokens: 0 },
+    ];
+
+    const envLimite = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorLimite = await crearServidorCupo(
       t,
-      servirUsoNan([
-        { model: 'deepseek-v4-flash', total_tokens: 950000000 },
-        { model: 'glm5.3-flash', total_tokens: 0 },
-      ]),
+      servirUsoNanDos({ periodo, hoy: [{ model: 'deepseek-v4-flash', total_tokens: 56000 }] }),
     );
-    const res = await correrConCupo(env, {
-      cupo: { ...CUPO_NAN, margen },
-      url: servidor.url,
+    const resLimite = await correrConCupo(envLimite, {
+      cupo,
+      url: servidorLimite.url,
       opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
     });
-    assert.equal(res.status, 0, res.stderr);
-    assert.equal(res.resultado.parUsado, 'principal');
-    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
-    assert.equal(res.resultado.cupoNan.margen, margen);
-    assert.equal(res.resultado.cupoNan.modelos['deepseek-v4-flash'].restante, margen);
-    assert.equal(res.llamadasClaude.length, 0);
-    assert.equal(res.llamadasOpencode.length, 2);
+    assert.equal(resLimite.status, 0, resLimite.stderr);
+    assert.equal(resLimite.resultado.parUsado, 'principal');
+    const modeloLimite = resLimite.resultado.cupoNan.modelos['deepseek-v4-flash'];
+    assert.equal(modeloLimite.usadosHoy, 56000);
+    assert.equal(modeloLimite.presupuestoDia, 80000);
+    assert.equal(modeloLimite.costoEstimado, 24000);
+    assert.equal(modeloLimite.diasQueFaltan, 30);
+
+    const envExceso = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorExceso = await crearServidorCupo(
+      t,
+      servirUsoNanDos({
+        periodo: [{ model: 'deepseek-v4-flash', total_tokens: 506001 }, { model: 'glm5.3-flash', total_tokens: 0 }],
+        hoy: [{ model: 'deepseek-v4-flash', total_tokens: 56001 }],
+      }),
+    );
+    const resExceso = await correrConCupo(envExceso, {
+      cupo,
+      url: servidorExceso.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(resExceso.status, 0, resExceso.stderr);
+    assert.equal(resExceso.resultado.parUsado, 'respaldo');
+    assert.equal(
+      resExceso.resultado.cupoNan.motivo,
+      'presupuesto diario de NaN agotado: deepseek-v4-flash gasto hoy 56001 de 80000 (estimado del bloque 24000)',
+    );
+    assert.equal(resExceso.resultado.cupoNan.modelos['deepseek-v4-flash'].presupuestoDia, 80000);
   });
 
   test('C7: cupoNan es null cuando no se evaluo, tambien en los ERROR', (t) => {
@@ -5225,9 +5501,26 @@ describe('cupo NaN: C9 --presupuesto', () => {
       periodoDesde: '2026-12-06',
       renueva: '2027-01-06',
       margen: 0.05,
+      costoEstimadoBloque: 0.008,
       modelos: {
-        'deepseek-v4-flash': { usados: 100000000, limite: 1000000000, restante: restanteNan(100000000, 1000000000) },
-        'glm5.3-flash': { usados: 500000000, limite: 500000000, restante: restanteNan(500000000, 500000000) },
+        'deepseek-v4-flash': {
+          usados: 100000000,
+          limite: 1000000000,
+          restante: restanteNan(100000000, 1000000000),
+          usadosHoy: 0,
+          presupuestoDia: (1000000000 * 0.95 - 100000000) / 30,
+          costoEstimado: 8000000,
+          diasQueFaltan: 30,
+        },
+        'glm5.3-flash': {
+          usados: 500000000,
+          limite: 500000000,
+          restante: restanteNan(500000000, 500000000),
+          usadosHoy: 0,
+          presupuestoDia: 0,
+          costoEstimado: 4000000,
+          diasQueFaltan: 30,
+        },
       },
     });
     assert.equal(servidor.peticiones[0].authorization, `Bearer ${KEY_NAN_PRUEBA}`);

@@ -33,6 +33,7 @@ const RUTA_ESQUEMA_VEREDICTO = path.join(RAIZ_SKILL, 'esquemas', 'veredicto.json
 const RUTA_ESTADO_CUOTA_DEFECTO = path.join(RAIZ_SKILL, 'estado', 'cuota-gemini.json');
 const RUTA_CUPO_NAN_DEFECTO = path.join(RAIZ_SKILL, 'estado', 'cupo-nan.json');
 const MARGEN_NAN_DEFECTO = 0.05;
+const COSTO_ESTIMADO_NAN_DEFECTO = 0.008;
 const URL_NAN_DEFECTO = 'https://api.nan.builders';
 const LIMITE_CONSULTA_NAN_MS = 15000;
 const LIMITE_AUTH_NAN_MS = 60000;
@@ -1041,10 +1042,19 @@ export function leerConfiguracionCupoNan() {
     modelos[id] = limite;
   }
 
+  let costoEstimadoBloque = COSTO_ESTIMADO_NAN_DEFECTO;
+  if (datos.costoEstimadoBloque !== undefined) {
+    if (!esFraccionValida(datos.costoEstimadoBloque)) {
+      return { ok: false, motivo: motivoCupoInvalido('costoEstimadoBloque') };
+    }
+    costoEstimadoBloque = datos.costoEstimadoBloque;
+  }
+
   return {
     ok: true,
     ruta,
     config: { diaRenovacion: datos.diaRenovacion, margen, modelos },
+    costoEstimadoBloque,
   };
 }
 
@@ -1090,6 +1100,24 @@ function proximaRenovacionNan(ahoraMs, diaRenovacion) {
     }
   }
   return formatearFechaUtc(anio, mes, Math.min(diaRenovacion, diasEnMesUtc(anio, mes)));
+}
+
+function fechaHoyNan(ahoraMs) {
+  const fecha = new Date(ahoraMs);
+  return formatearFechaUtc(fecha.getUTCFullYear(), fecha.getUTCMonth() + 1, fecha.getUTCDate());
+}
+
+/**
+ * Dias UTC que faltan desde hoy (incluido) hasta la proxima renovacion (excluida).
+ * Nunca devuelve menos de 1.
+ */
+export function diasQueFaltanNan(ahoraMs, diaRenovacion) {
+  const fecha = new Date(ahoraMs);
+  const desdeMs = Date.UTC(fecha.getUTCFullYear(), fecha.getUTCMonth(), fecha.getUTCDate());
+  const proxima = proximaRenovacionNan(ahoraMs, diaRenovacion);
+  const [anio, mes, dia] = proxima.split('-').map(Number);
+  const hastaMs = Date.UTC(anio, mes - 1, dia);
+  return Math.max(1, Math.round((hastaMs - desdeMs) / MS_POR_DIA));
 }
 
 // El primer texto que empieza con sk- en el arbol JSON, en orden de aparicion.
@@ -1257,13 +1285,33 @@ function idsNanParaEvaluar(modelos) {
 
 /**
  * Evalua el cupo de los modelos `nan/<id>` del par contra el uso que informa NaN.
- * Usa respaldo si a algun modelo le queda menos que el margen, o si falta su limite.
+ * `respuesta` es el uso del periodo y `respuestaHoy` el de hoy (UTC). Usa respaldo
+ * si a algun modelo le queda menos que el margen, o si gastar hoy un bloque mas
+ * supera el presupuesto diario que queda del periodo.
  */
-export function evaluarCupoNan({ respuesta = null, config, modelos }) {
+export function evaluarCupoNan({
+  respuesta = null,
+  respuestaHoy = null,
+  config,
+  modelos,
+  ahoraMs = null,
+  costoEstimadoBloque = null,
+}) {
   const margen = config?.margen ?? MARGEN_NAN_DEFECTO;
+  const costoBloque =
+    typeof costoEstimadoBloque === 'number'
+      ? costoEstimadoBloque
+      : (config?.costoEstimadoBloque ?? COSTO_ESTIMADO_NAN_DEFECTO);
   const ids = idsNanParaEvaluar(modelos);
   const porModelo = {};
   const bajos = [];
+  const excedidos = [];
+  const diasQueFaltan =
+    config?.diaRenovacion === undefined
+      ? 1
+      : diasQueFaltanNan(ahoraMs ?? resolverAhoraMs(), config.diaRenovacion);
+  // Sin periodo de renovacion ni uso de hoy no hay presupuesto diario que aplicar.
+  const evaluaPresupuesto = respuestaHoy !== null || config?.diaRenovacion !== undefined;
 
   for (const id of ids) {
     const limite = config?.modelos?.[id];
@@ -1276,16 +1324,30 @@ export function evaluarCupoNan({ respuesta = null, config, modelos }) {
       };
     }
     const usados = tokensUsadosNan(respuesta, id);
+    const usadosHoy = tokensUsadosNan(respuestaHoy, id);
     const restante = 1 - usados / limite;
-    porModelo[id] = { usados, limite, restante };
+    const presupuestoDia = Math.max(0, (limite * (1 - margen) - (usados - usadosHoy)) / diasQueFaltan);
+    const costoEstimado = costoBloque * limite;
+    porModelo[id] = { usados, limite, restante, usadosHoy, presupuestoDia, costoEstimado, diasQueFaltan };
     if (restante < margen) bajos.push({ id, restante });
+    if (evaluaPresupuesto && usadosHoy + costoEstimado > presupuestoDia) {
+      excedidos.push({ id, usadosHoy, presupuestoDia, costoEstimado });
+    }
   }
 
-  const motivo =
-    bajos.length > 0
-      ? `cupo NaN: ${bajos[0].id} con ${porcentaje(bajos[0].restante)} restante (margen ${porcentaje(margen)})`
-      : '';
-  return { margen, modelos: porModelo, usarRespaldo: bajos.length > 0, motivo };
+  let motivo = '';
+  if (bajos.length > 0) {
+    motivo = `cupo NaN: ${bajos[0].id} con ${porcentaje(bajos[0].restante)} restante (margen ${porcentaje(margen)})`;
+  } else if (excedidos.length > 0) {
+    const excedido = excedidos[0];
+    motivo = `presupuesto diario de NaN agotado: ${excedido.id} gasto hoy ${excedido.usadosHoy} de ${Math.round(excedido.presupuestoDia)} (estimado del bloque ${Math.round(excedido.costoEstimado)})`;
+  }
+  return {
+    margen,
+    modelos: porModelo,
+    usarRespaldo: bajos.length > 0 || excedidos.length > 0,
+    motivo,
+  };
 }
 
 function modelosNanDelPar(par) {
@@ -1310,12 +1372,28 @@ async function leerCupoNan(modelos) {
   const key = await leerKeyNan();
   if (!key.ok) return { ok: false, motivo: key.motivo };
 
-  const uso = await consultarUsoNan(key.key, periodoDesde);
-  if (!uso.ok) return { ok: false, motivo: uso.motivo };
+  const usoPeriodo = await consultarUsoNan(key.key, periodoDesde);
+  if (!usoPeriodo.ok) return { ok: false, motivo: usoPeriodo.motivo };
+
+  const usoHoy = await consultarUsoNan(key.key, fechaHoyNan(ahoraMs));
+  if (!usoHoy.ok) return { ok: false, motivo: usoHoy.motivo };
 
   const ids = modelos === null ? Object.keys(conf.config.modelos) : modelos;
-  const evaluacion = evaluarCupoNan({ respuesta: uso.respuesta, config: conf.config, modelos: ids });
-  return { ok: true, periodoDesde, config: conf.config, evaluacion };
+  const evaluacion = evaluarCupoNan({
+    respuesta: usoPeriodo.respuesta,
+    respuestaHoy: usoHoy.respuesta,
+    config: conf.config,
+    modelos: ids,
+    ahoraMs,
+    costoEstimadoBloque: conf.costoEstimadoBloque,
+  });
+  return {
+    ok: true,
+    periodoDesde,
+    config: conf.config,
+    costoEstimadoBloque: conf.costoEstimadoBloque,
+    evaluacion,
+  };
 }
 
 
@@ -2176,6 +2254,7 @@ async function mostrarPresupuesto(args) {
         periodoDesde: cupoLectura.periodoDesde,
         renueva: proximaRenovacionNan(resolverAhoraMs(), cupoLectura.config.diaRenovacion),
         margen: cupoLectura.config.margen,
+        costoEstimadoBloque: cupoLectura.costoEstimadoBloque,
         modelos: cupoLectura.evaluacion.modelos,
       }
     : { error: cupoLectura.motivo };
