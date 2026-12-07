@@ -417,12 +417,15 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
   Los cambios de texto de las skills los hace Opus directo, con un commit
   por cambio. Sin `.bak`: el historial está en git.
 - El script tiene sus pruebas en `scripts/ciclo.test.mjs`, y las de los
-  verificadores que aprobaron sus cambios en `scripts/pruebas-verificador/`,
-  `scripts/pruebas-verificador-presupuesto/`,
-  `scripts/pruebas-verificador-reservas/`,
-  `scripts/pruebas-verificador-permisos/` y
-  `scripts/pruebas-verificador-permiso-negado/` (cerca de un minuto cada
-  una). Si se cambia el script, correr las seis. Usan agentes falsos
+  verificadores que aprobaron sus cambios en las carpetas
+  `scripts/pruebas-verificador*/` (una por bloque). Si se cambia el script,
+  correr todas desde la raíz del repositorio de skills (unos 5 minutos):
+
+  ```
+  node --test ciclo-verificado/scripts/ciclo.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  ```
+
+  Usan agentes falsos
   (`scripts/pruebas/agy-falso.mjs` y `claude-falso.mjs`, elegidos con
   `CICLO_AGY` y `CICLO_CLAUDE`); `CICLO_POLL_CUOTA_MS` acorta la espera
   entre lecturas de cuota. Para el presupuesto, `CICLO_ESTADO_CUOTA` apunta a
