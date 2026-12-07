@@ -495,6 +495,7 @@ describe('Verificacion independiente C3..C13', () => {
     assert.equal(res.status, 0);
 
     const clavesEsperadas = [
+      'accesosFuera',
       'archivosImplementador',
       'archivosVerificador',
       'bloque',

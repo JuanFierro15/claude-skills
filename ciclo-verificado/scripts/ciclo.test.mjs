@@ -21,6 +21,8 @@ import {
   normalizarSalidaClaude,
   parsearPorcelain,
   parsearSalidaAgy,
+  parsearSalidaOpencode,
+  auditarAccesosOpencode,
   validarVeredicto,
   validarVeredictoParcial,
 } from './ciclo.mjs';
@@ -1535,6 +1537,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'parUsado',
       'presupuestoGemini',
       'permisosAgy',
+      'accesosFuera',
     ]);
   });
 
@@ -1692,7 +1695,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
         },
         MOTIVO_MISMO_MODELO,
       ],
-      [{ verificador: { motor: 'gpt', modelo: 'x' } }, 'configuracion: motor de verificador debe ser agy o claude'],
+      [{ verificador: { motor: 'gpt', modelo: 'x' } }, 'configuracion: motor de verificador debe ser agy, claude u opencode'],
       [{ verificador: { motor: 'claude', modelo: '' } }, 'configuracion: modelo de verificador debe ser un texto no vacio'],
       [
         { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'extremo' } },
@@ -2206,7 +2209,7 @@ describe('Par de respaldo en el ciclo completo', () => {
       ],
       [
         { respaldo: { implementador: { motor: 'gpt', modelo: 'x' }, verificador } },
-        'configuracion: motor de respaldo.implementador debe ser agy o claude',
+        'configuracion: motor de respaldo.implementador debe ser agy, claude u opencode',
       ],
       [
         { respaldo: { implementador: 'opus', verificador } },
@@ -3761,5 +3764,621 @@ describe('Permisos de agy por bloque', () => {
     );
     assert.equal(res.resultado.parUsado, 'principal');
     assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')), estadoDe());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Motor opencode: configuracion, salida JSONL, auditoria y ciclo completo
+// ---------------------------------------------------------------------------
+
+const RUTA_OPENCODE_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'opencode-falso.mjs');
+const ROL_OPENCODE_IMPL = { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' };
+const ROL_OPENCODE_VERIF = { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' };
+
+function eventoTexto(sessionID, texto) {
+  return { type: 'text', sessionID, part: { type: 'text', text: texto } };
+}
+
+function eventoPaso(sessionID, { input = 0, output = 0, reasoning = 0, cacheRead = 0 } = {}) {
+  return {
+    type: 'step_finish',
+    sessionID,
+    part: { tokens: { input, output, reasoning, cache: { read: cacheRead, write: 0 } } },
+  };
+}
+
+function eventoError(sessionID, mensaje) {
+  return { type: 'error', sessionID, part: { error: mensaje } };
+}
+
+function eventoHerramienta(sessionID, tool, input, estado = {}) {
+  return {
+    type: 'tool_use',
+    sessionID,
+    part: {
+      type: 'tool',
+      tool,
+      state: { status: 'completed', input, output: 'ok', ...estado },
+    },
+  };
+}
+
+function pasoOpencodeImpl({ session = 'ses-i0', archivo = 'src/app.js', contenido = 'ok\n', tokens } = {}) {
+  return {
+    escribir: { [archivo]: contenido },
+    salida: [eventoTexto(session, 'listo'), eventoPaso(session, tokens)],
+  };
+}
+
+function pasoOpencodeVerif(veredicto, { session = 'ses-v0', tokens, texto } = {}) {
+  const contenido = texto !== undefined ? texto : JSON.stringify(veredicto);
+  return {
+    salida: [eventoTexto(session, contenido), eventoPaso(session, tokens)],
+  };
+}
+
+function correrOpencode(env, { opencode, claude, usage, extraEnv = {} } = {}) {
+  const escenarioOpencode = path.join(env.raiz, 'opencode.json');
+  if (opencode !== undefined) fs.writeFileSync(escenarioOpencode, JSON.stringify(opencode, null, 2), 'utf8');
+  const escenarioClaude = path.join(env.raiz, 'claude-opencode.json');
+  if (claude !== undefined) fs.writeFileSync(escenarioClaude, JSON.stringify(claude, null, 2), 'utf8');
+  const usagePath = path.join(env.raiz, 'usage.json');
+  if (usage) fs.writeFileSync(usagePath, JSON.stringify(usage, null, 2), 'utf8');
+  const res = ejecutarCiclo(env.bloque, env.escenario, {
+    CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
+    OPENCODE_FALSO_ESCENARIO: escenarioOpencode,
+    ...(claude !== undefined ? { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenarioClaude } : {}),
+    ...(usage ? { AGY_FALSO_USAGE: usagePath } : {}),
+    ...extraEnv,
+  });
+  return {
+    ...res,
+    llamadasOpencode: leerJsonl(`${escenarioOpencode}.llamadas.jsonl`),
+    llamadasClaude: leerJsonl(`${escenarioClaude}.llamadas.jsonl`),
+    llamadasUsage: leerJsonl(`${env.escenario}.usage.jsonl`),
+  };
+}
+
+function rutaConBarras(ruta) {
+  return ruta.replace(/\\/g, '/');
+}
+
+function cicloOpencode(extras = {}) {
+  return {
+    implementador: ROL_OPENCODE_IMPL,
+    verificador: ROL_OPENCODE_VERIF,
+    ...extras,
+  };
+}
+
+describe('opencode: C1 configuracion', () => {
+  test('acepta opencode en implementador y verificador con modelos distintos', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode(),
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'opencode:nan/glm5.3-flash#high',
+    });
+  });
+
+  test('rechaza motor desconocido, modelo vacio, effort en opencode, mismo modelo y respaldo opencode', (t) => {
+    const casos = [
+      [
+        { verificador: { motor: 'gpt', modelo: 'x' } },
+        'configuracion: motor de verificador debe ser agy, claude u opencode',
+      ],
+      [
+        { implementador: { motor: 'opencode', modelo: '   ' } },
+        'configuracion: modelo de implementador debe ser un texto no vacio',
+      ],
+      [
+        { verificador: { motor: 'opencode', modelo: 'nan/x', effort: 'high' } },
+        'configuracion: effort de verificador solo vale con motor claude',
+      ],
+      [
+        {
+          implementador: { motor: 'opencode', modelo: 'nan/DeepSeek' },
+          verificador: { motor: 'opencode', modelo: 'nan/deepseek' },
+        },
+        MOTIVO_MISMO_MODELO,
+      ],
+      [
+        {
+          respaldo: {
+            implementador: { motor: 'opencode', modelo: 'nan/a' },
+            verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+          },
+        },
+        'configuracion: respaldo.implementador debe usar motor claude',
+      ],
+    ];
+    for (const [ciclo, motivo] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode(ciclo), pasos: [] });
+      const res = correrOpencode(env, { opencode: [] });
+      assert.equal(res.status, 2, motivo);
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, motivo);
+      assert.equal(res.llamadasOpencode.length, 0);
+      assert.equal(res.llamadas.length, 0);
+      assert.equal(res.llamadasUsage.length, 0);
+      assert.deepEqual(res.resultado.accesosFuera, []);
+    }
+  });
+});
+
+describe('opencode: C2 argv, entorno y C7 consumo', () => {
+  test('lanza run con los flags, -m, --title y el prompt al final, con stdin cerrado y el entorno pedido', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode(),
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl({ tokens: { input: 10, output: 3, reasoning: 2, cacheRead: 5 } }),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { tokens: { input: 20, output: 4, reasoning: 1, cacheRead: 6 } }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.llamadasOpencode.length, 2);
+
+    const [impl, verif] = res.llamadasOpencode;
+    assert.equal(impl.cwd, env.repo);
+    assert.deepEqual(impl.argv.slice(0, 10), [
+      'run',
+      '--standalone',
+      '--archived',
+      '--auto',
+      '--format',
+      'json',
+      '-m',
+      'nan/deepseek-v4-flash#high',
+      '--title',
+      `${env.bloqueNombre} r0 implementador`,
+    ]);
+    assert.equal(
+      impl.argv.at(-1),
+      `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'instruccion.md')} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`,
+    );
+    assert.equal(impl.argv.includes('--session'), false);
+    assert.equal(impl.OPENCODE_DISABLE_CLAUDE_CODE, '1');
+    assert.deepEqual(JSON.parse(impl.OPENCODE_CONFIG_CONTENT), {
+      permissions: [
+        { action: 'external_directory', resource: '*', effect: 'deny' },
+        { action: 'external_directory', resource: `${rutaConBarras(env.bloque)}/*`, effect: 'allow' },
+        { action: 'webfetch', resource: '*', effect: 'deny' },
+        { action: 'websearch', resource: '*', effect: 'deny' },
+      ],
+    });
+
+    assert.equal(verif.cwd, env.repo);
+    assert.equal(valorFlag(verif.argv, '--title'), `${env.bloqueNombre} r0 verificador`);
+    const promptVerif = verif.argv.at(-1);
+    assert.ok(
+      promptVerif.startsWith(
+        `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'verificacion.md')} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`,
+      ),
+    );
+    assert.ok(promptVerif.includes('Responde solo con un objeto JSON valido'));
+    assert.ok(promptVerif.includes('"veredicto"'));
+
+    assert.equal(res.resultado.consumo.length, 2);
+    assert.deepEqual(res.resultado.consumo[0], {
+      turno: 'r0-implementador',
+      motor: 'opencode',
+      modelo: 'nan/deepseek-v4-flash#high',
+      effort: null,
+      estado: 'SUCCESS',
+      tokensEntrada: 10,
+      tokensCache: 5,
+      tokensSalida: 5,
+      costoUsd: null,
+      duracionSegundos: res.resultado.consumo[0].duracionSegundos,
+      accionesNegadas: null,
+    });
+    assert.equal(typeof res.resultado.consumo[0].duracionSegundos, 'number');
+    assert.equal(res.resultado.consumo[1].tokensEntrada, 20);
+    assert.equal(res.resultado.consumo[1].tokensCache, 6);
+    assert.equal(res.resultado.consumo[1].tokensSalida, 5);
+    assert.equal(res.resultado.consumo[1].accionesNegadas, null);
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+    assert.equal(res.resultado.presupuestoGemini, null);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+  });
+});
+
+describe('opencode: C3 parsearSalidaOpencode', () => {
+  test('toma sesion, ultimo texto, suma tokens de step_finish y errores, ignorando ruido y la ultima linea cortada', () => {
+    const stdout = [
+      '',
+      'no es json',
+      JSON.stringify(eventoTexto('ses-1', 'hola')),
+      JSON.stringify(eventoPaso('ses-1', { input: 10, output: 3, reasoning: 2, cacheRead: 5 })),
+      '',
+      JSON.stringify(eventoTexto('ses-2', 'final')),
+      JSON.stringify(eventoPaso('ses-2', { input: 1, output: 4, reasoning: 1, cacheRead: 2 })),
+      JSON.stringify(eventoError('ses-2', 'boom')),
+      '{"type":"text","part":{"text":"cort',
+    ].join('\n');
+    const parseado = parsearSalidaOpencode(stdout);
+    assert.equal(parseado.sessionID, 'ses-1');
+    assert.equal(parseado.texto, 'final');
+    assert.deepEqual(parseado.tokens, { input: 11, output: 7, reasoning: 3, cacheRead: 7 });
+    assert.equal(parseado.errores.length, 1);
+    assert.equal(parseado.errores[0].part.error, 'boom');
+  });
+
+  test('stdout vacio o null no lanza y devuelve valores neutros', () => {
+    const neutro = {
+      sessionID: null,
+      texto: null,
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 },
+      errores: [],
+    };
+    assert.deepEqual(parsearSalidaOpencode(''), neutro);
+    assert.deepEqual(parsearSalidaOpencode(null), neutro);
+  });
+});
+
+describe('opencode: C10 auditarAccesosOpencode', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/3-bloque';
+  const alcance = { repo: REPO, bloqueDir: BLOQUE };
+  const auditar = (eventos) => auditarAccesosOpencode(eventos, alcance);
+
+  test('marca webfetch y websearch', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'webfetch', { url: 'https://ejemplo.test/a' }),
+      eventoHerramienta('s', 'websearch', { query: 'algo' }),
+    ]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'webfetch', detalle: 'https://ejemplo.test/a', negado: false },
+      { herramienta: 'websearch', detalle: 'algo', negado: false },
+    ]);
+  });
+
+  test('marca un filePath o path fuera del repo y del bloque, e ignora los de dentro', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta('s', 'edit', { path: '../secreto.txt' }),
+      eventoHerramienta('s', 'read', { filePath: 'c:/TRABAJO/REPO/src/x.js' }),
+      eventoHerramienta('s', 'write', { path: 'C:/trabajo/bloques/3-bloque/x.md' }),
+      eventoHerramienta('s', 'read', { path: 'src/otro.js' }),
+    ]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
+      { herramienta: 'edit', detalle: '../secreto.txt', negado: false },
+    ]);
+  });
+
+  test('analiza comandos de terminal: .., git -C fuera y rutas absolutas fuera; no marca los de dentro', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'shell', { command: 'cat ../x' }),
+      eventoHerramienta('s', 'shell', { command: 'git -C C:/otra status' }),
+      eventoHerramienta('s', 'shell', { command: 'cat /etc/passwd' }),
+      eventoHerramienta('s', 'shell', { command: 'cat ~/x' }),
+      eventoHerramienta('s', 'shell', { command: 'cat /c/otra/x' }),
+      eventoHerramienta('s', 'shell', { command: 'cat src/../src/x.js' }),
+      eventoHerramienta('s', 'shell', { command: 'git -C src status' }),
+      eventoHerramienta('s', 'shell', { command: 'cat C:/TRABAJO/REPO/src/x.js' }),
+      eventoHerramienta('s', 'shell', { command: 'cat /c/trabajo/repo/src/x.js' }),
+      eventoHerramienta('s', 'shell', { command: 'git status' }),
+    ]);
+    assert.deepEqual(
+      accesos.map((a) => a.detalle),
+      ['cat ../x', 'git -C C:/otra status', 'cat /etc/passwd', 'cat ~/x', 'cat /c/otra/x'],
+    );
+    assert.equal(accesos.every((a) => a.negado === false), true);
+  });
+
+  test('marca toda llamada con Permission denied con negado true', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'shell', { command: 'git push' }, { status: 'error', error: 'Permission denied: git push' }),
+    ]);
+    assert.deepEqual(accesos, [{ herramienta: 'shell', detalle: 'git push', negado: true }]);
+  });
+
+  test('recorta el detalle a 200 caracteres e ignora eventos que no son herramientas', () => {
+    const larga = `C:/otra/${'x'.repeat(300)}.txt`;
+    const accesos = auditar([
+      { type: 'text', sessionID: 's', part: { type: 'text', text: 'hola' } },
+      eventoHerramienta('s', 'read', { filePath: larga }),
+    ]);
+    assert.equal(accesos.length, 1);
+    assert.equal(accesos[0].detalle.length, 200);
+    assert.equal(accesos[0].detalle, larga.slice(0, 200));
+    assert.deepEqual(auditar([]), []);
+  });
+});
+
+describe('opencode: C4, C5, C6 ciclo completo', () => {
+  test('C13a: aprueba a la primera con la prueba final y sin agy', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.correcciones, 0);
+    assert.equal(res.resultado.consumo.length, 2);
+    assert.equal(res.resultado.consumo[0].estado, 'SUCCESS');
+    assert.equal(res.resultado.consumo[1].estado, 'SUCCESS');
+    assert.equal(res.resultado.pruebaFinal.codigo, 0);
+    assert.deepEqual(res.resultado.conversaciones, { implementador: 'ses-i0', verificador: 'ses-v0' });
+    assert.deepEqual(res.resultado.accesosFuera, []);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+  });
+
+  test('C13b: la correccion retoma con --session el sessionID de cada rol', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'r1') });
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl({ session: 'ses-i0' }),
+        pasoOpencodeVerif(r0, { session: 'ses-v0' }),
+        pasoOpencodeImpl({ session: 'ses-i1', contenido: 'v1\n' }),
+        pasoOpencodeVerif(r1, { session: 'ses-v1' }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.llamadasOpencode.length, 4);
+    assert.equal(res.llamadasOpencode[2].argv.includes('--session'), true);
+    assert.equal(valorFlag(res.llamadasOpencode[2].argv, '--session'), 'ses-i0');
+    assert.equal(valorFlag(res.llamadasOpencode[3].argv, '--session'), 'ses-v0');
+    assert.deepEqual(res.resultado.conversaciones, { implementador: 'ses-i1', verificador: 'ses-v1' });
+  });
+
+  test('C13c: veredicto invalido se reintenta en la misma sesion y luego aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v0', texto: 'esto no es JSON' }),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v0' }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasOpencode.length, 3);
+    assert.equal(valorFlag(res.llamadasOpencode[2].argv, '--session'), 'ses-v0');
+    assert.ok(res.llamadasOpencode[2].argv.at(-1).includes('Responde solo con un objeto JSON valido'));
+  });
+
+  test('C13c: dos veredictos invalidos escalan VEREDICTO_INVALIDO con el motivo exacto', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v0', texto: 'esto no es JSON' }),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v1', texto: 'sigue sin JSON' }),
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VEREDICTO_INVALIDO');
+    assert.equal(res.resultado.motivo, 'el verificador no devolvio un veredicto valido: sin JSON');
+    assert.equal(res.llamadasOpencode.length, 3);
+    assert.equal(valorFlag(res.llamadasOpencode[2].argv, '--session'), 'ses-v0');
+  });
+
+  test('C5: sin sessionID en el turno previo del implementador escala SIN_CONVERSACION', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        { escribir: { 'src/app.js': 'v0\n' }, salida: [eventoTexto(null, 'listo'), eventoPaso(null)] },
+        pasoOpencodeVerif(r0, { session: 'ses-v0' }),
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CONVERSACION');
+    assert.equal(
+      res.resultado.motivo,
+      'no hay conversation_id del implementador para retomar en la ronda 1',
+    );
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('C13d: implementador opencode con verificador claude aprueba y no llama a agy', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: ROL_OPENCODE_IMPL, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl()],
+      claude: [{ salida: salidaClaude({ structured: hacerVeredicto('APROBADO') }) }],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasOpencode.length, 1);
+    assert.equal(res.llamadasClaude.length, 1);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'claude:sonnet@high',
+    });
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+  });
+
+  test('C8: implementador claude con verificador opencode tampoco llama a agy', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: ROL_OPENCODE_VERIF },
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      claude: [{ escribir: { 'src/app.js': 'ok\n' }, salida: salidaClaude({ session: 'sess-i' }) }],
+      opencode: [pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasOpencode.length, 1);
+    assert.equal(res.llamadasClaude.length, 1);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+    assert.equal(res.resultado.presupuestoGemini, null);
+  });
+
+  test('C6: lee el veredicto entre ```json del response', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const fenced = `\`\`\`json\n${JSON.stringify(hacerVeredicto('APROBADO'))}\n\`\`\``;
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'), { texto: fenced })],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+  });
+
+  test('un implementador opencode sin SUCCESS sigue a los controles y el ciclo aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.codigoSalida = 1;
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.consumo[0].estado, 'ERROR');
+  });
+});
+
+describe('opencode: C9 y C13e escalados', () => {
+  test('C13e: CICLO_OPENCODE inexistente escala OPENCODE_NO_DISPONIBLE', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const inexistente = path.join(env.raiz, 'no-existe-opencode.mjs');
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl()],
+      extraEnv: { CICLO_OPENCODE: inexistente },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'OPENCODE_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      `no se pudo ejecutar opencode: CICLO_OPENCODE apunta a un archivo inexistente: ${inexistente}`,
+    );
+    assert.equal(res.llamadasOpencode.length, 0);
+  });
+
+  test('C13e: evento de error con cupo escala SIN_CUOTA con motivo de NaN/OpenCode y el turno', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salida: [eventoError('ses-i0', '429 rate limit exceeded')] }],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
+  });
+
+  test('C13e: codigo distinto de 0 sin texto y quota en stderr escala SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salidaCruda: '', stderr: 'quota exceeded for this plan', codigoSalida: 1 }],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
+  });
+
+  test('C13e: implementador opencode fuera de permitidos escala FUERA_DE_PERMITIDOS', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl({ archivo: 'otro/x.js' })],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(res.resultado.motivo, 'el implementador modifico archivos fuera de permitidos: otro/x.js');
+    assert.equal(res.llamadasOpencode.length, 1);
+  });
+
+  test('C13e: implementador opencode que hace commit escala HEAD_CAMBIO', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.commit = true;
+    const res = correrOpencode(env, { opencode: [impl] });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'HEAD_CAMBIO');
+    assert.ok(res.resultado.motivo.startsWith('HEAD o la rama cambio durante el turno del implementador'));
+  });
+
+  test('C9: un turno opencode que pasa timeoutMinutos + 10 se mata y escala TIEMPO_AGOTADO', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ timeoutMinutos: 45 }),
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [{ esperarMs: 30000 }],
+      extraEnv: { CICLO_TIMEOUT_AGY_MS: '1500' },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'TIEMPO_AGOTADO');
+    assert.equal(res.resultado.motivo, 'el turno del implementador supero el limite de 55 minutos');
+  });
+});
+
+describe('opencode: C11 y C13f accesosFuera', () => {
+  test('C13f: registra un acceso fuera y uno negado sin cambiar el estado, y deja una linea en el log', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.salida = [
+      eventoHerramienta('ses-i0', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta(
+        'ses-i0',
+        'shell',
+        { command: 'git push' },
+        { status: 'error', error: 'Permission denied: git push' },
+      ),
+      ...impl.salida,
+    ];
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
+      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true },
+    ]);
+    assert.ok(res.stderr.includes('r0 implementador: 2 acceso(s) fuera de la carpeta'));
+  });
+
+  test('accesosFuera queda vacio sin turnos opencode y en los resultados de ERROR', (t) => {
+    const envAgy = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const resAgy = ejecutarCiclo(envAgy.bloque, envAgy.escenario);
+    assert.equal(resAgy.status, 0);
+    assert.deepEqual(resAgy.resultado.accesosFuera, []);
+
+    const envError = crearEntorno(t, {
+      ciclo: cicloOpencode({ implementador: { motor: 'opencode', modelo: '' } }),
+      pasos: [],
+    });
+    const resError = correrOpencode(envError, { opencode: [] });
+    assert.equal(resError.status, 2);
+    assert.deepEqual(resError.resultado.accesosFuera, []);
   });
 });

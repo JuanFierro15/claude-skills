@@ -406,6 +406,7 @@ describe('V-C3/C7 reserva durante el ciclo', () => {
       'parUsado',
       'presupuestoGemini',
       'permisosAgy',
+      'accesosFuera',
     ]);
     assert.deepEqual(Object.keys(r.resultado.presupuestoGemini), [
       'presupuestoDia',

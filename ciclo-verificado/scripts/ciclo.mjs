@@ -1,12 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MARCADOR_BORRADO = '<borrado>';
 const REGEX_CUOTA = /quota|cuota|RESOURCE_EXHAUSTED|rate.?limit/i;
 const REGEX_CUOTA_CLAUDE = /usage limit|hit your limit|limit reached|rate.?limit|quota/i;
+const REGEX_CUOTA_OPENCODE = /429|quota|rate.?limit|insufficient|exceeded/i;
 const REGEX_CRITERIO_ID = /^\s*-\s+(C\d+):/;
 const EFFORTS_CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CUOTA_MINIMA_DEFECTO = 0.1;
@@ -528,8 +530,8 @@ function parsearRol(valor, campo) {
     return { ok: false, motivo: `configuracion: falta el campo ${campo}` };
   }
   const motor = valor.motor === undefined ? 'agy' : valor.motor;
-  if (motor !== 'agy' && motor !== 'claude') {
-    return { ok: false, motivo: `configuracion: motor de ${campo} debe ser agy o claude` };
+  if (motor !== 'agy' && motor !== 'claude' && motor !== 'opencode') {
+    return { ok: false, motivo: `configuracion: motor de ${campo} debe ser agy, claude u opencode` };
   }
   if (typeof valor.modelo !== 'string' || valor.modelo.trim().length === 0) {
     return { ok: false, motivo: `configuracion: modelo de ${campo} debe ser un texto no vacio` };
@@ -553,7 +555,7 @@ function parsearRol(valor, campo) {
 function etiquetaRol(rol) {
   return rol.motor === 'claude'
     ? `claude:${rol.modelo}${rol.effort ? `@${rol.effort}` : ''}`
-    : `agy:${rol.modelo}`;
+    : `${rol.motor}:${rol.modelo}`;
 }
 
 function etiquetasPar(par) {
@@ -954,6 +956,44 @@ function resolverComandoClaude(argsClaude) {
   return resolverComando('CICLO_CLAUDE', 'claude', argsClaude);
 }
 
+function rutaOpencodePorDefecto() {
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    const exe = path.join(
+      process.env.APPDATA,
+      'npm',
+      'node_modules',
+      '@opencode',
+      'cli',
+      'bin',
+      'opencode.exe',
+    );
+    if (fs.existsSync(exe)) return exe;
+  }
+  return 'opencode';
+}
+
+function resolverComandoOpencode(argsOpencode) {
+  if (process.env.CICLO_OPENCODE) return resolverComando('CICLO_OPENCODE', 'opencode', argsOpencode);
+  return { ok: true, cmd: rutaOpencodePorDefecto(), args: argsOpencode };
+}
+
+/**
+ * Arma el JSON de OPENCODE_CONFIG_CONTENT: niega todo acceso externo y solo
+ * deja leer la carpeta del bloque, y niega la web. Se suma a la configuracion
+ * global (la ultima regla que coincide gana).
+ */
+export function contenidoConfigOpencode(bloqueDir) {
+  const carpeta = normalizarRuta(bloqueDir).replace(/\/+$/, '');
+  return JSON.stringify({
+    permissions: [
+      { action: 'external_directory', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: `${carpeta}/*`, effect: 'allow' },
+      { action: 'webfetch', resource: '*', effect: 'deny' },
+      { action: 'websearch', resource: '*', effect: 'deny' },
+    ],
+  });
+}
+
 function resolverLimiteMs(nombreEnv, minutos) {
   const crudo = process.env[nombreEnv];
   if (crudo !== undefined && crudo !== '') {
@@ -978,7 +1018,7 @@ function matarArbolProceso(child) {
   }
 }
 
-function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
+function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs, env }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -999,6 +1039,7 @@ function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
     let child;
     try {
       const opciones = { shell, cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+      if (env !== undefined) opciones.env = env;
       child = args ? spawn(cmd, args, opciones) : spawn(cmd, opciones);
     } catch (err) {
       finalizar({
@@ -1059,8 +1100,13 @@ function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
   });
 }
 
-function ejecutarMotor({ motor, args, cwd, timeoutMinutos }) {
-  const resuelto = motor === 'claude' ? resolverComandoClaude(args) : resolverComandoAgy(args);
+function ejecutarMotor({ motor, args, cwd, timeoutMinutos, env }) {
+  const resuelto =
+    motor === 'claude'
+      ? resolverComandoClaude(args)
+      : motor === 'opencode'
+        ? resolverComandoOpencode(args)
+        : resolverComandoAgy(args);
   if (!resuelto.ok) {
     return Promise.resolve({
       spawnError: resuelto.motivo,
@@ -1075,6 +1121,7 @@ function ejecutarMotor({ motor, args, cwd, timeoutMinutos }) {
     args: resuelto.args,
     shell: false,
     cwd,
+    env,
     limiteMs: resolverLimiteMs('CICLO_TIMEOUT_AGY_MS', timeoutMinutos + 10),
   });
 }
@@ -1109,13 +1156,209 @@ export function normalizarSalidaClaude(crudo) {
   return normalizada;
 }
 
-function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, duracionMs, costosPorSesion }) {
+// Una linea JSON valida por evento; las lineas vacias, las que no son JSON y la
+// ultima linea cortada a la mitad se ignoran.
+function parsearEventosOpencode(stdout) {
+  if (typeof stdout !== 'string' || stdout.length === 0) return [];
+  const eventos = [];
+  for (const linea of stdout.split(/\r?\n/)) {
+    const limpia = linea.trim();
+    if (!limpia) continue;
+    try {
+      const evento = JSON.parse(limpia);
+      if (esObjetoPlano(evento)) eventos.push(evento);
+    } catch {
+      // Linea no JSON o ultima linea cortada: se ignora
+    }
+  }
+  return eventos;
+}
+
+function sumarTokensOpencode(tokens, entrada) {
+  const sumar = (clave, valor) => {
+    if (typeof valor === 'number' && Number.isFinite(valor)) tokens[clave] += valor;
+  };
+  sumar('input', entrada?.input);
+  sumar('output', entrada?.output);
+  sumar('reasoning', entrada?.reasoning);
+  sumar('cacheRead', entrada?.cache?.read);
+}
+
+function resumirEventosOpencode(eventos) {
+  let sessionID = null;
+  let texto = null;
+  const tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0 };
+  const errores = [];
+  for (const evento of eventos) {
+    const sesion =
+      typeof evento.sessionID === 'string'
+        ? evento.sessionID
+        : typeof evento.part?.sessionID === 'string'
+          ? evento.part.sessionID
+          : null;
+    if (sessionID === null && sesion) sessionID = sesion;
+    if (evento.type === 'text' && typeof evento.part?.text === 'string') texto = evento.part.text;
+    if (evento.type === 'step_finish') sumarTokensOpencode(tokens, evento.part?.tokens);
+    if (evento.type === 'error') errores.push(evento);
+  }
+  return { sessionID, texto, tokens, errores };
+}
+
+/**
+ * Parsea el JSONL de `opencode run --format json`: sesion, ultimo texto, tokens
+ * sumados de los step_finish y eventos de error.
+ */
+export function parsearSalidaOpencode(stdout) {
+  return resumirEventosOpencode(parsearEventosOpencode(stdout));
+}
+
+function normalizarSalidaOpencode(resumen, proc) {
+  return {
+    status: proc.exitCode === 0 && resumen.errores.length === 0 ? 'SUCCESS' : 'ERROR',
+    conversation_id: resumen.sessionID ?? undefined,
+    response: resumen.texto ?? undefined,
+  };
+}
+
+function normalizarParaContener(ruta) {
+  return String(ruta).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function rutaDentroDe(ruta, carpeta) {
+  if (!carpeta) return false;
+  const rutaNorm = normalizarParaContener(ruta);
+  const carpetaNorm = normalizarParaContener(carpeta);
+  if (!rutaNorm || !carpetaNorm) return false;
+  return rutaNorm === carpetaNorm || rutaNorm.startsWith(`${carpetaNorm}/`);
+}
+
+function rutaPermitida(ruta, alcance) {
+  return rutaDentroDe(ruta, alcance.repo) || rutaDentroDe(ruta, alcance.bloqueDir);
+}
+
+function pareceRutaAbsoluta(token) {
+  return (
+    /^[a-zA-Z]:[\\/]/.test(token) ||
+    /^[a-zA-Z]:$/.test(token) ||
+    token.startsWith('/') ||
+    token.startsWith('\\\\') ||
+    token === '~' ||
+    token.startsWith('~/') ||
+    token.startsWith('~\\')
+  );
+}
+
+function tieneSegmentoPadre(token) {
+  return /(^|[\\/])\.\.([\\/]|$)/.test(token);
+}
+
+// Convierte un token a ruta absoluta (o la deja absoluta) tomando `base` como cwd.
+function rutaDesdeToken(token, base) {
+  let limpio = token.replace(/^["']+|["']+$/g, '');
+  if (!limpio) return null;
+  if (limpio === '~' || limpio.startsWith('~/') || limpio.startsWith('~\\')) {
+    return path.join(os.homedir(), limpio.slice(1));
+  }
+  const unidad = /^\/([a-zA-Z])(?:\/|$)/.exec(limpio);
+  if (unidad) {
+    return `${unidad[1].toUpperCase()}:${limpio.slice(2) || '/'}`;
+  }
+  if (pareceRutaAbsoluta(limpio)) return limpio;
+  return path.resolve(base, limpio);
+}
+
+function rutaDeInputFuera(valor, alcance) {
+  if (typeof valor !== 'string' || valor.trim().length === 0) return false;
+  const absoluta = rutaDesdeToken(valor, alcance.repo);
+  if (absoluta === null) return false;
+  return !rutaPermitida(absoluta, alcance);
+}
+
+function comandoSaleDelRepo(comando, alcance) {
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  const tokens = (comando.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [])
+    .map((token) => token.replace(/^["']+|["']+$/g, ''))
+    .filter((token) => token.length > 0);
+  for (let i = 0; i < tokens.length; i += 1) {
+    let token = tokens[i];
+    const trasC = i > 0 && tokens[i - 1] === '-C';
+    if (trasC) {
+      const absoluta = rutaDesdeToken(token, alcance.repo);
+      if (absoluta !== null && !rutaPermitida(absoluta, alcance)) return true;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      const igual = token.indexOf('=');
+      if (igual === -1) continue;
+      token = token.slice(igual + 1);
+    }
+    if (!pareceRutaAbsoluta(token) && !tieneSegmentoPadre(token)) continue;
+    const absoluta = rutaDesdeToken(token, alcance.repo);
+    if (absoluta !== null && !rutaPermitida(absoluta, alcance)) return true;
+  }
+  return false;
+}
+
+function detalleOpencode(input) {
+  const candidatos = [input?.command, input?.filePath, input?.path, input?.url, input?.query, input?.pattern];
+  const elegido = candidatos.find((valor) => typeof valor === 'string' && valor.length > 0);
+  const texto = elegido ?? (esObjetoPlano(input) && Object.keys(input).length > 0 ? JSON.stringify(input) : '');
+  return texto.slice(0, 200);
+}
+
+/**
+ * Audita los tool_use de la salida de opencode: web, rutas fuera del repo y de
+ * la carpeta del bloque, comandos de terminal que salen y permisos negados.
+ */
+export function auditarAccesosOpencode(eventos, { repo, bloqueDir } = {}) {
+  const accesos = [];
+  if (!Array.isArray(eventos)) return accesos;
+  const alcance = { repo, bloqueDir };
+  for (const evento of eventos) {
+    if (!esObjetoPlano(evento)) continue;
+    const part = esObjetoPlano(evento.part) ? evento.part : null;
+    const esTool = evento.type === 'tool_use' || part?.type === 'tool';
+    if (!esTool || !part) continue;
+    const herramienta = typeof part.tool === 'string' ? part.tool : '';
+    const state = esObjetoPlano(part.state) ? part.state : {};
+    const input = esObjetoPlano(state.input) ? state.input : {};
+    const detalle = detalleOpencode(input);
+    const error = typeof state.error === 'string' ? state.error : '';
+    const negado = /permission denied/i.test(error);
+    const esWeb = herramienta === 'webfetch' || herramienta === 'websearch';
+    const esTerminal = herramienta === 'shell' || herramienta === 'bash';
+    const rutaFuera =
+      rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
+    const comandoFuera = esTerminal && comandoSaleDelRepo(input.command, alcance);
+    if (esWeb || rutaFuera || comandoFuera || negado) {
+      accesos.push({ herramienta, detalle, negado });
+    }
+  }
+  return accesos;
+}
+
+function extraerConsumo({
+  turno,
+  rol,
+  proc,
+  salidaCrudo,
+  salidaNormalizada,
+  duracionMs,
+  costosPorSesion,
+  tokensOpencode,
+}) {
   const esClaude = rol.motor === 'claude';
+  const esOpencode = rol.motor === 'opencode';
   const uso = esObjetoPlano(salidaCrudo?.usage) ? salidaCrudo.usage : {};
   let tokensEntrada;
   let tokensCache;
+  let tokensSalida;
   let costoUsd = null;
-  if (esClaude) {
+  if (esOpencode) {
+    tokensEntrada = tokensOpencode ? tokensOpencode.input : null;
+    tokensCache = tokensOpencode ? tokensOpencode.cacheRead : null;
+    tokensSalida = tokensOpencode ? tokensOpencode.output + tokensOpencode.reasoning : null;
+  } else if (esClaude) {
     const a = numeroOnull(uso.input_tokens);
     const b = numeroOnull(uso.cache_creation_input_tokens);
     tokensEntrada = a === null && b === null ? null : (a ?? 0) + (b ?? 0);
@@ -1136,7 +1379,10 @@ function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, dura
     tokensEntrada = numeroOnull(fuente.input_tokens);
     tokensCache = numeroOnull(fuente.cache_read_tokens);
   }
-  const fuenteSalida = esClaude || Object.keys(uso).length > 0 ? uso : (salidaCrudo ?? {});
+  if (!esOpencode) {
+    const fuenteSalida = esClaude || Object.keys(uso).length > 0 ? uso : (salidaCrudo ?? {});
+    tokensSalida = numeroOnull(fuenteSalida.output_tokens);
+  }
   return {
     turno,
     motor: rol.motor,
@@ -1145,10 +1391,10 @@ function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, dura
     estado: proc.timedOut ? null : (salidaNormalizada?.status ?? null),
     tokensEntrada,
     tokensCache,
-    tokensSalida: numeroOnull(fuenteSalida.output_tokens),
+    tokensSalida,
     costoUsd,
     duracionSegundos: Math.round(duracionMs / 100) / 10,
-    accionesNegadas: esClaude ? null : copiarAccionesNegadas(salidaCrudo),
+    accionesNegadas: esClaude || esOpencode ? null : copiarAccionesNegadas(salidaCrudo),
   };
 }
 
@@ -1686,6 +1932,7 @@ export async function main() {
       parUsado: null,
       presupuestoGemini: null,
       permisosAgy: null,
+      accesosFuera: [],
     };
     process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
     escribirYFinalizar({ bloqueDir: null, resultado: res, exitCode: 2 });
@@ -1712,6 +1959,7 @@ export async function main() {
     parUsado: null,
     presupuestoGemini: null,
     permisosAgy: leerRutaPermisosAgy(bloqueDir),
+    accesosFuera: [],
   };
 
   let usaAgy = false;
@@ -1740,6 +1988,7 @@ export async function main() {
     parUsado: estadoCiclo.parUsado,
     presupuestoGemini: estadoCiclo.presupuestoGemini,
     permisosAgy: estadoCiclo.permisosAgy,
+    accesosFuera: estadoCiclo.accesosFuera,
   });
 
   const fraccionesGemini = (lectura) =>
@@ -1835,6 +2084,8 @@ export async function main() {
     const promptVerificadorR0 = `[MODO EJECUTOR] Lee el archivo ${rutaVerificacion} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`;
 
     const esquemaVeredictoLinea = JSON.stringify(JSON.parse(fs.readFileSync(RUTA_ESQUEMA_VEREDICTO, 'utf8')));
+    const configOpencodeContent = contenidoConfigOpencode(bloqueDir);
+    const instruccionVeredictoOpencode = `\n\nResponde solo con un objeto JSON valido, sin texto antes ni despues, que cumpla este esquema JSON:\n${esquemaVeredictoLinea}`;
     const pollCuotaMs = (() => {
       const crudo = Number(process.env.CICLO_POLL_CUOTA_MS);
       return Number.isFinite(crudo) && crudo > 0 ? crudo : 10 * 60 * 1000;
@@ -1896,9 +2147,10 @@ export async function main() {
     const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
+      const esOpencode = motorCfg.motor === 'opencode';
       log(`r${ronda} ${rol}: inicio`);
 
-      if (!esClaude) {
+      if (motorCfg.motor === 'agy') {
         const previa = lecturaPendiente && !/^(claude-|gpt-)/i.test(motorCfg.modelo) ? lecturaPendiente : null;
         lecturaPendiente = null;
         const sinCuota = await revisarCuotaAgy(motorCfg.modelo, rol, ronda, previa);
@@ -1913,9 +2165,12 @@ export async function main() {
       const headAntes = leerHead(cfg.repo);
       const snapAntes = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
 
+      const promptTurno =
+        esOpencode && esVerificador ? `${prompt}${instruccionVeredictoOpencode}` : prompt;
+
       let args;
       if (esClaude) {
-        args = ['-p', prompt, '--model', motorCfg.modelo];
+        args = ['-p', promptTurno, '--model', motorCfg.modelo];
         if (motorCfg.effort) args.push('--effort', motorCfg.effort);
         args.push(
           '--permission-mode',
@@ -1927,10 +2182,25 @@ export async function main() {
         );
         if (conversacionId) args.push('--resume', conversacionId);
         if (esVerificador) args.push('--json-schema', esquemaVeredictoLinea);
+      } else if (esOpencode) {
+        args = [
+          'run',
+          '--standalone',
+          '--archived',
+          '--auto',
+          '--format',
+          'json',
+          '-m',
+          motorCfg.modelo,
+          '--title',
+          `${bloqueNombre} r${ronda} ${rol}`,
+        ];
+        if (conversacionId) args.push('--session', conversacionId);
+        args.push(promptTurno);
       } else {
         args = [
           '-p',
-          prompt,
+          promptTurno,
           '--model',
           motorCfg.modelo,
           '--mode',
@@ -1951,25 +2221,74 @@ export async function main() {
         }
       }
 
+      const envTurno = esOpencode
+        ? {
+            ...process.env,
+            OPENCODE_DISABLE_CLAUDE_CODE: '1',
+            OPENCODE_CONFIG_CONTENT: configOpencodeContent,
+          }
+        : undefined;
+
       const inicioTurno = Date.now();
       const proc = await ejecutarMotor({
         motor: motorCfg.motor,
         args,
         cwd: cfg.repo,
         timeoutMinutos: cfg.timeoutMinutos,
+        env: envTurno,
       });
 
       if (proc.spawnError) {
         log(`r${ronda} ${rol}: error al arrancar ${motorCfg.motor} (${proc.spawnError})`);
-        return esClaude
-          ? { escalado: { codigo: 'CLAUDE_NO_DISPONIBLE', motivo: `no se pudo ejecutar claude: ${proc.spawnError}` } }
-          : { escalado: { codigo: 'AGY_NO_DISPONIBLE', motivo: `no se pudo ejecutar agy: ${proc.spawnError}` } };
+        if (esClaude) {
+          return {
+            escalado: {
+              codigo: 'CLAUDE_NO_DISPONIBLE',
+              motivo: `no se pudo ejecutar claude: ${proc.spawnError}`,
+            },
+          };
+        }
+        if (esOpencode) {
+          return {
+            escalado: {
+              codigo: 'OPENCODE_NO_DISPONIBLE',
+              motivo: `no se pudo ejecutar opencode: ${proc.spawnError}`,
+            },
+          };
+        }
+        return {
+          escalado: {
+            codigo: 'AGY_NO_DISPONIBLE',
+            motivo: `no se pudo ejecutar agy: ${proc.spawnError}`,
+          },
+        };
       }
 
       guardarLogsTurno(logsDir, logBase, proc.stdout, proc.stderr);
 
-      const salidaCrudo = parsearSalidaAgy(proc.stdout);
-      const salidaJson = esClaude ? normalizarSalidaClaude(salidaCrudo) : salidaCrudo;
+      let salidaCrudo = null;
+      let salidaJson = null;
+      let resumenOpencode = null;
+      if (esOpencode) {
+        const eventos = parsearEventosOpencode(proc.stdout);
+        resumenOpencode = resumirEventosOpencode(eventos);
+        salidaJson = normalizarSalidaOpencode(resumenOpencode, proc);
+        const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir });
+        for (const acceso of accesos) {
+          estadoCiclo.accesosFuera.push({ turno: logBase, ...acceso });
+        }
+        if (accesos.length > 0) {
+          log(
+            `r${ronda} ${rol}: ${accesos.length} acceso(s) fuera de la carpeta (${accesos
+              .map((a) => a.herramienta)
+              .join(', ')})`,
+          );
+        }
+      } else {
+        salidaCrudo = parsearSalidaAgy(proc.stdout);
+        salidaJson = esClaude ? normalizarSalidaClaude(salidaCrudo) : salidaCrudo;
+      }
+
       const consumoTurno = extraerConsumo({
         turno: logBase,
         rol: motorCfg,
@@ -1978,9 +2297,10 @@ export async function main() {
         salidaNormalizada: salidaJson,
         duracionMs: Date.now() - inicioTurno,
         costosPorSesion,
+        tokensOpencode: esOpencode ? resumenOpencode.tokens : null,
       });
       estadoCiclo.consumo.push(consumoTurno);
-      const negadas = consumoTurno.accionesNegadas ?? [];
+      const negadas = motorCfg.motor === 'agy' ? (consumoTurno.accionesNegadas ?? []) : [];
       if (negadas.length > 0) {
         log(`r${ronda} ${rol}: acciones negadas por agy: ${resumenAccionesNegadas(negadas)}`);
       }
@@ -2009,6 +2329,14 @@ export async function main() {
         sinCuotaMotor =
           (esError && (salidaCrudo.api_error_status === 429 || REGEX_CUOTA_CLAUDE.test(textoClaude))) ||
           (falloSinJson && REGEX_CUOTA_CLAUDE.test(textoClaude));
+      } else if (esOpencode) {
+        const huboError = resumenOpencode.errores.length > 0;
+        const sinTexto = !resumenOpencode.texto;
+        const textoOpencode = `${resumenOpencode.errores
+          .map((error) => JSON.stringify(error))
+          .join('\n')}\n${proc.combinada}`;
+        sinCuotaMotor =
+          (huboError || (proc.exitCode !== 0 && sinTexto)) && REGEX_CUOTA_OPENCODE.test(textoOpencode);
       } else {
         sinCuotaMotor =
           status !== 'SUCCESS' &&
@@ -2017,7 +2345,10 @@ export async function main() {
       }
       if (sinCuotaMotor) {
         log(`r${ronda} ${rol}: sin cuota`);
-        return { escalado: { codigo: 'SIN_CUOTA', motivo: `cuota agotada en turno del ${rol} (r${ronda})` } };
+        const motivo = esOpencode
+          ? `cuota de NaN/OpenCode agotada en turno del ${rol} (r${ronda})`
+          : `cuota agotada en turno del ${rol} (r${ronda})`;
+        return { escalado: { codigo: 'SIN_CUOTA', motivo } };
       }
 
       if (!esVerificador && status !== 'SUCCESS') {
@@ -2063,7 +2394,7 @@ export async function main() {
         }
       }
 
-      if (!esClaude && negadas.length > 0) {
+      if (motorCfg.motor === 'agy' && negadas.length > 0) {
         const motivo = `acciones negadas por agy en el turno del ${rol} (r${ronda}): ${resumenAccionesNegadas(negadas)}`;
         log(`ESCALADO PERMISO_NEGADO: ${motivo}`);
         return { escalado: { codigo: 'PERMISO_NEGADO', motivo } };
