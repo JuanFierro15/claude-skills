@@ -188,11 +188,14 @@ valida el archivo, escribe `logs/agy-settings.json` antes de cada turno de agy
 - Las `deny` globales siguen activas. Por eso el archivo solo acepta
   `permissions.allow` y `toolPermission`: un `deny` reemplazaría el del
   usuario.
-- Una regla `deny` se escribe `command(regex:(?i).*<comando>.*)`, para que
-  encuentre el comando en cualquier parte de la línea y sin importar
-  mayúsculas (PowerShell no las distingue). Con `command(regex:whoami...)`,
-  agy bloqueó `whoami` pero corrió `hostname; whoami`. Con
-  `command(regex:.*whoami.*)` bloqueó los dos y también `echo $(whoami)`.
+- Una regla `deny` se escribe `command(regex:(?is).*<comando>.*)`, para que
+  encuentre el comando en cualquier parte, sin importar mayúsculas
+  (PowerShell no las distingue) y también en un comando de varias líneas.
+  Con `command(regex:whoami...)`, agy bloqueó `whoami` pero corrió
+  `hostname; whoami`. Con `command(regex:.*whoami.*)` bloqueó los dos y
+  también `echo $(whoami)`. Con `(?i)` solo, corrió `echo uno\nwhoami`,
+  porque `.` no cruza el salto de línea; con `(?is)` lo bloqueó
+  (07-12-2026).
   Una `deny` gana sobre un `allow` exacto: con `command(git push origin main)`
   en `allow`, ese comando igual quedó bloqueado. En turbo, un `deny` no
   cancela el turno ni aparece en `denied_actions`: agy recibe el error
@@ -223,6 +226,12 @@ Cómo armar la lista:
   `[\w ./:=,+'*-]*`: letras, números, espacios y `. / : = , + ' * -`, sin
   `$`, comillas dobles, paréntesis ni separadores. Se comprobó el
   05-12-2026.
+- **La cola va separada del comando por un espacio:**
+  `<comando>( [\w ./:=,+'*-]*)?`. Pegada al comando, la regla lo deja abierto
+  como prefijo: `npx(\.cmd)? eslint[\w ./:=,+'*-]*` acepta `npx eslint-otro`
+  (un paquete cualquiera), `git diff...` acepta `git difftool` y
+  `npm run build...` acepta `npm run build-prod`. Con el espacio, esos se
+  niegan y `npx eslint src/` sigue permitido.
 - Para compartirla entre los bloques de un proyecto, va en
   `planificacion/comun/agy-permisos.json` y cada `ciclo.json` la apunta con
   `"permisosAgy": "../../../../comun/agy-permisos.json"`.
@@ -231,11 +240,11 @@ Cómo armar la lista:
 {
   "permissions": {
     "allow": [
-      "command(regex:npm(\\.cmd)? (test|run (lint|build|test:unit))[\\w ./:=,+'*-]*)",
-      "command(regex:npx(\\.cmd)? (tsc|eslint|prettier|playwright test)[\\w ./:=,+'*-]*)",
-      "command(regex:git (status|diff|log|show|ls-files|rev-parse|grep)[\\w ./:=,+'*-]*)",
-      "command(regex:(rg|ls|cat|head|tail|wc|pwd)[\\w ./:=,+'*-]*)",
-      "command(regex:(Get-Content|Get-ChildItem|Select-String|Test-Path)[\\w ./:=,+'*-]*)"
+      "command(regex:npm(\\.cmd)? (test|run (lint|build|test:unit))( [\\w ./:=,+'*-]*)?)",
+      "command(regex:npx(\\.cmd)? (tsc|eslint|prettier|playwright test)( [\\w ./:=,+'*-]*)?)",
+      "command(regex:git (status|diff|log|show|ls-files|rev-parse|grep)( [\\w ./:=,+'*-]*)?)",
+      "command(regex:(rg|ls|cat|head|tail|wc|pwd)( [\\w ./:=,+'*-]*)?)",
+      "command(regex:(Get-Content|Get-ChildItem|Select-String|Test-Path)( [\\w ./:=,+'*-]*)?)"
     ]
   }
 }
@@ -370,10 +379,12 @@ bloque, más `permisosAgy` (la ruta resuelta del archivo, o `null` sin él):
       trabajo hecho sigue en el árbol: anteponer un `retoma.md` a la
       instrucción que lo diga.
     - Si se acabó el plan de Claude, avisar a Juan.
-  - `PERMISO_NEGADO`: agy intentó una acción fuera de su lista
-    (`permisosAgy`) y canceló el turno en ese punto, aunque respondió
-    `status: SUCCESS` sin texto. El `motivo` dice en qué turno y cuántas
-    acciones; el log del turno en `logs/` muestra qué intentaba. Si el
+  - `PERMISO_NEGADO`: agy intentó una acción fuera de su lista y canceló
+    el turno en ese punto, aunque respondió `status: SUCCESS` sin texto. La
+    lista es la de `permisosAgy` o, sin ese campo, la del `settings.json`
+    global de quien lanza, si tiene `request-review` o `strict`. El `motivo`
+    dice el rol, la ronda, cuántas acciones y sus nombres; el log del turno
+    en `logs/` muestra qué intentaba. Si el
     comando es legítimo, agregarlo a la lista y relanzar con un `retoma.md`
     (el trabajo hecho sigue en el árbol). Si no lo es, revisar la
     instrucción.
@@ -423,12 +434,15 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
   Los cambios de texto de las skills los hace Opus directo, con un commit
   por cambio. Sin `.bak`: el historial está en git.
 - El script tiene sus pruebas en `scripts/ciclo.test.mjs`, y las de los
-  verificadores que aprobaron sus cambios en `scripts/pruebas-verificador/`,
-  `scripts/pruebas-verificador-presupuesto/`,
-  `scripts/pruebas-verificador-reservas/`,
-  `scripts/pruebas-verificador-permisos/` y
-  `scripts/pruebas-verificador-permiso-negado/` (cerca de un minuto cada
-  una). Si se cambia el script, correr las seis. Usan agentes falsos
+  verificadores que aprobaron sus cambios en las carpetas
+  `scripts/pruebas-verificador*/` (una por bloque). Si se cambia el script,
+  correr todas desde la raíz del repositorio de skills (unos 5 minutos):
+
+  ```
+  node --test ciclo-verificado/scripts/ciclo.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  ```
+
+  Usan agentes falsos
   (`scripts/pruebas/agy-falso.mjs` y `claude-falso.mjs`, elegidos con
   `CICLO_AGY` y `CICLO_CLAUDE`); `CICLO_POLL_CUOTA_MS` acorta la espera
   entre lecturas de cuota. Para el presupuesto, `CICLO_ESTADO_CUOTA` apunta a
