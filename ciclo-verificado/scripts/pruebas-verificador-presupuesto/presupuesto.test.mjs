@@ -138,6 +138,7 @@ function correr(env, { agy = [], claude = [], usos, extraEnv = {} }) {
       CICLO_ESTADO_CUOTA: env.estado,
       CICLO_AHORA_MS: String(AHORA),
       CICLO_POLL_CUOTA_MS: '50',
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...(usos ? { AGY_FALSO_USAGE: usoPath } : {}),
       ...extraEnv,
     },

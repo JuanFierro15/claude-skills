@@ -317,9 +317,27 @@ function padreSigueVivo(proceso, finales) {
   return padre !== undefined && padre.inicioMs <= proceso.inicioMs;
 }
 
+// Despues de la ruta del repo solo puede venir un separador de ruta, una comilla,
+// un espacio o el final del texto. Asi `convite` no coincide con `convite-worktrees`
+// ni con `convite2`, aunque sean worktrees hermanos del mismo repo.
+const LIMITES_RUTA_REPO = new Set(['', '/', '"', "'", ' ']);
+
+function comandoNombraRutaDeRepo(comando, repoNormalizado) {
+  if (!repoNormalizado) return false;
+  const texto = normalizarComparacion(comando);
+  let desde = 0;
+  for (;;) {
+    const indice = texto.indexOf(repoNormalizado, desde);
+    if (indice === -1) return false;
+    const siguiente = texto[indice + repoNormalizado.length] ?? '';
+    if (LIMITES_RUTA_REPO.has(siguiente)) return true;
+    desde = indice + 1;
+  }
+}
+
 function esHuerfanoDeEsteRepo(proceso, finales, repoNormalizado) {
   if (padreSigueVivo(proceso, finales)) return false;
-  if (repoNormalizado && normalizarComparacion(proceso.comando).includes(repoNormalizado)) {
+  if (comandoNombraRutaDeRepo(proceso.comando, repoNormalizado)) {
     return true;
   }
   return esNavegadorHeadless(proceso);
@@ -1307,7 +1325,12 @@ while (true) {
 
 // CICLO_PROCESOS_CMD permite sustituir el observador en las pruebas: un .mjs se
 // ejecuta con node y cualquier otro valor se usa tal cual, siempre con la ruta
-// de disparo y el intervalo como argumentos.
+// de disparo y el intervalo como argumentos. El valor `ninguno` apaga el
+// observador: no se arranca ningun proceso y no se cierra nada.
+function observacionProcesosDesactivada() {
+  return process.env.CICLO_PROCESOS_CMD === 'ninguno';
+}
+
 function resolverComandoObservadorProcesos(pollMs, rutaDisparo) {
   const override = process.env.CICLO_PROCESOS_CMD;
   if (override !== undefined && override !== '') {
@@ -1351,6 +1374,17 @@ function esperarConLimite(promesa, limiteMs) {
  * escribe una linea JSON por vuelta. `finalizar` le pide la ultima foto y lo cierra.
  */
 function iniciarObservadorProcesos(pollMs) {
+  if (observacionProcesosDesactivada()) {
+    return {
+      ok: true,
+      desactivado: true,
+      motivo: () => '',
+      vistos: [],
+      finalizar: async () => null,
+      detener: async () => {},
+    };
+  }
+
   contadorObservadores += 1;
   const rutaDisparo = path.join(
     os.tmpdir(),
@@ -2441,6 +2475,9 @@ export async function main() {
   const bloqueDir = path.resolve(argBloque);
   const bloqueNombre = path.basename(bloqueDir);
   const log = (msg) => process.stderr.write(`[ciclo ${bloqueNombre}] ${msg}\n`);
+  if (observacionProcesosDesactivada()) {
+    log('procesos: observacion desactivada (CICLO_PROCESOS_CMD=ninguno)');
+  }
 
   const estadoCiclo = {
     correcciones: 0,
@@ -2646,6 +2683,7 @@ export async function main() {
     const costosPorSesion = new Map();
 
     const cerrarProcesosDeTurno = async ({ observador, raizPid, desdeMs, turno }) => {
+      if (observador?.desactivado) return;
       let finales = null;
       let motivo = observador?.motivo?.() ?? '';
       try {
@@ -2708,6 +2746,9 @@ export async function main() {
       if (esClaude) {
         args = ['-p', promptTurno, '--model', motorCfg.modelo];
         if (motorCfg.effort) args.push('--effort', motorCfg.effort);
+        // Sin --mcp-config, --strict-mcp-config evita que Claude Code arranque
+        // los servidores MCP del usuario, que el turno no necesita.
+        args.push('--strict-mcp-config');
         args.push(
           '--permission-mode',
           'auto',

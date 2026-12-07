@@ -122,6 +122,7 @@ function correr(bloque, escenario, extraEnv = {}) {
       ...process.env,
       CICLO_AGY: RUTA_AGY_FALSO,
       AGY_FALSO_ESCENARIO: escenario,
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...extraEnv,
     },
   });

@@ -331,6 +331,7 @@ function correr(bloque, escenario, extraEnv = {}) {
       CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
       OPENCODE_FALSO_ESCENARIO: escenario,
       CICLO_ESTADO_CUOTA: path.join(path.dirname(bloque), '..', 'estado-cuota', 'cuota.json'),
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...extraEnv,
     },
   });

@@ -75,6 +75,7 @@ function correr(env, { agy = [], claude = [], cwd = env.raiz } = {}) {
       CICLO_CLAUDE: CLAUDE,
       CLAUDE_FALSO_ESCENARIO: escC,
       CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado', 'cuota.json'),
+      CICLO_PROCESOS_CMD: 'ninguno',
     },
   });
   const rp = path.join(env.bloque, 'resultado.json');
@@ -262,7 +263,7 @@ describe('Verificador permisosAgy', () => {
       cwd: env.raiz,
       encoding: 'utf8',
       windowsHide: true,
-      env: { ...process.env, CICLO_AGY: AGY, AGY_FALSO_ESCENARIO: esc, CICLO_ESTADO_CUOTA: path.join(env.raiz, 'e', 'c.json') },
+      env: { ...process.env, CICLO_AGY: AGY, AGY_FALSO_ESCENARIO: esc, CICLO_ESTADO_CUOTA: path.join(env.raiz, 'e', 'c.json'), CICLO_PROCESOS_CMD: 'ninguno' },
     });
     assert.equal(r.status, 0, r.stderr);
     const aj = JSON.parse(fs.readFileSync(env.ajustes, 'utf8'));

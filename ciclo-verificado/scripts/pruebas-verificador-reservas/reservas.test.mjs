@@ -159,6 +159,7 @@ function envCiclo(env, { usos = [usage()], claude = pasosClaudeOk(), extraEnv = 
     CICLO_ESTADO_CUOTA: env.estado,
     CICLO_AHORA_MS: String(AHORA),
     ESPIA_DIR: env.espia,
+    CICLO_PROCESOS_CMD: 'ninguno',
     ...extraEnv,
   };
 }
