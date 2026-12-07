@@ -14,6 +14,24 @@ async function main() {
     return;
   }
 
+  // `auth export --standalone` no consume pasos del escenario: solo informa la key.
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'auth' && argv[1] === 'export' && argv[2] === '--standalone') {
+    fs.appendFileSync(
+      `${escenarioPath}.auth.jsonl`,
+      `${JSON.stringify({ argv, cwd: process.cwd() })}\n`,
+      'utf8',
+    );
+    const contenido = process.env.OPENCODE_FALSO_AUTH;
+    if (contenido === undefined) {
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(contenido);
+    process.exitCode = 0;
+    return;
+  }
+
   let pasos;
   try {
     pasos = JSON.parse(fs.readFileSync(escenarioPath, 'utf8'));

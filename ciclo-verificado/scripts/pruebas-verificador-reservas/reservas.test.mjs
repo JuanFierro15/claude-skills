@@ -407,6 +407,7 @@ describe('V-C3/C7 reserva durante el ciclo', () => {
       'presupuestoGemini',
       'permisosAgy',
       'accesosFuera',
+      'cupoNan',
     ]);
     assert.deepEqual(Object.keys(r.resultado.presupuestoGemini), [
       'presupuestoDia',
@@ -739,6 +740,7 @@ describe('V-C8 --presupuesto', () => {
           AGY_FALSO_ESCENARIO: escenario,
           AGY_FALSO_USAGE: usagePath,
           CICLO_ESTADO_CUOTA: estado,
+          CICLO_CUPO_NAN: path.join(raiz, 'sin-cupo-nan.json'),
           CICLO_AHORA_MS: String(AHORA),
         },
       });
@@ -767,6 +769,7 @@ describe('V-C8 --presupuesto', () => {
       'disponible',
       'usarRespaldo',
       'motivo',
+      'cupoNan',
     ]);
     assert.equal(r.salida.costoEstimado, 0.02);
     assert.equal(r.salida.reserva, 0.15);
