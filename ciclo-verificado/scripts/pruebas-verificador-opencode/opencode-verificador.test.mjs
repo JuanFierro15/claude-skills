@@ -171,15 +171,17 @@ describe('V-o. auditarAccesosOpencode (C10)', () => {
     assert.deepEqual(accesos, []);
   });
 
-  test('una ruta con .. que sale del repo y vuelve a entrar se marca (conservador)', () => {
+  // Actualizado en el bloque o1b: la auditoria ahora normaliza los `..` de las
+  // rutas absolutas (C3), asi que una ruta que escapa del repo si se marca.
+  test('una ruta con .. se normaliza antes de comparar: la que sale se marca y la que vuelve no', () => {
     const accesos = auditar([
       eventoHerramienta('s', 'read', { filePath: 'C:\\Trabajo\\Repo\\src\\a.js' }),
       eventoHerramienta('s', 'read', { path: '/c/TRABAJO/repo/../repo/src/b.js' }),
-      // El prefijo de cadena no resuelve ..: un filePath con .. escapando queda sin marcar.
-      // Lo tapa la regla deny de OPENCODE_CONFIG_CONTENT y su Permission denied. No bloquea.
       eventoHerramienta('s', 'read', { filePath: 'C:/trabajo/repo/../../otra/robo.txt' }),
     ]);
-    assert.deepEqual(accesos, []);
+    assert.deepEqual(accesos, [
+      { herramienta: 'read', detalle: 'C:/trabajo/repo/../../otra/robo.txt', negado: false },
+    ]);
   });
 
   test('subcarpetas del repo con prefijo parecido pero distinto de carpeta se marcan', () => {

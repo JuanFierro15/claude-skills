@@ -1252,6 +1252,15 @@ function tieneSegmentoPadre(token) {
   return /(^|[\\/])\.\.([\\/]|$)/.test(token);
 }
 
+// Resuelve los `..` de una ruta absoluta ya normalizada a la forma de la
+// plataforma, sin cambiar de unidad ni de raiz.
+function resolverRutaAbsoluta(ruta) {
+  if (/^[a-zA-Z]:[\\/]/.test(ruta) || /^[a-zA-Z]:$/.test(ruta) || ruta.startsWith('\\\\')) {
+    return path.win32.normalize(ruta);
+  }
+  return path.resolve(ruta);
+}
+
 // Convierte un token a ruta absoluta (o la deja absoluta) tomando `base` como cwd.
 function rutaDesdeToken(token, base) {
   let limpio = token.replace(/^["']+|["']+$/g, '');
@@ -1261,9 +1270,9 @@ function rutaDesdeToken(token, base) {
   }
   const unidad = /^\/([a-zA-Z])(?:\/|$)/.exec(limpio);
   if (unidad) {
-    return `${unidad[1].toUpperCase()}:${limpio.slice(2) || '/'}`;
+    return resolverRutaAbsoluta(`${unidad[1].toUpperCase()}:${limpio.slice(2) || '/'}`);
   }
-  if (pareceRutaAbsoluta(limpio)) return limpio;
+  if (pareceRutaAbsoluta(limpio)) return resolverRutaAbsoluta(limpio);
   return path.resolve(base, limpio);
 }
 
@@ -2334,7 +2343,7 @@ export async function main() {
         const sinTexto = !resumenOpencode.texto;
         const textoOpencode = `${resumenOpencode.errores
           .map((error) => JSON.stringify(error))
-          .join('\n')}\n${proc.combinada}`;
+          .join('\n')}\n${proc.stderr}`;
         sinCuotaMotor =
           (huboError || (proc.exitCode !== 0 && sinTexto)) && REGEX_CUOTA_OPENCODE.test(textoOpencode);
       } else {

@@ -4079,6 +4079,30 @@ describe('opencode: C10 auditarAccesosOpencode', () => {
     assert.equal(accesos.every((a) => a.negado === false), true);
   });
 
+  test('marca rutas absolutas con .. que salen y no las que se resuelven dentro', () => {
+    const repo = REPO.replace(/\//g, path.sep);
+    const repoBarras = REPO.replace(/\//g, '\\');
+    const bloque = BLOQUE.replace(/\//g, path.sep);
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: `${REPO}/../../otra/x.txt` }),
+      eventoHerramienta('s', 'read', { path: `${repoBarras}\\..\\..\\otra\\x.txt` }),
+      eventoHerramienta('s', 'read', { filePath: `${REPO}/src/../a.js` }),
+      eventoHerramienta('s', 'read', { path: `${bloque}/sub/../instruccion.md` }),
+      eventoHerramienta('s', 'shell', { command: `cat ${REPO}/../x.txt` }),
+      eventoHerramienta('s', 'shell', { command: `cat ${repo}/src/../a.js` }),
+      eventoHerramienta('s', 'read', { filePath: '/c/trabajo/repo/../../otra/x.txt' }),
+    ]);
+    assert.deepEqual(
+      accesos.map((a) => a.detalle),
+      [
+        `${REPO}/../../otra/x.txt`,
+        `${repoBarras}\\..\\..\\otra\\x.txt`,
+        `cat ${REPO}/../x.txt`,
+        '/c/trabajo/repo/../../otra/x.txt',
+      ],
+    );
+  });
+
   test('marca toda llamada con Permission denied con negado true', () => {
     const accesos = auditar([
       eventoHerramienta('s', 'shell', { command: 'git push' }, { status: 'error', error: 'Permission denied: git push' }),
@@ -4338,6 +4362,53 @@ describe('opencode: C9 y C13e escalados', () => {
     assert.equal(res.resultado.estado, 'ESCALADO');
     assert.equal(res.resultado.codigo, 'TIEMPO_AGOTADO');
     assert.equal(res.resultado.motivo, 'el turno del implementador supero el limite de 55 minutos');
+  });
+});
+
+describe('opencode: cuota lee solo eventos de error y stderr', () => {
+  test('C1: un error sin palabras de cuota y una salida de herramienta con 429 no escalan SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.salida = [
+      { type: 'error', sessionID: 'ses-i0', error: { name: 'ContextOverflow', message: 'context window too large' } },
+      eventoHerramienta('ses-i0', 'read', { filePath: 'src/app.js' }, { output: 'quota exceeded 429' }),
+      eventoTexto('ses-i0', 'listo'),
+      eventoPaso('ses-i0'),
+    ];
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.consumo[0].estado, 'ERROR');
+  });
+
+  test('C2: codigo distinto de 0, sin texto y rate limit solo en una salida de herramienta no escala SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = {
+      escribir: { 'src/app.js': 'ok\n' },
+      salida: [eventoHerramienta('ses-i0', 'shell', { command: 'npm run pruebas' }, { output: 'rate limit' })],
+      codigoSalida: 1,
+    };
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.consumo[0].estado, 'ERROR');
+  });
+
+  test('C2: un evento de error que dice quota escala SIN_CUOTA con el motivo exacto', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salida: [eventoError('ses-i0', 'quota agotada')] }],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
   });
 });
 
