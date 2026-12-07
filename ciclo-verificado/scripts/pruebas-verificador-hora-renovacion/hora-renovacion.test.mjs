@@ -212,7 +212,7 @@ describe('o7: validacion de horaRenovacionUtc (C5)', () => {
         const ruta = escribirCupoNan(temp, { ...CUPO_NAN, horaRenovacionUtc: valor });
         const leido = conRutaCupo(ruta, () => leerConfiguracionCupoNan());
         assert.equal(leido.ok, false, `valor ${JSON.stringify(valor)}`);
-        assert.match(leido.motivo, /configuracion invalida/);
+        assert.equal(leido.motivo, 'cupo NaN: configuracion invalida (horaRenovacionUtc)');
       } finally {
         fs.rmSync(temp, { recursive: true, force: true });
       }
