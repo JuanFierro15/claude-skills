@@ -15,6 +15,8 @@ const RESERVA_REVISION_DEFECTO = 0.15;
 const COSTO_ESTIMADO_BLOQUE_DEFECTO = 0.02;
 const MOTIVO_RESERVA_INVALIDA = 'configuracion: reservaRevision debe ser un numero > 0 y < 1';
 const MOTIVO_COSTO_INVALIDO = 'configuracion: costoEstimadoBloque debe ser un numero > 0 y < 1';
+const TOOL_PERMISSION_AGY_DEFECTO = 'request-review';
+const TOOL_PERMISSIONS_AGY = [TOOL_PERMISSION_AGY_DEFECTO, 'strict'];
 const MS_POR_DIA = 86400000;
 const CANDADO_REINTENTO_MS = 50;
 const CANDADO_EXPIRA_MS = 10000;
@@ -200,35 +202,38 @@ function encontrarFinObjetoJson(texto, inicio) {
 }
 
 /**
- * Parsea la salida de stdout de agy intentando primero todo el texto y luego
- * el ultimo bloque que empiece con `{` y parsee como objeto JSON.
+ * Busca en `texto` el ultimo objeto JSON valido y devuelve tambien donde empieza
+ * y termina, para poder separar lo que queda fuera de el.
  */
-export function parsearSalidaAgy(stdout) {
-  if (typeof stdout !== 'string') return null;
-  const limpio = stdout.trim();
+function ultimoObjetoJsonConSpan(texto) {
+  if (typeof texto !== 'string') return null;
+  const limpio = texto.trim();
   if (!limpio) return null;
 
   try {
     const directo = JSON.parse(limpio);
-    if (esObjetoPlano(directo)) return directo;
+    if (esObjetoPlano(directo)) {
+      const inicio = texto.indexOf(limpio);
+      return { objeto: directo, inicio, fin: inicio + limpio.length - 1 };
+    }
   } catch {
     // Seguir buscando el ultimo bloque JSON
   }
 
   let ultimo = null;
   let i = 0;
-  while (i < stdout.length) {
-    if (stdout[i] !== '{') {
+  while (i < texto.length) {
+    if (texto[i] !== '{') {
       i += 1;
       continue;
     }
-    const fin = encontrarFinObjetoJson(stdout, i);
+    const fin = encontrarFinObjetoJson(texto, i);
     if (fin !== -1) {
-      const candidato = stdout.slice(i, fin + 1);
+      const candidato = texto.slice(i, fin + 1);
       try {
         const parsed = JSON.parse(candidato);
         if (esObjetoPlano(parsed)) {
-          ultimo = parsed;
+          ultimo = { objeto: parsed, inicio: i, fin };
           i = fin + 1;
           continue;
         }
@@ -239,6 +244,14 @@ export function parsearSalidaAgy(stdout) {
     i += 1;
   }
   return ultimo;
+}
+
+/**
+ * Parsea la salida de stdout de agy intentando primero todo el texto y luego
+ * el ultimo bloque que empiece con `{` y parsee como objeto JSON.
+ */
+export function parsearSalidaAgy(stdout) {
+  return ultimoObjetoJsonConSpan(stdout)?.objeto ?? null;
 }
 
 function extraerObjetoVeredicto(salidaAgy) {
@@ -598,6 +611,67 @@ function parsearRespaldo(valor) {
   return { ok: true, par };
 }
 
+// Las rutas relativas de permisosAgy cuelgan de la carpeta del bloque.
+function resolverRutaPermisosAgy(valor, bloqueDir) {
+  return typeof valor === 'string' && valor.trim().length > 0 ? path.resolve(bloqueDir, valor) : null;
+}
+
+// Ruta declarada en ciclo.json, para que resultado.json la traiga aunque la configuracion falle.
+function leerRutaPermisosAgy(bloqueDir) {
+  try {
+    const cfg = JSON.parse(quitarBom(fs.readFileSync(path.join(bloqueDir, 'ciclo.json'), 'utf8')));
+    return resolverRutaPermisosAgy(cfg?.permisosAgy, bloqueDir);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Valida el archivo de `permisosAgy` y devuelve las claves de settings.json que recibe agy.
+ * Solo se aceptan permissions.allow y toolPermission: cualquier otra clave (por ejemplo
+ * permissions.deny) reemplazaria ajustes globales del usuario.
+ */
+function parsearPermisosAgy(valor, bloqueDir) {
+  const fallo = (motivo) => ({ ok: false, motivo: `configuracion: ${motivo}` });
+  const ruta = resolverRutaPermisosAgy(valor, bloqueDir);
+  if (ruta === null) return fallo('permisosAgy debe ser la ruta de un archivo JSON');
+  if (!fs.existsSync(ruta) || !fs.statSync(ruta).isFile()) {
+    return fallo(`permisosAgy no es un archivo: ${ruta}`);
+  }
+
+  let datos;
+  try {
+    datos = JSON.parse(quitarBom(fs.readFileSync(ruta, 'utf8')));
+  } catch (err) {
+    return fallo(`permisosAgy no es JSON valido: ${err.message}`);
+  }
+
+  const allow = datos?.permissions?.allow;
+  if (
+    !esObjetoPlano(datos) ||
+    !esObjetoPlano(datos.permissions) ||
+    !Array.isArray(allow) ||
+    allow.length === 0 ||
+    allow.some((p) => typeof p !== 'string' || p.trim().length === 0)
+  ) {
+    return fallo('permisosAgy debe tener permissions.allow con al menos un texto');
+  }
+  if (Object.hasOwn(datos, 'toolPermission') && !TOOL_PERMISSIONS_AGY.includes(datos.toolPermission)) {
+    return fallo('permisosAgy.toolPermission debe ser request-review o strict');
+  }
+  const sobrantes = [
+    ...Object.keys(datos).filter((clave) => clave !== 'permissions' && clave !== 'toolPermission'),
+    ...Object.keys(datos.permissions)
+      .filter((clave) => clave !== 'allow')
+      .map((clave) => `permissions.${clave}`),
+  ];
+  if (sobrantes.length > 0) return fallo(`permisosAgy no acepta la clave ${sobrantes[0]}`);
+
+  // toolPermission va siempre: con always-proceed global la lista no restringiria nada.
+  const toolPermission = datos.toolPermission ?? TOOL_PERMISSION_AGY_DEFECTO;
+  return { ok: true, ruta, ajustes: { toolPermission, permissions: { allow: [...allow] } } };
+}
+
 function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
   const archivos = ['ciclo.json', 'instruccion.md', 'criterios.md'];
   for (const nombre of archivos) {
@@ -720,6 +794,15 @@ function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
     ignorar = cfg.ignorar;
   }
 
+  let permisosAgy = null;
+  let ajustesAgy = null;
+  if (cfg.permisosAgy !== undefined) {
+    const parseado = parsearPermisosAgy(cfg.permisosAgy, bloqueDir);
+    if (!parseado.ok) return { ok: false, motivo: parseado.motivo };
+    permisosAgy = parseado.ruta;
+    ajustesAgy = parseado.ajustes;
+  }
+
   const instruccionCruda = fs.readFileSync(path.join(bloqueDir, 'instruccion.md'), 'utf8');
   if (!quitarBom(instruccionCruda).trimStart().startsWith('[MODO EJECUTOR]')) {
     return { ok: false, motivo: 'configuracion: instruccion.md no empieza con [MODO EJECUTOR]' };
@@ -777,6 +860,8 @@ function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
       esperaCuotaMaxMinutos,
       permitidos: cfg.permitidos,
       ignorar,
+      permisosAgy,
+      ajustesAgy,
       pruebasVerificador,
       comandoPrueba: cfg.comandoPrueba,
       maxCorrecciones,
@@ -1074,7 +1159,35 @@ function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, dura
     tokensSalida: numeroOnull(fuenteSalida.output_tokens),
     costoUsd,
     duracionSegundos: Math.round(duracionMs / 100) / 10,
+    accionesNegadas: esClaude ? null : copiarAccionesNegadas(salidaCrudo),
   };
+}
+
+function copiarAccionesNegadas(salidaAgy) {
+  return Array.isArray(salidaAgy?.denied_actions) ? structuredClone(salidaAgy.denied_actions) : [];
+}
+
+function nombreAccionNegada(accion) {
+  const nombre = [accion?.display_name, accion?.action].find((v) => typeof v === 'string' && v.length > 0);
+  return nombre ?? '?';
+}
+
+function resumenAccionesNegadas(negadas) {
+  return `${negadas.length} (${negadas.map(nombreAccionNegada).join(', ')})`;
+}
+
+// Los comandos negados son texto libre: no deben leerse como un mensaje de cuota.
+// Solo se excluye el contenido de `denied_actions`; el resto del stdout sigue contando.
+export function textoParaCuotaAgy(stdout, stderr, salidaAgy) {
+  const texto = typeof stdout === 'string' ? stdout : '';
+  const error = typeof stderr === 'string' ? stderr : '';
+  if (!esObjetoPlano(salidaAgy) || !Object.hasOwn(salidaAgy, 'denied_actions')) return `${texto}\n${error}`;
+  const { denied_actions: _negadas, ...resto } = salidaAgy;
+  const restoJson = JSON.stringify(resto);
+  const ubicado = ultimoObjetoJsonConSpan(texto);
+  if (!ubicado) return `${texto}\n${restoJson}\n${error}`;
+  const exterior = `${texto.slice(0, ubicado.inicio)}\n${texto.slice(ubicado.fin + 1)}`;
+  return `${exterior}\n${restoJson}\n${error}`;
 }
 
 /**
@@ -1590,6 +1703,7 @@ export async function main() {
       modelos: null,
       parUsado: null,
       presupuestoGemini: null,
+      permisosAgy: null,
     };
     process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
     escribirYFinalizar({ bloqueDir: null, resultado: res, exitCode: 2 });
@@ -1615,6 +1729,7 @@ export async function main() {
     modelos: null,
     parUsado: null,
     presupuestoGemini: null,
+    permisosAgy: leerRutaPermisosAgy(bloqueDir),
   };
 
   let usaAgy = false;
@@ -1642,6 +1757,7 @@ export async function main() {
     modelos: estadoCiclo.modelos,
     parUsado: estadoCiclo.parUsado,
     presupuestoGemini: estadoCiclo.presupuestoGemini,
+    permisosAgy: estadoCiclo.permisosAgy,
   });
 
   const fraccionesGemini = (lectura) =>
@@ -1687,6 +1803,7 @@ export async function main() {
   const cfg = validacion.config;
   estadoCiclo.modelos = etiquetasPar(cfg);
   estadoCiclo.parUsado = 'principal';
+  estadoCiclo.permisosAgy = cfg.permisosAgy;
   usaAgy = cfg.implementador.motor === 'agy' || cfg.verificador.motor === 'agy';
 
   try {
@@ -1731,6 +1848,7 @@ export async function main() {
     const rutaInstruccion = path.join(bloqueDir, 'instruccion.md');
     const rutaCriterios = path.join(bloqueDir, 'criterios.md');
     const rutaVerificacion = path.join(bloqueDir, 'verificacion.md');
+    const rutaAjustesAgy = path.join(logsDir, 'agy-settings.json');
 
     const promptVerificadorR0 = `[MODO EJECUTOR] Lee el archivo ${rutaVerificacion} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`;
 
@@ -1842,6 +1960,13 @@ export async function main() {
         ];
         if (conversacionId) args.push('--conversation', conversacionId);
         if (esVerificador) args.push('--json-schema', RUTA_ESQUEMA_VEREDICTO);
+        if (cfg.permisosAgy) {
+          // Va como archivo y no en linea (en Windows un JSON en un argumento se puede danar),
+          // y se reescribe antes de cada turno por si un agente lo cambio o lo borro.
+          fs.mkdirSync(logsDir, { recursive: true });
+          fs.writeFileSync(rutaAjustesAgy, `${JSON.stringify(cfg.ajustesAgy, null, 2)}\n`, 'utf8');
+          args.push('--settings', rutaAjustesAgy);
+        }
       }
 
       const inicioTurno = Date.now();
@@ -1863,17 +1988,20 @@ export async function main() {
 
       const salidaCrudo = parsearSalidaAgy(proc.stdout);
       const salidaJson = esClaude ? normalizarSalidaClaude(salidaCrudo) : salidaCrudo;
-      estadoCiclo.consumo.push(
-        extraerConsumo({
-          turno: logBase,
-          rol: motorCfg,
-          proc,
-          salidaCrudo,
-          salidaNormalizada: salidaJson,
-          duracionMs: Date.now() - inicioTurno,
-          costosPorSesion,
-        }),
-      );
+      const consumoTurno = extraerConsumo({
+        turno: logBase,
+        rol: motorCfg,
+        proc,
+        salidaCrudo,
+        salidaNormalizada: salidaJson,
+        duracionMs: Date.now() - inicioTurno,
+        costosPorSesion,
+      });
+      estadoCiclo.consumo.push(consumoTurno);
+      const negadas = consumoTurno.accionesNegadas ?? [];
+      if (negadas.length > 0) {
+        log(`r${ronda} ${rol}: acciones negadas por agy: ${resumenAccionesNegadas(negadas)}`);
+      }
 
       if (proc.timedOut) {
         log(`r${ronda} ${rol}: tiempo agotado`);
@@ -1901,7 +2029,9 @@ export async function main() {
           (falloSinJson && REGEX_CUOTA_CLAUDE.test(textoClaude));
       } else {
         sinCuotaMotor =
-          status !== 'SUCCESS' && (salidaJson !== null || falloSinJson) && REGEX_CUOTA.test(textoCompleto);
+          status !== 'SUCCESS' &&
+          (salidaJson !== null || falloSinJson) &&
+          REGEX_CUOTA.test(textoParaCuotaAgy(proc.stdout, proc.stderr, salidaCrudo));
       }
       if (sinCuotaMotor) {
         log(`r${ronda} ${rol}: sin cuota`);
@@ -1949,6 +2079,12 @@ export async function main() {
           log(`r${ronda} ${rol}: ${motivo}`);
           return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
         }
+      }
+
+      if (!esClaude && negadas.length > 0) {
+        const motivo = `acciones negadas por agy en el turno del ${rol} (r${ronda}): ${resumenAccionesNegadas(negadas)}`;
+        log(`ESCALADO PERMISO_NEGADO: ${motivo}`);
+        return { escalado: { codigo: 'PERMISO_NEGADO', motivo } };
       }
 
       log(`r${ronda} ${rol}: fin (${cambios.length} archivos cambiados)`);
