@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const MARCADOR_BORRADO = '<borrado>';
 const REGEX_CUOTA = /quota|cuota|RESOURCE_EXHAUSTED|rate.?limit/i;
 const REGEX_CUOTA_CLAUDE = /usage limit|hit your limit|limit reached|rate.?limit|quota/i;
-const REGEX_CUOTA_OPENCODE = /429|quota|rate.?limit|insufficient|exceeded/i;
+const REGEX_CUOTA_OPENCODE =
+  /\b429\b|too many requests|rate.?limit|usage.?limit|quota|insufficient[_ -]?(balance|credits?|funds)/i;
 const REGEX_CRITERIO_ID = /^\s*-\s+(C\d+):/;
 const EFFORTS_CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CUOTA_MINIMA_DEFECTO = 0.1;
@@ -785,10 +786,16 @@ function etiquetasPar(par) {
   };
 }
 
+// En opencode lo que va desde el `#` es la variante: el modelo es el mismo.
+function modeloComparable({ motor, modelo }) {
+  const enMinusculas = modelo.toLowerCase();
+  return motor === 'opencode' ? enMinusculas.split('#')[0] : enMinusculas;
+}
+
 function mismoModelo({ implementador, verificador }) {
   return (
     implementador.motor === verificador.motor &&
-    implementador.modelo.toLowerCase() === verificador.modelo.toLowerCase()
+    modeloComparable(implementador) === modeloComparable(verificador)
   );
 }
 
@@ -2095,6 +2102,20 @@ export function parsearSalidaOpencode(stdout) {
   return resumirEventosOpencode(parsearEventosOpencode(stdout));
 }
 
+/**
+ * Decide si un turno de opencode se corto por cuota. Solo mira el contenido de
+ * cada error y el stderr: los metadatos del evento (timestamp, sessionID) traen
+ * numeros que se confunden con un 429.
+ */
+export function sinCuotaOpencode({ errores, texto, stderr, exitCode }) {
+  if (errores.length === 0 && !(exitCode !== 0 && !texto)) return false;
+  const contenidos = errores
+    .flatMap((evento) => [evento.error, evento.part?.error])
+    .filter((valor) => valor !== undefined && valor !== null)
+    .map((valor) => (typeof valor === 'string' ? valor : JSON.stringify(valor)));
+  return REGEX_CUOTA_OPENCODE.test([...contenidos, stderr ?? ''].join('\n'));
+}
+
 function normalizarSalidaOpencode(resumen, proc) {
   return {
     status: proc.exitCode === 0 && resumen.errores.length === 0 ? 'SUCCESS' : 'ERROR',
@@ -2166,27 +2187,45 @@ function rutaDeInputFuera(valor, alcance) {
   return !rutaPermitida(absoluta, alcance);
 }
 
-function comandoSaleDelRepo(comando, alcance) {
-  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
-  const tokens = (comando.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [])
-    .map((token) => token.replace(/^["']+|["']+$/g, ''))
+function quitarComillasExtremas(texto) {
+  return texto.replace(/^["']+|["']+$/g, '');
+}
+
+// Palabras de un comando: se separan en espacios, `;`, `&`, `|` y redirecciones,
+// salvo dentro de comillas, y pierden las comillas.
+function tokensDeComando(comando) {
+  return (comando.match(/(?:"[^"]*"|'[^']*'|[^\s;&|<>"']|["'])+/g) ?? [])
+    .map((palabra) =>
+      quitarComillasExtremas(palabra.replace(/"([^"]*)"|'([^']*)'/g, (_, dobles, simples) => dobles ?? simples)),
+    )
     .filter((token) => token.length > 0);
+}
+
+// `base` es la carpeta donde corre el comando.
+function comandoSaleDelRepo(comando, alcance, base) {
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  const fuera = (ruta) => {
+    // El dispositivo nulo no es un acceso (`2>/dev/null`).
+    if (ruta === '/dev/null') return false;
+    const absoluta = rutaDesdeToken(ruta, base);
+    return absoluta !== null && !rutaPermitida(absoluta, alcance);
+  };
+  const nombraFuera = (ruta) => (pareceRutaAbsoluta(ruta) || tieneSegmentoPadre(ruta)) && fuera(ruta);
+  const tokens = tokensDeComando(comando);
   for (let i = 0; i < tokens.length; i += 1) {
     let token = tokens[i];
-    const trasC = i > 0 && tokens[i - 1] === '-C';
-    if (trasC) {
-      const absoluta = rutaDesdeToken(token, alcance.repo);
-      if (absoluta !== null && !rutaPermitida(absoluta, alcance)) return true;
+    if (i > 0 && tokens[i - 1] === '-C') {
+      if (fuera(token)) return true;
       continue;
     }
     if (token.startsWith('-')) {
+      // `-C<ruta>` pegado vale como `-C <ruta>`.
+      if (token.startsWith('-C') && nombraFuera(token.slice(2))) return true;
       const igual = token.indexOf('=');
       if (igual === -1) continue;
-      token = token.slice(igual + 1);
+      token = quitarComillasExtremas(token.slice(igual + 1));
     }
-    if (!pareceRutaAbsoluta(token) && !tieneSegmentoPadre(token)) continue;
-    const absoluta = rutaDesdeToken(token, alcance.repo);
-    if (absoluta !== null && !rutaPermitida(absoluta, alcance)) return true;
+    if (nombraFuera(token)) return true;
   }
   return false;
 }
@@ -2221,7 +2260,10 @@ export function auditarAccesosOpencode(eventos, { repo, bloqueDir } = {}) {
     const esTerminal = herramienta === 'shell' || herramienta === 'bash';
     const rutaFuera =
       rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
-    const comandoFuera = esTerminal && comandoSaleDelRepo(input.command, alcance);
+    const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
+    const base = (workdir && rutaDesdeToken(workdir, repo)) || repo;
+    const comandoFuera =
+      esTerminal && (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepo(input.command, alcance, base));
     if (esWeb || rutaFuera || comandoFuera || negado) {
       accesos.push({ herramienta, detalle, negado });
     }
@@ -3026,7 +3068,7 @@ export async function main() {
           log(`uso el par principal: ${motivo}`);
         }
       }
-    } else if (usaAgy) {
+    } else if (usaAgy && !cfg.respaldo) {
       log('sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini');
     }
 
@@ -3336,13 +3378,12 @@ export async function main() {
           (esError && (salidaCrudo.api_error_status === 429 || REGEX_CUOTA_CLAUDE.test(textoClaude))) ||
           (falloSinJson && REGEX_CUOTA_CLAUDE.test(textoClaude));
       } else if (esOpencode) {
-        const huboError = resumenOpencode.errores.length > 0;
-        const sinTexto = !resumenOpencode.texto;
-        const textoOpencode = `${resumenOpencode.errores
-          .map((error) => JSON.stringify(error))
-          .join('\n')}\n${proc.stderr}`;
-        sinCuotaMotor =
-          (huboError || (proc.exitCode !== 0 && sinTexto)) && REGEX_CUOTA_OPENCODE.test(textoOpencode);
+        sinCuotaMotor = sinCuotaOpencode({
+          errores: resumenOpencode.errores,
+          texto: resumenOpencode.texto,
+          stderr: proc.stderr,
+          exitCode: proc.exitCode,
+        });
       } else {
         sinCuotaMotor =
           status !== 'SUCCESS' &&

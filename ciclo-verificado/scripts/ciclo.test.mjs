@@ -30,6 +30,7 @@ import {
   parsearSalidaOpencode,
   resolverPollProcesosMs,
   auditarAccesosOpencode,
+  sinCuotaOpencode,
   textoParaCuotaAgy,
   validarVeredicto,
   validarVeredictoParcial,
@@ -2816,6 +2817,7 @@ function ejecutarCicloAsync(bloqueDir, escenarioPath, extraEnv = {}) {
         CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
         AGY_FALSO_ESCENARIO: escenarioPath,
         CICLO_PROCESOS_CMD: 'ninguno',
+        CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
         ...extraEnv,
       },
     });
@@ -4901,6 +4903,7 @@ function ejecutarCicloConHijo(bloqueDir, escenarioPath, extraEnv = {}) {
       CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
       AGY_FALSO_ESCENARIO: escenarioPath,
       CICLO_PROCESOS_CMD: 'ninguno',
+      CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
       ...extraEnv,
     },
   });
@@ -5335,6 +5338,7 @@ function ejecutarCicloAsyncConCupo(bloqueDir, escenarioPath, extraEnv = {}) {
         CICLO_AGY: RUTA_AGY_FALSO,
         AGY_FALSO_ESCENARIO: escenarioPath,
         CICLO_ESTADO_CUOTA: rutaEstadoPrueba(path.dirname(escenarioPath)),
+        CICLO_PROCESOS_CMD: 'ninguno',
         CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
         ...extraEnv,
       },
@@ -6134,5 +6138,182 @@ describe('cupo NaN: C10 opencode-falso auth export', () => {
     assert.equal(res.status, 1);
     assert.equal(res.stdout, '');
     assert.equal(res.log.length, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Revision del PR #4: cuota, auditoria, par con variantes y log del par mixto
+// ---------------------------------------------------------------------------
+
+const TIMESTAMP_CON_429 = 1765139429000;
+
+function errorOpencode(error, extras = {}) {
+  return { type: 'error', timestamp: TIMESTAMP_CON_429, sessionID: 'ses-q', error, ...extras };
+}
+
+describe('PR4: cuota agotada de OpenCode', () => {
+  const decidir = ({ errores = [], texto = null, stderr = '', exitCode = 1 }) =>
+    sinCuotaOpencode({ errores, texto, stderr, exitCode });
+
+  test('C1: sinCuotaOpencode no confunde errores ajenos ni los metadatos del evento', () => {
+    const casos = [
+      errorOpencode({ message: 'connection reset' }),
+      errorOpencode({ message: 'maximum context length exceeded' }),
+      errorOpencode({ message: 'Headers Timeout Exceeded' }),
+      errorOpencode({ message: 'insufficient permissions' }),
+      errorOpencode({ message: 'socket hang up' }, { sessionID: 'ses-429x' }),
+    ];
+    for (const evento of casos) {
+      assert.equal(decidir({ errores: [evento] }), false, JSON.stringify(evento));
+    }
+    assert.equal(decidir({ stderr: 'connect ECONNREFUSED 127.0.0.1:54291' }), false);
+  });
+
+  test('C2: sinCuotaOpencode reconoce cada forma de cuota agotada', () => {
+    const casos = [
+      errorOpencode({ message: '429 Too Many Requests' }),
+      errorOpencode({ message: 'Rate limit exceeded' }),
+      errorOpencode({ message: 'You exceeded your current quota' }),
+      errorOpencode({ type: 'insufficient_quota' }),
+      errorOpencode({ message: 'insufficient balance' }),
+      errorOpencode({ message: 'usage limit reached' }),
+      errorOpencode('quota exceeded'),
+      eventoError('ses-q', 'quota exceeded'),
+    ];
+    for (const evento of casos) {
+      assert.equal(decidir({ errores: [evento] }), true, JSON.stringify(evento));
+    }
+    assert.equal(decidir({ stderr: 'HTTP 429' }), true);
+    assert.equal(decidir({ errores: [errorOpencode({ message: 'otro' }), casos[0]] }), true);
+  });
+
+  test('C2: sin evento de error, el stderr solo cuenta con codigo distinto de 0 y sin texto', () => {
+    assert.equal(decidir({ stderr: 'HTTP 429', exitCode: 0 }), false);
+    assert.equal(decidir({ stderr: 'HTTP 429', texto: 'listo' }), false);
+  });
+
+  test('C1 E2E: un error ajeno con timestamp que contiene 429 no termina en SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        {
+          escribir: { 'src/app.js': 'ok\n' },
+          salida: [errorOpencode({ type: 'unknown', message: 'connection reset' })],
+          codigoSalida: 1,
+        },
+        pasoOpencodeVerif(hacerVeredicto('APROBADO')),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('C2 E2E: un 429 en el error del evento escala SIN_CUOTA con el motivo exacto', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salida: [errorOpencode({ message: '429 Too Many Requests' })], codigoSalida: 1 }],
+    });
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA', res.stderr);
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
+    assert.equal(res.llamadasOpencode.length, 1);
+  });
+});
+
+describe('PR4: auditoria de comandos de OpenCode', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/3-bloque';
+  const detalles = (input) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', input)], { repo: REPO, bloqueDir: BLOQUE }).map(
+      (a) => a.detalle,
+    );
+
+  test('C3: un workdir fuera registra el acceso aunque el comando no nombre rutas', () => {
+    assert.deepEqual(detalles({ command: 'cat secreto.txt', workdir: 'C:/otra' }), ['cat secreto.txt']);
+    assert.deepEqual(detalles({ command: 'git status', workdir: '..' }), ['git status']);
+    for (const workdir of [REPO, `${REPO}/a`, 'a', BLOQUE]) {
+      assert.deepEqual(detalles({ command: 'git status', workdir }), [], workdir);
+    }
+  });
+
+  test('C4: las rutas relativas del comando se resuelven contra el workdir', () => {
+    for (const workdir of [`${REPO}/a`, 'a']) {
+      assert.deepEqual(detalles({ command: 'cat ../x.txt', workdir }), [], workdir);
+      assert.deepEqual(detalles({ command: 'cat ../../x.txt', workdir }), ['cat ../../x.txt'], workdir);
+    }
+  });
+
+  for (const command of [
+    'git --git-dir="C:/otro/.git" log',
+    'git --work-tree="../otro" status',
+    "git --work-tree='../otro' status",
+    'cd ..; cat secreto.txt',
+    'cd .. && ls',
+    'cd ..||ls',
+    'ls|cat ../x',
+    'ls &cat ../x',
+    'cat <../secreto.txt',
+    'echo x >C:/otra/a.txt',
+    'echo x >>../a.txt',
+    'echo x 2>../err.txt',
+    'echo x 2>>../err.txt',
+    'echo x &>../err.txt',
+    'git -C../otro status',
+    'cat ".."/secreto.txt',
+  ]) {
+    test(`C5: registra ${command}`, () => {
+      assert.deepEqual(detalles({ command }), [command]);
+    });
+  }
+
+  for (const command of [
+    'npm test -- --reporter=dot',
+    'node --test "ciclo-verificado/scripts/*.test.mjs"',
+    'git log --oneline -n 20',
+    'echo a>b.txt',
+    'cd sub && ls',
+    'cat ./a/../b.txt',
+    'git -C sub status',
+    'npm test 2>/dev/null',
+    'git log --format="%h|/%an"',
+    'git --git-dir="C:/trabajo/repo/.git" log',
+  ]) {
+    test(`C6: no registra ${command}`, () => {
+      assert.deepEqual(detalles({ command }), []);
+    });
+  }
+});
+
+describe('PR4: par de opencode con variantes', () => {
+  test('C7: el mismo modelo con otra variante, sin variante o en otras mayusculas se rechaza', (t) => {
+    for (const modelo of ['nan/deepseek-v4-flash#medium', 'nan/deepseek-v4-flash', 'NAN/DeepSeek-V4-Flash#high']) {
+      const env = crearEntorno(t, {
+        ciclo: cicloOpencode({ verificador: { motor: 'opencode', modelo } }),
+        pasos: [],
+      });
+      const res = correrOpencode(env, { opencode: [] });
+      assert.equal(res.status, 2, modelo);
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, MOTIVO_MISMO_MODELO);
+      assert.equal(res.llamadasOpencode.length, 0);
+    }
+  });
+});
+
+describe('PR4: log del par mixto con respaldo elegido por NaN', () => {
+  const SIN_RESPALDO_GEMINI = 'sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini';
+
+  test('C8: con respaldo elegido por el cupo de NaN no dice que el bloque no tiene respaldo', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: ROL_OPENCODE_IMPL, respaldo: RESPALDO },
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(t, servirUsoNan([{ model: 'deepseek-v4-flash', total_tokens: 1000000000 }]));
+    const res = await correrConCupo(env, { url: servidor.url, claude: [pasoClaudeImpl(), pasoClaudeVerif()] });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.ok(res.stderr.includes('uso el par de respaldo: '), res.stderr);
+    assert.equal(res.stderr.includes(SIN_RESPALDO_GEMINI), false, res.stderr);
   });
 });
