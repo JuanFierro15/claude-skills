@@ -6423,6 +6423,67 @@ describe('PR4: auditoria de comandos de OpenCode', () => {
   });
 });
 
+describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/o8-auditoria-cd';
+  const detalles = (comando) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', { command: comando })], {
+      repo: REPO,
+      bloqueDir: BLOQUE,
+    }).map((acceso) => acceso.detalle);
+
+  // C1, C2, C3 y C5: cada comando se registra con su detalle exacto.
+  const registrados = [
+    'cd sub\ncat ../../secreto.txt',
+    'cd sub > ../../fuera.txt',
+    'cd . > C:/otra/a.txt',
+    'cd sub 2>&1 > ../fuera.txt',
+    'cd noexiste || cat ../secreto.txt',
+    'cd sub | cat ../secreto.txt',
+    'cd sub & cat ../secreto.txt',
+    '(true && cd sub) ; cat ../secreto.txt',
+    'pushd a/b && popd && cat ../secreto.txt',
+    '(cd ..)',
+    '(../script.sh)',
+    '(C:/otra/script.exe)',
+    'echo $(../script.sh)',
+    'echo `../script.sh`',
+    'cd && cat .ssh/id_rsa',
+    'cd',
+    'cd -- && ls',
+    'cd ~ && ls',
+    'cd sub && cat ../../x.txt',
+    'cd ../otro && ls',
+    'cd sub && cd ../.. && cat x',
+    'cat //servidor/compartido/x.txt',
+    'cat "../secreto.txt"',
+    'git -C../otro status',
+    'cd "dir con espacios" && cat ../../x.txt',
+  ];
+  for (const comando of registrados) {
+    test(`registra ${JSON.stringify(comando)}`, () => {
+      assert.deepEqual(detalles(comando), [comando]);
+    });
+  }
+
+  // C4 y C6: cada comando no registra ningun acceso.
+  const sinRegistrar = [
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'cd sub; cat ../x.txt',
+    'pushd sub && cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
+    'tasklist //FI "IMAGENAME eq node.exe"',
+    'taskkill //PID 123 //T //F',
+    'cd "dir con espacios" && cat ../x.txt',
+  ];
+  for (const comando of sinRegistrar) {
+    test(`no registra ${JSON.stringify(comando)}`, () => {
+      assert.deepEqual(detalles(comando), []);
+    });
+  }
+});
+
 describe('PR4: par de opencode con variantes', () => {
   test('C7: el mismo modelo con otra variante, sin variante o en otras mayusculas se rechaza', (t) => {
     for (const modelo of ['nan/deepseek-v4-flash#medium', 'nan/deepseek-v4-flash', 'NAN/DeepSeek-V4-Flash#high']) {

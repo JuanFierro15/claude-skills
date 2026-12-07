@@ -2220,22 +2220,29 @@ function quitarComillasExtremas(texto) {
   return texto.replace(/^["']+|["']+$/g, '');
 }
 
-// Palabras de un comando: se separan en espacios, `;`, `&`, `|` y redirecciones,
-// salvo dentro de comillas, y pierden las comillas.
+// Palabras de un comando: se separan en espacios, `;`, `&`, `|`, redirecciones,
+// parentesis y acentos graves, salvo dentro de comillas, y pierden las comillas.
 function tokensDeComando(comando) {
-  return (comando.match(/(?:"[^"]*"|'[^']*'|[^\s;&|<>"']|["'])+/g) ?? [])
+  return (comando.match(/(?:"[^"]*"|'[^']*'|[^\s;&|<>"'()\u0060]+)+/g) ?? [])
     .map((palabra) =>
       quitarComillasExtremas(palabra.replace(/"([^"]*)"|'([^']*)'/g, (_, dobles, simples) => dobles ?? simples)),
     )
     .filter((token) => token.length > 0);
 }
 
-// Parte un comando compuesto en segmentos por `;`, `&` y `|` fuera de comillas.
+// Parte un comando compuesto en segmentos fuera de comillas por `;`, `&&`,
+// `||`, `|`, `&` y el salto de linea. Cada segmento lleva el separador que lo
+// sigue (null en el ultimo). `2>&1` y `>&2` redirigen, no separan.
 function segmentosDeComando(comando) {
   const segmentos = [];
   let actual = '';
   let comilla = null;
-  for (const caracter of comando) {
+  const cortar = (separador) => {
+    segmentos.push({ texto: actual, separador });
+    actual = '';
+  };
+  for (let i = 0; i < comando.length; i += 1) {
+    const caracter = comando[i];
     if (comilla) {
       actual += caracter;
       if (caracter === comilla) comilla = null;
@@ -2246,14 +2253,44 @@ function segmentosDeComando(comando) {
       actual += caracter;
       continue;
     }
-    if (caracter === ';' || caracter === '&' || caracter === '|') {
-      segmentos.push(actual);
-      actual = '';
+    if (caracter === '\r') {
+      if (comando[i + 1] === '\n') continue;
+      cortar('\n');
+      continue;
+    }
+    if (caracter === '\n') {
+      cortar('\n');
+      continue;
+    }
+    if (caracter === ';') {
+      cortar(';');
+      continue;
+    }
+    if (caracter === '&') {
+      if (comando[i + 1] === '&') {
+        cortar('&&');
+        i += 1;
+        continue;
+      }
+      if (actual.endsWith('>')) {
+        actual += caracter;
+        continue;
+      }
+      cortar('&');
+      continue;
+    }
+    if (caracter === '|') {
+      if (comando[i + 1] === '|') {
+        cortar('||');
+        i += 1;
+        continue;
+      }
+      cortar('|');
       continue;
     }
     actual += caracter;
   }
-  segmentos.push(actual);
+  segmentos.push({ texto: actual, separador: null });
   return segmentos;
 }
 
@@ -2263,9 +2300,13 @@ function esOpcionWindowsConDobleBarra(token) {
   return /^\/\/[A-Za-z]+$/.test(token);
 }
 
-// `base` es la carpeta donde corre el comando.
+// `base` es la carpeta donde corre el comando. El seguimiento de `cd`/`pushd`
+// solo mueve la base cuando el comando no tiene paréntesis, acentos graves ni
+// `popd` y el separador es `&&`, `;` o un salto de línea.
 function comandoSaleDelRepo(comando, alcance, base) {
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  const sigueLaBase = !/[()`]/.test(comando) && !/\bpopd\b/.test(comando);
+  let baseActual = base;
   const fuera = (ruta) => {
     // El dispositivo nulo no es un acceso (`2>/dev/null`).
     if (ruta === '/dev/null') return false;
@@ -2273,23 +2314,9 @@ function comandoSaleDelRepo(comando, alcance, base) {
     return absoluta !== null && !rutaPermitida(absoluta, alcance);
   };
   const nombraFuera = (ruta) => (pareceRutaAbsoluta(ruta) || tieneSegmentoPadre(ruta)) && fuera(ruta);
-  let baseActual = base;
-  for (const segmento of segmentosDeComando(comando)) {
-    const tokens = tokensDeComando(segmento);
-    if (tokens[0] === 'cd' || tokens[0] === 'pushd') {
-      // La carpeta del `cd` cambia la base de los segmentos que siguen. Sin
-      // carpeta resoluble (sin argumento, `-` o una variable) la base no cambia.
-      const carpeta = tokens.slice(1).find((token) => !token.startsWith('-'));
-      if (carpeta && !carpeta.includes('$')) {
-        const absoluta = rutaDesdeToken(carpeta, baseActual);
-        if (absoluta !== null) {
-          if (!rutaPermitida(absoluta, alcance)) return true;
-          baseActual = absoluta;
-        }
-      }
-      continue;
-    }
-    for (let i = 0; i < tokens.length; i += 1) {
+  const tokensSalenDelRepo = (tokens, desde, omitir = -1) => {
+    for (let i = desde; i < tokens.length; i += 1) {
+      if (i === omitir) continue;
       let token = tokens[i];
       if (esOpcionWindowsConDobleBarra(token)) continue;
       if (i > 0 && tokens[i - 1] === '-C') {
@@ -2306,6 +2333,36 @@ function comandoSaleDelRepo(comando, alcance, base) {
       if (esOpcionWindowsConDobleBarra(token)) continue;
       if (nombraFuera(token)) return true;
     }
+    return false;
+  };
+  for (const { texto, separador } of segmentosDeComando(comando)) {
+    const tokens = tokensDeComando(texto);
+    if (tokens.length === 0) continue;
+    if (tokens[0] === 'cd' || tokens[0] === 'pushd') {
+      const resto = tokens.slice(1);
+      const carpeta = resto.find((token) => !token.startsWith('-'));
+      const indiceCarpeta = carpeta === undefined ? -1 : tokens.indexOf(carpeta, 1);
+      let baseNueva = baseActual;
+      if (carpeta !== undefined && !carpeta.includes('$')) {
+        const absoluta = rutaDesdeToken(carpeta, baseActual);
+        if (absoluta !== null) {
+          if (!rutaPermitida(absoluta, alcance)) return true;
+          baseNueva = absoluta;
+        }
+      } else if (carpeta === undefined && !resto.includes('-')) {
+        // `cd` sin carpeta (o con solo `--`) va a la carpeta personal, fuera
+        // del repositorio. `cd -` deja la base como estaba.
+        return true;
+      }
+      // El resto del segmento (redirecciones, otros argumentos) se lee desde la
+      // base de antes del `cd`, sin volver a mirar la carpeta del propio `cd`.
+      if (tokensSalenDelRepo(tokens, 1, indiceCarpeta)) return true;
+      if (sigueLaBase && (separador === '&&' || separador === ';' || separador === '\n')) {
+        baseActual = baseNueva;
+      }
+      continue;
+    }
+    if (tokensSalenDelRepo(tokens, 0)) return true;
   }
   return false;
 }
