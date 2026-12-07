@@ -71,15 +71,14 @@ describe('textoParaCuotaAgy: unidades del verificador', () => {
     assert.equal(texto.includes('quota exceeded'), false, texto);
   });
 
-  test('caso de romper: dos objetos JSON identicos, se excluye solo el span del ultimo', () => {
-    // parsearSalidaAgy toma el ultimo objeto; si el texto del objeto esta dos veces,
-    // indexOf encuentra la primera aparicion y la segunda queda en el texto.
+  test('caso de romper: dos objetos JSON identicos, la primera copia queda y se excluye el span del ultimo', () => {
+    // Con el objeto repetido, JSON.parse del texto completo falla y el bucle de
+    // ultimoObjetoJsonConSpan ubica el segundo objeto (el ultimo). Su span se
+    // excluye, pero la primera copia queda fuera de el y permanece en el texto.
     const cuerpo = objeto(NEGADAS);
     const crudo = `${cuerpo} ${cuerpo}`;
     const texto = textoParaCuotaAgy(crudo, '', parsearSalidaAgy(crudo));
-    // Documenta el comportamiento: si contiene cuota, es porque quedo el segundo cuerpo.
-    console.log(`DUP: texto=${JSON.stringify(texto)} escala=${REGEX_CUOTA.test(texto)}`);
-    assert.ok(texto.length > 0, texto);
+    assert.equal(texto, `${cuerpo} \n\n{"status":"ERROR"}\n`);
   });
 
   test('caso de romper: dos objetos distintos, el ultimo es el de agy', () => {
@@ -199,7 +198,6 @@ describe('cuota y denied_actions: punta a punta (verificador)', () => {
 
   test('C1 en el ultimo turno de un ciclo con correcciones: la ronda aparece en el motivo', (t) => {
     const env = entorno(t);
-    const OK = { veredicto: 'APROBADO', criterios: [{ id: 'C1', cumple: true, evidencia: 'e' }], hallazgos: [], resumen: 'r' };
     const FALLA = {
       veredicto: 'CAMBIOS',
       criterios: [
@@ -284,18 +282,11 @@ describe('cuota y denied_actions: punta a punta (verificador)', () => {
     assert.equal(r.resultado.motivo, 'cuota agotada en turno del implementador (r0)');
   });
 
-  test('cuota en un turno de claude code con denied_actions en consumo: no aplica textoParaCuotaAgy', (t) => {
-    // La deteccion de cuota de Claude usa REGEX_CUOTA_CLAUDE; denied_actions no debe romperla.
+  test('cuota en denied_actions de un turno de Claude Code con is_error: no aplica textoParaCuotaAgy y escala SIN_CUOTA', (t) => {
+    // En Claude Code no se aplica textoParaCuotaAgy: textoParaCuotaAgy solo filtra
+    // denied_actions para agy. Con is_error y sin structured_output, el texto de
+    // cuota dentro de denied_actions cuenta y el ciclo escala SIN_CUOTA.
     const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
-    const OK = {
-      veredicto: 'APROBADO',
-      criterios: [
-        { id: 'C1', cumple: true, evidencia: 'e C1' },
-        { id: 'C2', cumple: true, evidencia: 'e C2' },
-      ],
-      hallazgos: [],
-      resumen: 'r',
-    };
     const escC = path.join(env.raiz, 'claude.json');
     const CLAUDE = path.join(SCRIPTS, 'pruebas', 'claude-falso.mjs');
     const esc = path.join(env.raiz, 'agy.json');
@@ -306,14 +297,13 @@ describe('cuota y denied_actions: punta a punta (verificador)', () => {
         {
           salida: {
             type: 'result',
-            subtype: 'success',
-            is_error: false,
+            subtype: 'error',
+            is_error: true,
             api_error_status: null,
             result: 'ok',
             session_id: 'sess-v',
             total_cost_usd: 0.2,
             usage: { input_tokens: 2, cache_creation_input_tokens: 49, cache_read_input_tokens: 7, output_tokens: 83 },
-            structured_output: OK,
             denied_actions: NEGADAS,
           },
         },
@@ -334,8 +324,9 @@ describe('cuota y denied_actions: punta a punta (verificador)', () => {
     });
     const rp = path.join(env.bloque, 'resultado.json');
     const resultado = fs.existsSync(rp) ? JSON.parse(fs.readFileSync(rp, 'utf8')) : null;
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(resultado.codigo, 'OK');
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(resultado.codigo, 'SIN_CUOTA');
+    assert.equal(resultado.motivo, 'cuota agotada en turno del verificador (r0)');
     assert.deepStrictEqual(resultado.consumo.map((c) => c.accionesNegadas), [[], null]);
   });
 });
