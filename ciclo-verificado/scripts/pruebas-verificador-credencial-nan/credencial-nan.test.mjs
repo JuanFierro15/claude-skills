@@ -293,7 +293,7 @@ describe('verificador credencial nan', () => {
       assert.equal(res.status, 0, res.stderr);
       assert.deepEqual(
         servidor.peticiones.map((p) => p.authorization),
-        ['Bearer sk-nan-SI', 'Bearer sk-nan-SI'],
+        ['Bearer sk-nan-SI'],
       );
       for (const clave of ['sk-openai-NO', 'sk-nan-inactiva-NO']) {
         assert.equal(res.fuente.includes(clave), false, `la key ${clave} aparecio en una salida`);
@@ -316,7 +316,7 @@ describe('verificador credencial nan', () => {
       assert.equal(res.status, 0, res.stderr);
       assert.deepEqual(
         servidor.peticiones.map((p) => p.authorization),
-        ['Bearer sk-sin-active-SI', 'Bearer sk-sin-active-SI'],
+        ['Bearer sk-sin-active-SI'],
       );
     } finally {
       await servidor.cerrar();
@@ -339,7 +339,7 @@ describe('verificador credencial nan', () => {
       assert.equal(res.status, 0, res.stderr);
       assert.deepEqual(
         servidor.peticiones.map((p) => p.authorization),
-        ['Bearer sk-primera-SI', 'Bearer sk-primera-SI'],
+        ['Bearer sk-primera-SI'],
       );
       assert.equal(res.fuente.includes('sk-segunda-NO'), false);
     } finally {
@@ -391,7 +391,7 @@ describe('verificador credencial nan', () => {
       assert.equal(resViejo.status, 0, resViejo.stderr);
       assert.deepEqual(
         servidor.peticiones.map((p) => p.authorization),
-        ['Bearer sk-nan-viejo', 'Bearer sk-nan-viejo'],
+        ['Bearer sk-nan-viejo'],
       );
 
       const resSinSk = await correrCiclo(t, {
@@ -402,7 +402,7 @@ describe('verificador credencial nan', () => {
       });
       assert.equal(resSinSk.status, 0, resSinSk.stderr);
       assert.equal(resSinSk.resultado.cupoNan.error, 'cupo NaN: opencode auth export no trae una key sk-');
-      assert.equal(servidor.peticiones.length, 2, 'sin sk- no debe haber consultas nuevas');
+      assert.equal(servidor.peticiones.length, 1, 'sin sk- no debe haber una segunda consulta');
     } finally {
       await servidor.cerrar();
     }
@@ -420,7 +420,7 @@ describe('verificador credencial nan', () => {
       assert.equal(res.status, 0, res.stderr);
       assert.deepEqual(
         servidor.peticiones.map((p) => p.authorization),
-        ['Bearer sk-env-gana', 'Bearer sk-env-gana'],
+        ['Bearer sk-env-gana'],
       );
       assert.equal(res.authLlamadas.length, 0, 'auth export no debe llamarse con NAN_API_KEY');
     } finally {

@@ -153,15 +153,7 @@ describe('verificador cupo C5', () => {
       config,
       modelos: ['a', 'b'],
     });
-    assert.deepEqual(r.modelos.b, {
-      usados: 0,
-      limite: 500,
-      restante: 1,
-      usadosHoy: 0,
-      presupuestoDia: 475,
-      costoEstimado: 4,
-      diasQueFaltan: 1,
-    });
+    assert.deepEqual(r.modelos.b, { usados: 0, limite: 500, restante: 1 });
   });
 
   test('restante justo bajo el margen por coma flotante tamien decide', () => {
@@ -430,39 +422,18 @@ describe('verificador cupo E2E C6/C7/C8', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.resultado.estado, 'APROBADO');
     assert.equal(res.resultado.parUsado, 'principal');
-    assert.equal(servidor.peticiones.length, 2, 'el cupo se lee una vez por periodo y una por hoy');
+    assert.equal(servidor.peticiones.length, 1, 'el cupo se debe leer una sola vez');
     assert.deepEqual(servidor.peticiones[0], {
       metodo: 'GET',
       url: '/v1/usage?start_date=2026-12-06',
-      authorization: `Bearer ${KEY}`,
-    });
-    assert.deepEqual(servidor.peticiones[1], {
-      metodo: 'GET',
-      url: '/v1/usage?start_date=2026-12-07',
       authorization: `Bearer ${KEY}`,
     });
     assert.deepEqual(res.resultado.cupoNan, {
       periodoDesde: '2026-12-06',
       margen: 0.05,
       modelos: {
-        'deepseek-v4-flash': {
-          usados: 1,
-          limite: 1000000000,
-          restante: 1 - 1 / 1000000000,
-          usadosHoy: 1,
-          presupuestoDia: (1000000000 * 0.95) / 30,
-          costoEstimado: 8000000,
-          diasQueFaltan: 30,
-        },
-        'glm5.3-flash': {
-          usados: 1,
-          limite: 500000000,
-          restante: 1 - 1 / 500000000,
-          usadosHoy: 1,
-          presupuestoDia: (500000000 * 0.95) / 30,
-          costoEstimado: 4000000,
-          diasQueFaltan: 30,
-        },
+        'deepseek-v4-flash': { usados: 1, limite: 1000000000, restante: 1 - 1 / 1000000000 },
+        'glm5.3-flash': { usados: 1, limite: 500000000, restante: 1 - 1 / 500000000 },
       },
       usarRespaldo: false,
       motivo: '',
