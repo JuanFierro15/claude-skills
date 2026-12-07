@@ -191,6 +191,7 @@ function correrCiclo(env, { respaldo = false, extraEnv = {} } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        CICLO_PROCESOS_CMD: 'ninguno',
         CICLO_AGY: RUTA_AGY_FALSO,
         AGY_FALSO_ESCENARIO: env.escenario,
         CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado', 'cuota-gemini.json'),
@@ -637,6 +638,7 @@ describe('presupuesto C7 (--presupuesto)', () => {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
+          CICLO_PROCESOS_CMD: 'ninguno',
           CICLO_AGY: RUTA_AGY_FALSO,
           AGY_FALSO_USAGE: usagePath,
           CICLO_ESTADO_CUOTA: path.join(raiz, 'estado', 'cuota-gemini.json'),

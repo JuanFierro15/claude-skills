@@ -223,6 +223,7 @@ async function correrCiclo(t, { ciclo = {}, pasosOpencode, pasosClaude, auth, ke
   fs.writeFileSync(rutaCupo, JSON.stringify(CUPO_NAN), 'utf8');
   const envCiclo = {
     ...process.env,
+    CICLO_PROCESOS_CMD: 'ninguno',
     CICLO_AGY: RUTA_AGY_FALSO,
     AGY_FALSO_ESCENARIO: env.escenario,
     CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado-cuota.json'),

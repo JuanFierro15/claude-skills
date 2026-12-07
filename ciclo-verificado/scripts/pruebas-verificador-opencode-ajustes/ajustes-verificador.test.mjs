@@ -158,6 +158,7 @@ function correrCiclo(env, { opencode } = {}) {
       CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
       OPENCODE_FALSO_ESCENARIO: escenario,
       CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado', 'cuota-opencode.json'),
+      CICLO_CUPO_NAN: path.join(env.raiz, 'sin-cupo-nan.json'),
     },
   });
   const resultadoPath = path.join(env.bloque, 'resultado.json');
