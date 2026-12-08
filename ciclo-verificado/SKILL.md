@@ -34,7 +34,23 @@ cosa, manda el proyecto.
 | Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, revisión dirigida, commits |
 | Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
 | Verificador | GLM 5.3 Flash de NaN, con OpenCode; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
-| Script | `scripts/ciclo.mjs` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
+| Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
+
+`ciclo.mjs` tiene solo `main` (el ciclo, turno por turno) y la prueba final; lo demás está en `scripts/lib/` (desde el 08-12-2026). Un bloque que cambia el script lee el módulo que toca y la parte de `main` que lo usa, no todo:
+
+| Módulo | Qué tiene |
+|---|---|
+| `comun.mjs` | Constantes, rutas de la skill y ayudas pequeñas |
+| `archivos.mjs` | Porcelain de git, globs, instantáneas del repo y `HEAD` |
+| `procesos.mjs` | Observador de procesos, cierre por turno, `ejecutarProcesoConLimite` |
+| `veredicto.mjs` | JSON del veredicto, `verificacion.md`, hallazgos y criterios |
+| `motores.mjs` | Comandos de agy, Claude Code y OpenCode, sus salidas y el consumo |
+| `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
+| `cupo-nan.mjs` | Cupo de NaN |
+| `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
+| `auditoria.mjs` | Auditoría de los accesos de OpenCode |
+
+Cada módulo importa solo de los anteriores de la tabla, y `ciclo.mjs` reexporta los nombres que usan las pruebas.
 
 Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
 

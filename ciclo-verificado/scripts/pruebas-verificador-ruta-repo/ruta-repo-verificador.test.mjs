@@ -11,7 +11,13 @@ import { describe, test } from 'node:test';
 import { elegirProcesosACerrar } from '../ciclo.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const CODIGO_CICLO = fs.readFileSync(path.join(DIR, '..', 'ciclo.mjs'), 'utf8');
+// ciclo.mjs y sus modulos de lib/, en orden fijo y separados por una marca de
+// fin de archivo, para que el cuerpo de una funcion no cruce al archivo siguiente.
+const FIN_DE_ARCHIVO = '\n// <fin de archivo>\n';
+const MODULOS_LIB = fs.readdirSync(path.join(DIR, '..', 'lib')).filter((n) => n.endsWith('.mjs')).sort();
+const CODIGO_CICLO = ['ciclo.mjs', ...MODULOS_LIB.map((n) => `lib/${n}`)]
+  .map((r) => fs.readFileSync(path.join(DIR, '..', r), 'utf8'))
+  .join(FIN_DE_ARCHIVO);
 
 const P = (pid, ppid, nombre, comando, inicioMs) => ({ pid, ppid, nombre, comando, inicioMs });
 
@@ -159,7 +165,11 @@ describe('ruta-repo: C3 por lectura del codigo (no se puede ejecutar como unidad
     assert.equal(CODIGO_CICLO.includes('matarArbolSoloRaiz'), false);
     const inicio = CODIGO_CICLO.indexOf('function ejecutarProcesoConLimite');
     assert.ok(inicio !== -1);
-    const cuerpo = CODIGO_CICLO.slice(inicio, CODIGO_CICLO.indexOf('\nfunction ', inicio + 1));
+    // El cuerpo termina en la siguiente funcion (con o sin export) o en el fin de su archivo.
+    const resto = CODIGO_CICLO.slice(inicio + 1);
+    const corte = resto.search(/\n(?:export )?(?:async )?function |\n\/\/ <fin de archivo>\n/);
+    assert.ok(corte !== -1);
+    const cuerpo = CODIGO_CICLO.slice(inicio, inicio + 1 + corte);
     // El cierre al agotar el tiempo es del arbol completo, sin opcion que lo apague:
     // `matarArbol:` no aparece como opcion, solo se llama a matarArbolProceso(child).
     assert.equal(cuerpo.includes('matarArbol:'), false);
