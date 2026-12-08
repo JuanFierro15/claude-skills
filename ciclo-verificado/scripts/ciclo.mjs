@@ -1159,20 +1159,22 @@ function tomarInstantanea(repo, rutaExcluidaBloque, globsIgnorar = []) {
   return mapa;
 }
 
-function resolverComando(nombreEnv, comandoDefecto, args) {
+export function resolverComando(nombreEnv, comandoDefecto, args) {
   const valor = process.env[nombreEnv];
   if (!valor) {
     return { ok: true, cmd: comandoDefecto, args };
   }
-  if (/\.(mjs|js|cjs)$/i.test(valor)) {
-    if (!fs.existsSync(valor)) {
-      return { ok: false, motivo: `${nombreEnv} apunta a un archivo inexistente: ${valor}` };
-    }
-    return { ok: true, cmd: process.execPath, args: [valor, ...args] };
-  }
+  const esScript = /\.(mjs|js|cjs)$/i.test(valor);
   const pareceRuta = path.isAbsolute(valor) || valor.includes('/') || valor.includes('\\');
-  if (pareceRuta && !fs.existsSync(valor)) {
-    return { ok: false, motivo: `${nombreEnv} apunta a un archivo inexistente: ${valor}` };
+  if (esScript || pareceRuta) {
+    // Relativa a la carpeta desde donde se lanzo ciclo.mjs, no al repo del
+    // bloque: el proceso se lanza con cwd en el repo, que es otro directorio.
+    const ruta = path.resolve(valor);
+    if (!fs.existsSync(ruta)) {
+      return { ok: false, motivo: `${nombreEnv} apunta a un archivo inexistente: ${ruta}` };
+    }
+    if (esScript) return { ok: true, cmd: process.execPath, args: [ruta, ...args] };
+    return { ok: true, cmd: ruta, args };
   }
   return { ok: true, cmd: valor, args };
 }
@@ -3186,6 +3188,19 @@ function guardarLogsTurno(logsDir, baseNombre, stdout, stderr) {
   }
 }
 
+// Linea del stderr que resume el error de un turno: la primera que contiene
+// "error" sin distinguir mayusculas; si no hay, la ultima linea no vacia.
+function lineaDeErrorStderr(stderr) {
+  const texto = typeof stderr === 'string' ? stderr : '';
+  const lineas = texto.split(/\r?\n/);
+  let elegida = lineas.find((linea) => /error/i.test(linea));
+  if (elegida === undefined) {
+    elegida = [...lineas].reverse().find((linea) => linea.trim().length > 0);
+  }
+  if (elegida === undefined) return 'sin stderr';
+  return elegida.trim().slice(0, 300);
+}
+
 export async function main() {
   const inicioMs = Date.now();
   const argBloque = process.argv[2];
@@ -3660,8 +3675,10 @@ export async function main() {
       let salidaCrudo = null;
       let salidaJson = null;
       let resumenOpencode = null;
+      let eventosOpencode = [];
       if (esOpencode) {
         const eventos = parsearEventosOpencode(proc.stdout);
+        eventosOpencode = eventos;
         resumenOpencode = resumirEventosOpencode(eventos);
         salidaJson = normalizarSalidaOpencode(resumenOpencode, proc);
         const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir });
@@ -3788,6 +3805,25 @@ export async function main() {
         const motivo = `acciones negadas por agy en el turno del ${rol} (r${ronda}): ${resumenAccionesNegadas(negadas)}`;
         log(`ESCALADO PERMISO_NEGADO: ${motivo}`);
         return { escalado: { codigo: 'PERMISO_NEGADO', motivo } };
+      }
+
+      // Un turno que se cae sin salida y sin tocar el arbol es un motor que no
+      // arranco de verdad; escalar aqui evita seguir al siguiente turno con la
+      // causa perdida.
+      const sinSalidaTurno = esOpencode
+        ? eventosOpencode.length === 0
+        : salidaCrudo === null;
+      if (proc.exitCode !== 0 && sinSalidaTurno && cambios.length === 0) {
+        const codigoNoDisponible = esClaude
+          ? 'CLAUDE_NO_DISPONIBLE'
+          : esOpencode
+            ? 'OPENCODE_NO_DISPONIBLE'
+            : 'AGY_NO_DISPONIBLE';
+        const extension = proc.stderr && proc.stderr.length > 0 ? '.err' : '.json';
+        const rutaLog = path.join(logsDir, `${logBase}${extension}`);
+        const motivo = `${motorCfg.motor} termino con codigo ${proc.exitCode}, sin salida y sin cambios, en el turno del ${rol} (r${ronda}): ${lineaDeErrorStderr(proc.stderr)}. Log: ${rutaLog}`;
+        log(`r${ronda} ${rol}: ${motivo}`);
+        return { escalado: { codigo: codigoNoDisponible, motivo } };
       }
 
       log(`r${ronda} ${rol}: fin (${cambios.length} archivos cambiados)`);

@@ -251,8 +251,8 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `costoEstimadoBloque` | no (0.02) | Solo si el par principal usa agy: fracción de la semanal de Gemini (mayor que 0 y menor que 1) que se estima que gasta el bloque |
 | `permitidos` | sí | Globs relativos al repo (`*` dentro de una carpeta, `**` a cualquier profundidad). Incluye todo archivo que un criterio obliga a tocar, como una prueba existente que hay que ajustar: si falta, el bloque escala `FUERA_DE_PERMITIDOS` después de hacer todo el trabajo, y la pasada se paga dos veces (le pasó al primer bloque del presupuesto, el 03-12-2026) |
 | `pruebasVerificador` | no (`null`) | Carpeta del verificador. El implementador no la puede tocar y el verificador no puede tocar nada fuera de ella |
-| `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch) |
-| `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`) |
+| `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch). En Python, con el intérprete del entorno virtual por ruta absoluta y entre comillas, nunca `pytest` suelto: el script no activa el entorno (`"\"C:/ruta/.venv/Scripts/python.exe\" -m pytest tests"`, o `-m unittest discover -s tests -t .`) |
+| `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
 | `timeoutMinutos` | no (60) | Límite por turno de agente y para `comandoPrueba` |
 | `cuotaMinima` | no (0.1) | Fracción de cuota de agy (mayor que 0 y menor que 1) por debajo de la cual el script no lanza un turno de agy |
@@ -431,6 +431,14 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
 - Dos ciclos nunca comparten checkout: si corren en paralelo sobre el mismo
   repositorio, cada uno va en su worktree. Si compartieran, los controles de
   archivos atribuirían los cambios de uno al otro.
+- En un worktree no existe `planificacion/`, porque está excluida de git. Lo
+  que el bloque use de ahí va con ruta absoluta o dentro de la carpeta del
+  bloque. Los agentes corren en el `repo`, pero una ruta relativa en
+  `CICLO_AGY`, `CICLO_CLAUDE` o `CICLO_OPENCODE` cuelga de la carpeta desde
+  donde se lanza el script. Desde el 08-12-2026 (issue #2): antes, el script
+  revisaba la ruta desde esa carpeta y el agente la buscaba en el `repo`.
+  Por eso dos bloques de Miguel, con un envoltorio de agy en
+  `planificacion/`, cayeron en 2 s con `VEREDICTO_INVALIDO`.
 - El script controla `HEAD` en cada turno; no hace falta anotarlo a mano.
 
 ## 4. Qué hace el script
@@ -499,7 +507,10 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    Lo que encuentra queda en `accesosFuera`; no
    escala, lo revisa el orquestador.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
-   archivos de `permitidos`, fuera de `pruebasVerificador`.
+   archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
+   cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
+   eventos de OpenCode) y sin cambios, escala `<MOTOR>_NO_DISPONIBLE` ahí
+   mismo, sin pasar al turno siguiente.
 6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
    verificador con el esquema `esquemas/veredicto.json`. Con motor `claude`
    usa `claude -p --model <modelo> --effort <effort> --strict-mcp-config
@@ -616,9 +627,14 @@ bloque y los controles:
     comando es legítimo, agregarlo a la lista y relanzar con un `retoma.md`
     (el trabajo hecho sigue en el árbol). Si no lo es, revisar la
     instrucción.
-  - `VEREDICTO_INVALIDO`, `TIEMPO_AGOTADO`, `AGY_NO_DISPONIBLE`,
-    `CLAUDE_NO_DISPONIBLE`, `OPENCODE_NO_DISPONIBLE`, `SIN_CONVERSACION`:
-    relanzar una vez; si se repite, verificar a mano o avisar a Juan.
+  - `AGY_NO_DISPONIBLE`, `CLAUDE_NO_DISPONIBLE`, `OPENCODE_NO_DISPONIBLE`:
+    el motor no arrancó, o arrancó y se cayó sin salida y sin cambios (un
+    envoltorio que no está, un modelo que no existe, la sesión cerrada). En
+    el segundo caso, el `motivo` trae el código de salida, la línea del
+    error y la ruta del log del turno. Corregir eso antes de relanzar:
+    relanzar igual vuelve a fallar.
+  - `VEREDICTO_INVALIDO`, `TIEMPO_AGOTADO`, `SIN_CONVERSACION`: relanzar
+    una vez; si se repite, verificar a mano o avisar a Juan.
   - `ERROR_INTERNO`: el script falló (por ejemplo, git dejó de responder).
     Revisar `git status` y el diff antes de relanzar.
 

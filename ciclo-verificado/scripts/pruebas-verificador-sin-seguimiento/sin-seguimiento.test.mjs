@@ -229,6 +229,30 @@ function pasoOpencodeVerif(veredicto, { session = 'ses-v0', texto } = {}) {
   };
 }
 
+// Paso de claude-falso que termina bien sin tocar el arbol. El turno del
+// implementador Claude Code de 'Claude Code no lleva el texto' solo mira el
+// prompt; sin este paso el falso se queda sin escenario, sale con codigo 3,
+// sin salida y sin cambios, y el ciclo escala CLAUDE_NO_DISPONIBLE en vez de
+// llegar al verificador.
+function pasoClaudeOk({ session = 'sess-i' } = {}) {
+  return {
+    salida: {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'ok',
+      session_id: session,
+      total_cost_usd: 0.2,
+      usage: {
+        input_tokens: 2,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        output_tokens: 3,
+      },
+    },
+  };
+}
+
 const ROL_IMPL = { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' };
 const ROL_VERIF = { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' };
 
@@ -311,11 +335,11 @@ describe('o10 verificador: TEXTO_TERMINAL_OPENCODE en los turnos', () => {
     return { raiz, repo, bloque, escenario };
   }
 
-  function correr(env, pasos) {
+  function correr(env, pasos, pasosClaude = []) {
     const escenarioOpencode = path.join(env.raiz, 'opencode.json');
     fs.writeFileSync(escenarioOpencode, JSON.stringify(pasos, null, 2), 'utf8');
     const escenarioClaude = path.join(env.raiz, 'claude-opencode.json');
-    fs.writeFileSync(escenarioClaude, JSON.stringify([], null, 2), 'utf8');
+    fs.writeFileSync(escenarioClaude, JSON.stringify(pasosClaude, null, 2), 'utf8');
     const res = spawnSync(process.execPath, [RUTA_CICLO, env.bloque], {
       encoding: 'utf8',
       windowsHide: true,
@@ -402,7 +426,7 @@ describe('o10 verificador: TEXTO_TERMINAL_OPENCODE en los turnos', () => {
       ),
       'utf8',
     );
-    const res = correr(env, [pasoOpencodeVerif(hacerVeredicto('APROBADO'))]);
+    const res = correr(env, [pasoOpencodeVerif(hacerVeredicto('APROBADO'))], [pasoClaudeOk()]);
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.llamadas.length, 1);
     // El verificador es opencode y lleva el texto.
