@@ -403,20 +403,24 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    herramienta y cada parte de un comando compuesto (`;`, `&&`, `||`,
    `|`, `&` y el salto de línea): `cd`, `git -C` (también pegado,
    `-C../otro`), `--prefix=` y las rutas, también las de una redirección.
-   Las rutas se leen desde el `workdir` o el repositorio. La única
-   excepción es el patrón común `cd <carpeta> && ...`:
-   - El `cd` (o `pushd`) va primero, con una carpeta literal del
-     repositorio o del bloque.
-   - En el comando no hay otro `cd`, `pushd`, `popd`, `builtin`,
-     `command` ni `eval`, ni variables, acentos graves, paréntesis,
-     comentarios, here-docs ni comillas escapadas.
-   - Con eso, las rutas de la cadena de `&&` o `|` que sigue se leen
-     desde esa carpeta.
+   - Las rutas se leen desde el `workdir` o el repositorio. Un `cd` o
+     `pushd` a una carpeta permitida no cambia esa base: suma su carpeta
+     como otra base, y las rutas que siguen se revisan desde todas. Así,
+     un `cd` puede agregar marcas pero nunca quitarlas. Un seguimiento
+     que movía la base dejaba esconder salidas, y se quitó.
+   - Cada palabra se lee también como la leería bash: sin barras de escape
+     (`.\.` es `..`), con las llaves expandidas, y con el valor de un
+     `NOMBRE=valor`.
+   - Se marcan los destinos que no se pueden saber: un `cd` sin carpeta
+     (va a la carpeta personal), un `cd` a una carpeta con `$` o acento
+     grave, y una palabra con `~-`, `~1` o `~usuario`.
+   - Las opciones de Windows con `//` (`tasklist //FI`) no cuentan como
+     rutas.
+   - Es de mejor esfuerzo: un agente que corre código (`node script.js`,
+     `$(...)`) puede leer cualquier cosa sin que se vea.
 
-   El seguimiento es así de corto a propósito: una versión que interpretaba
-   más sintaxis de bash dejaba esconder salidas. Un `cd` sin carpeta
-   cuenta como salida (va a la carpeta personal). Las opciones de Windows
-   con `//` (`tasklist //FI`) no cuentan como rutas.
+   Para que `cd` no llene la auditoría de falsas alarmas, el script les
+   pide a los agentes de OpenCode que usen el `workdir` de la terminal.
 
    Lo que encuentra queda en `accesosFuera`; no
    escala, lo revisa el orquestador.
