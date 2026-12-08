@@ -308,10 +308,10 @@ describe('V-C5/C7 flujo con respaldo', () => {
     assert.ok(r.stderr.includes('uso el par de respaldo: cuota semanal de Gemini en 10 %, dentro de la reserva de 15 % para revisar PR'));
     const claves = Object.keys(r.resultado);
     assert.deepEqual(claves.slice(-6), [
-      'parUsado',
-      'presupuestoGemini',
       'permisosAgy',
       'accesosFuera',
+      'accesosTemporal',
+      'accesosNegados',
       'procesosCerrados',
       'cupoNan',
     ]);

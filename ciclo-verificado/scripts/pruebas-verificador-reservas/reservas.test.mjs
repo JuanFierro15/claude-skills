@@ -408,6 +408,8 @@ describe('V-C3/C7 reserva durante el ciclo', () => {
       'presupuestoGemini',
       'permisosAgy',
       'accesosFuera',
+      'accesosTemporal',
+      'accesosNegados',
       'procesosCerrados',
       'cupoNan',
     ]);

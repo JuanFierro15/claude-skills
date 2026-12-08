@@ -1795,6 +1795,8 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'presupuestoGemini',
       'permisosAgy',
       'accesosFuera',
+      'accesosTemporal',
+      'accesosNegados',
       'procesosCerrados',
       'cupoNan',
     ]);
@@ -4384,8 +4386,8 @@ describe('opencode: C10 auditarAccesosOpencode', () => {
       eventoHerramienta('s', 'websearch', { query: 'algo' }),
     ]);
     assert.deepEqual(accesos, [
-      { herramienta: 'webfetch', detalle: 'https://ejemplo.test/a', negado: false },
-      { herramienta: 'websearch', detalle: 'algo', negado: false },
+      { herramienta: 'webfetch', detalle: 'https://ejemplo.test/a', negado: false, escritura: false, clase: 'fuera' },
+      { herramienta: 'websearch', detalle: 'algo', negado: false, escritura: false, clase: 'fuera' },
     ]);
   });
 
@@ -4398,8 +4400,8 @@ describe('opencode: C10 auditarAccesosOpencode', () => {
       eventoHerramienta('s', 'read', { path: 'src/otro.js' }),
     ]);
     assert.deepEqual(accesos, [
-      { herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
-      { herramienta: 'edit', detalle: '../secreto.txt', negado: false },
+      { herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false, escritura: false, clase: 'fuera' },
+      { herramienta: 'edit', detalle: '../secreto.txt', negado: false, escritura: true, clase: 'fuera' },
     ]);
   });
 
@@ -4451,7 +4453,9 @@ describe('opencode: C10 auditarAccesosOpencode', () => {
     const accesos = auditar([
       eventoHerramienta('s', 'shell', { command: 'git push' }, { status: 'error', error: 'Permission denied: git push' }),
     ]);
-    assert.deepEqual(accesos, [{ herramienta: 'shell', detalle: 'git push', negado: true }]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'shell', detalle: 'git push', negado: true, escritura: false, clase: 'negado' },
+    ]);
   });
 
   test('recorta el detalle a 200 caracteres e ignora eventos que no son herramientas', () => {
@@ -4776,10 +4780,15 @@ describe('opencode: C11 y C13f accesosFuera', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.resultado.estado, 'APROBADO');
     assert.deepEqual(res.resultado.accesosFuera, [
-      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
-      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true },
+      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false, escritura: false },
     ]);
-    assert.ok(res.stderr.includes('r0 implementador: 2 acceso(s) fuera de la carpeta'));
+    assert.deepEqual(res.resultado.accesosNegados, [
+      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true, escritura: false },
+    ]);
+    assert.deepEqual(res.resultado.accesosTemporal, []);
+    assert.ok(
+      res.stderr.includes('r0 implementador: accesos fuera 1 (0 escrituras), temporal 0, negados dentro 1'),
+    );
   });
 
   test('accesosFuera queda vacio sin turnos opencode y en los resultados de ERROR', (t) => {
@@ -4787,6 +4796,8 @@ describe('opencode: C11 y C13f accesosFuera', () => {
     const resAgy = ejecutarCiclo(envAgy.bloque, envAgy.escenario);
     assert.equal(resAgy.status, 0);
     assert.deepEqual(resAgy.resultado.accesosFuera, []);
+    assert.deepEqual(resAgy.resultado.accesosTemporal, []);
+    assert.deepEqual(resAgy.resultado.accesosNegados, []);
 
     const envError = crearEntorno(t, {
       ciclo: cicloOpencode({ implementador: { motor: 'opencode', modelo: '' } }),
@@ -4795,6 +4806,352 @@ describe('opencode: C11 y C13f accesosFuera', () => {
     const resError = correrOpencode(envError, { opencode: [] });
     assert.equal(resError.status, 2);
     assert.deepEqual(resError.resultado.accesosFuera, []);
+    assert.deepEqual(resError.resultado.accesosTemporal, []);
+    assert.deepEqual(resError.resultado.accesosNegados, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Auditoria clasificada: fuera, temporal y negado dentro del repo
+// ---------------------------------------------------------------------------
+
+describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas', () => {
+  const REPO = 'C:/Users/ana/Mis Proyectos/app';
+  const BLOQUE = 'C:/trabajo/bloques/auditoria-clasificada';
+  const TEMPORAL = 'C:/Users/ana/AppData/Local/Temp';
+  const ALCANCE = { repo: REPO, bloqueDir: BLOQUE, temporales: [TEMPORAL] };
+  const auditar = (eventos, alcance = ALCANCE) => auditarAccesosOpencode(eventos, alcance);
+  const auditarComando = (command, input = {}) =>
+    auditar([eventoHerramienta('s', 'bash', { command, ...input })]);
+
+  test('separa fuera, temporal y negado, y no informa lo que queda dentro', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta('s', 'read', { filePath: `${TEMPORAL}/log.txt` }),
+      eventoHerramienta('s', 'edit', { filePath: `${REPO}/src/a.js` }, {
+        status: 'error',
+        error: 'Permission denied: edit src/a.js',
+      }),
+      eventoHerramienta('s', 'read', { filePath: `${REPO}/src/a.js` }),
+      eventoHerramienta('s', 'shell', { command: 'cat src/a.js' }),
+    ]);
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.clase),
+      ['fuera', 'temporal', 'negado'],
+    );
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.negado),
+      [false, false, true],
+    );
+  });
+
+  test('un negado que toca fuera o temporal conserva su clase con negado true', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/x.txt' }, {
+        status: 'error',
+        error: 'Permission denied',
+      }),
+      eventoHerramienta('s', 'write', { filePath: `${TEMPORAL}/x.txt` }, {
+        status: 'error',
+        error: 'permission DENIED',
+      }),
+    ]);
+    assert.deepEqual(
+      accesos.map((acceso) => [acceso.clase, acceso.negado, acceso.escritura]),
+      [
+        ['fuera', true, false],
+        ['temporal', true, true],
+      ],
+    );
+  });
+
+  test('las variables del temporal usan la primera carpeta y sin temporales cuentan como fuera', () => {
+    const conTemporal = auditar([
+      eventoHerramienta('s', 'shell', { command: 'cat "$TMPDIR/a.log"' }),
+      eventoHerramienta('s', 'shell', { command: 'cat ${TEMP}/b.log' }),
+      eventoHerramienta('s', 'shell', { command: 'cat $TMP/c.log' }),
+      eventoHerramienta('s', 'shell', { command: 'cat ${TMPDIR}/e.log' }),
+      eventoHerramienta('s', 'shell', { command: 'cat %TEMP%\\d.log' }),
+      eventoHerramienta('s', 'shell', { command: 'cat %TMP%/f.log' }),
+    ]);
+    assert.deepEqual(
+      conTemporal.map((acceso) => acceso.clase),
+      ['temporal', 'temporal', 'temporal', 'temporal', 'temporal', 'temporal'],
+    );
+    const sinTemporal = auditar([eventoHerramienta('s', 'shell', { command: 'cat "$TMPDIR/a.log"' })], {
+      repo: REPO,
+      bloqueDir: BLOQUE,
+      temporales: [],
+    });
+    assert.deepEqual(sinTemporal.map((acceso) => acceso.clase), ['fuera']);
+  });
+
+  test('una variable opaca que sigue con una ruta es fuera', () => {
+    const casos = ['cat $OTRA/a', 'cat ${OTRA}/a', 'cat $HOME/.ssh/id_rsa'];
+    for (const command of casos) {
+      assert.deepEqual(
+        auditarComando(command, { workdir: REPO }).map((acceso) => acceso.clase),
+        ['fuera'],
+        command,
+      );
+    }
+    assert.deepEqual(auditarComando('cd sub && echo $PATH', { workdir: REPO }), []);
+  });
+
+  test('la peor clase de un comando manda: fuera sobre temporal y dentro', () => {
+    const mixed = auditarComando(`cat "${TEMPORAL}/a.log" ../../otra/x`, { workdir: REPO });
+    assert.deepEqual(
+      mixed.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+    const temporalYDentro = auditarComando(`cat "${TEMPORAL}/a.log" src/x.ts`, { workdir: REPO });
+    assert.deepEqual(
+      temporalYDentro.map((acceso) => acceso.clase),
+      ['temporal'],
+    );
+  });
+
+  test('una carpeta vecina no es temporal y el repo dentro del temporal no cuenta como temporal', () => {
+    const vecino = auditar([eventoHerramienta('s', 'read', { filePath: 'C:/Users/ana/AppData/Local/Temp2/x' })]);
+    assert.deepEqual(vecino.map((acceso) => acceso.clase), ['fuera']);
+    const repoEnTemporal = auditarAccesosOpencode(
+      [eventoHerramienta('s', 'read', { filePath: 'C:/Temp/repo/src/a.js' })],
+      { repo: 'C:/Temp/repo', bloqueDir: 'C:/Temp/bloques/b', temporales: ['C:/Temp'] },
+    );
+    assert.deepEqual(repoEnTemporal, []);
+  });
+
+  test('marca escritura en write/edit/patch/multiedit y no en read', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'write', { filePath: 'C:/otra/a.txt' }),
+      eventoHerramienta('s', 'edit', { path: 'C:/otra/b.txt' }),
+      eventoHerramienta('s', 'patch', { filePath: 'C:/otra/c.txt' }),
+      eventoHerramienta('s', 'multiedit', { path: 'C:/otra/d.txt' }),
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/e.txt' }),
+    ]);
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.escritura),
+      [true, true, true, true, false],
+    );
+  });
+
+  test('los comandos de escritura marcan escritura en todas sus rutas o en su destino', () => {
+    const casos = [
+      ['mkdir -p C:/otra/dir', true],
+      ['touch C:/otra/f', true],
+      ['rm -rf C:/otra/dir', true],
+      ['rmdir C:/otra/dir', true],
+      ['tee C:/otra/a.log', true],
+      ['truncate -s 0 C:/otra/a.log', true],
+      ['mv C:/otra/a C:/otra/b', true],
+      ['cp C:/otra/a C:/otra/b', true],
+      ['ln C:/otra/a C:/otra/b', true],
+      ['install C:/otra/a C:/otra/b', true],
+      ['sed -i.bak s/a/b/ C:/otra/a.txt', true],
+      ['sed --in-place s/a/b/ C:/otra/a.txt', true],
+      ['sed s/a/b/ C:/otra/a.txt', false],
+      ['echo x > C:/otra/a.txt', true],
+      ['echo x >> C:/otra/a.txt', true],
+      ['echo x &> C:/otra/a.txt', true],
+      ['echo x 1> C:/otra/a.txt', true],
+      ['echo x 2> C:/otra/a.txt', true],
+      ['cat C:/otra/a.txt', false],
+      ['cp C:/otra/a dentro.txt', false],
+      ['cat C:/otra/a.txt > /dev/null', false],
+    ];
+    for (const [command, escritura] of casos) {
+      const accesos = auditarComando(command);
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, 'fuera', command);
+      assert.equal(accesos[0].escritura, escritura, command);
+    }
+  });
+
+  test('reconoce el nombre del comando con ruta o despues de asignaciones', () => {
+    for (const command of ['/usr/bin/mv a C:/otra/b', 'LANG=C mv a C:/otra/b']) {
+      const accesos = auditarComando(command);
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].escritura, true, command);
+    }
+  });
+
+  test('el caso real de mkdir y mv desde el repo sale fuera con escritura', () => {
+    const command =
+      'mkdir -p "../../planificacion/etapas/x/bloques/y/salidas" && mv salidas/* "../../planificacion/etapas/x/bloques/y/salidas/"';
+    const accesos = auditarComando(command, { workdir: REPO });
+    assert.equal(accesos.length, 1);
+    assert.deepEqual(accesos[0], {
+      herramienta: 'bash',
+      detalle: command,
+      negado: false,
+      escritura: true,
+      clase: 'fuera',
+    });
+  });
+
+  test('reconoce sin comillas una ruta con espacios del repo y no la confunde con una vecina', () => {
+    const dentro = [
+      'sed -i "s/a/b/" C:/Users/ana/Mis Proyectos/app/src/x.ts',
+      'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
+      'cat C:\\Users\\ana\\Mis Proyectos\\app\\src\\x.ts',
+      'cat /c/Users/ana/Mis Proyectos/app/src/x.ts',
+    ];
+    for (const command of dentro) {
+      assert.deepEqual(auditarComando(command, { workdir: REPO }), [], command);
+    }
+    const fuera = auditarComando('cat C:/Users/ana/Mis Proyectos/otra/x.ts', { workdir: REPO });
+    assert.deepEqual(
+      fuera.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+  });
+
+  test('reconoce sin comillas una ruta con espacios del temporal', () => {
+    const temporalConEspacios = 'C:/Users/ana/AppData/Local/Temp Folder';
+    const accesos = auditarAccesosOpencode(
+      [eventoHerramienta('s', 'shell', { command: 'cat C:/Users/ana/AppData/Local/Temp Folder/x.log' })],
+      { repo: REPO, bloqueDir: BLOQUE, temporales: [temporalConEspacios] },
+    );
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.clase),
+      ['temporal'],
+    );
+  });
+
+  test('no analiza el cuerpo de un heredoc y si lo que viene despues del cierre', () => {
+    const sinFuera = [
+      "cat <<'EOF'\ncat C:/otra/secreto.txt\nEOF\ncat src/x.txt",
+      "node - <<'EOF'\ncd ..\nEOF\ncat src/x.txt",
+      'cat <<-EOF\n\tcat C:/otra/secreto.txt\n\tEOF\ncat src/x.txt',
+      'cat <<EOF\ncat C:/otra/secreto.txt',
+    ];
+    for (const command of sinFuera) {
+      assert.deepEqual(auditarComando(command), [], command);
+    }
+    const fuera = auditarComando("cat <<'EOF'\nfoo\nEOF\ncat C:/otra/secreto.txt");
+    assert.deepEqual(
+      fuera.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+    const lanzamiento = auditarComando("cat C:/otra/a.txt <<'EOF'\nfoo\nEOF");
+    assert.deepEqual(
+      lanzamiento.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+  });
+
+  test('C15: la union de rutas con espacios no esconde palabras que salen', () => {
+    const casos = [
+      ['cp C:/Users/ana/Mis Proyectos/app/a.txt ../../fuera/', 'fuera', true],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt ../../otra/b.txt', 'fuera', false],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt ~/x', 'fuera', false],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt $HOME/x', 'fuera', false],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt C:/Users/ana/AppData/Local/Temp/b.log', 'temporal', false],
+    ];
+    for (const [command, clase, escritura] of casos) {
+      const accesos = auditarComando(command, { workdir: REPO });
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, clase, command);
+      assert.equal(accesos[0].escritura, escritura, command);
+    }
+    const dentro = [
+      'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
+      'cat C:/Users/ana/Mis Proyectos/app/a b.txt',
+    ];
+    for (const command of dentro) {
+      assert.deepEqual(auditarComando(command, { workdir: REPO }), [], command);
+    }
+  });
+
+  test('C16: solo un heredoc de verdad oculta lineas', () => {
+    const fuera = [
+      'node -e "const a = 1<<2"\ncat ../../secreto.txt',
+      'echo $((1<<3))\ncat ../../secreto.txt',
+      'echo "a <<EOF"\ncat ../../secreto.txt',
+    ];
+    for (const command of fuera) {
+      const accesos = auditarComando(command, { workdir: REPO });
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, 'fuera', command);
+    }
+    const ocultos = ["node - <<'EOF'\ncat ../../x\nEOF", 'cat <<_FIN\n../../x\n_FIN'];
+    for (const command of ocultos) {
+      assert.deepEqual(auditarComando(command, { workdir: REPO }), [], command);
+    }
+  });
+
+  test('resultado.json reparte los accesos por clase y el log lleva conteos y totales', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.salida = [
+      eventoHerramienta('ses-i0', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta('ses-i0', 'write', { filePath: 'C:/otra/nuevo.txt' }),
+      eventoHerramienta('ses-i0', 'shell', { command: 'mkdir -p C:/otra/carpeta' }),
+      eventoHerramienta('ses-i0', 'webfetch', { url: 'https://ejemplo.test/a' }),
+      eventoHerramienta('ses-i0', 'read', { filePath: `${TEMPORAL}/log.txt` }),
+      eventoHerramienta('ses-i0', 'shell', { command: 'git push' }, {
+        status: 'error',
+        error: 'Permission denied: git push',
+      }),
+      eventoHerramienta('ses-i0', 'shell', { command: 'cat src/app.js' }),
+      ...impl.salida,
+    ];
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      extraEnv: { CICLO_TEMPORALES: TEMPORAL },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false, escritura: false },
+      { turno: 'r0-implementador', herramienta: 'write', detalle: 'C:/otra/nuevo.txt', negado: false, escritura: true },
+      {
+        turno: 'r0-implementador',
+        herramienta: 'shell',
+        detalle: 'mkdir -p C:/otra/carpeta',
+        negado: false,
+        escritura: true,
+      },
+      {
+        turno: 'r0-implementador',
+        herramienta: 'webfetch',
+        detalle: 'https://ejemplo.test/a',
+        negado: false,
+        escritura: false,
+      },
+    ]);
+    assert.deepEqual(res.resultado.accesosTemporal, [
+      { turno: 'r0-implementador', herramienta: 'read', detalle: `${TEMPORAL}/log.txt`, negado: false, escritura: false },
+    ]);
+    assert.deepEqual(res.resultado.accesosNegados, [
+      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true, escritura: false },
+    ]);
+    assert.ok(res.stderr.includes('r0 implementador: accesos fuera 4 (2 escrituras), temporal 1, negados dentro 1'));
+    assert.ok(res.stderr.includes('auditoria: accesos fuera 4 (2 escrituras), temporal 1, negados dentro 1'));
+    assert.ok(res.stderr.includes('auditoria: escritura fuera en r0-implementador (write): C:/otra/nuevo.txt'));
+    assert.ok(res.stderr.includes('auditoria: escritura fuera en r0-implementador (shell): mkdir -p C:/otra/carpeta'));
+  });
+
+  test('con turnos de OpenCode sin accesos, el resumen del bloque queda todo en 0', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      extraEnv: { CICLO_TEMPORALES: TEMPORAL },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stderr.includes('auditoria: accesos fuera 0 (0 escrituras), temporal 0, negados dentro 0'));
+    assert.equal(res.stderr.includes('auditoria: escritura fuera en'), false);
+    assert.equal(res.stderr.includes('r0 implementador: accesos fuera'), false);
+    assert.deepEqual(res.resultado.accesosFuera, []);
+    assert.deepEqual(res.resultado.accesosTemporal, []);
+    assert.deepEqual(res.resultado.accesosNegados, []);
+  });
+
+  test('sin turnos de OpenCode no se escribe ninguna linea de totales de la auditoria', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.stderr.includes('auditoria:'), false);
   });
 });
 

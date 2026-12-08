@@ -180,13 +180,15 @@ describe('V-o. auditarAccesosOpencode (C10)', () => {
       eventoHerramienta('s', 'read', { filePath: 'C:/trabajo/repo/../../otra/robo.txt' }),
     ]);
     assert.deepEqual(accesos, [
-      { herramienta: 'read', detalle: 'C:/trabajo/repo/../../otra/robo.txt', negado: false },
+      { herramienta: 'read', detalle: 'C:/trabajo/repo/../../otra/robo.txt', negado: false, escritura: false, clase: 'fuera' },
     ]);
   });
 
   test('subcarpetas del repo con prefijo parecido pero distinto de carpeta se marcan', () => {
     const accesos = auditar([eventoHerramienta('s', 'read', { filePath: 'C:/trabajo/repo-vecino/x.js' })]);
-    assert.deepEqual(accesos, [{ herramienta: 'read', detalle: 'C:/trabajo/repo-vecino/x.js', negado: false }]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'read', detalle: 'C:/trabajo/repo-vecino/x.js', negado: false, escritura: false, clase: 'fuera' },
+    ]);
   });
 
   test('git -C dentro del repo y con ruta relativa no se marcan', () => {
@@ -223,8 +225,8 @@ describe('V-o. auditarAccesosOpencode (C10)', () => {
       }),
     ]);
     assert.deepEqual(accesos, [
-      { herramienta: 'edit', detalle: 'C:/trabajo/repo/src/a.js', negado: true },
-      { herramienta: 'webfetch', detalle: 'https://ejemplo.test', negado: true },
+      { herramienta: 'edit', detalle: 'C:/trabajo/repo/src/a.js', negado: true, escritura: false, clase: 'negado' },
+      { herramienta: 'webfetch', detalle: 'https://ejemplo.test', negado: true, escritura: false, clase: 'fuera' },
     ]);
   });
 
@@ -248,7 +250,9 @@ describe('V-o. auditarAccesosOpencode (C10)', () => {
       ],
       ALCANCE,
     );
-    assert.deepEqual(accesos, [{ herramienta: 'websearch', detalle: 'claves', negado: false }]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'websearch', detalle: 'claves', negado: false, escritura: false, clase: 'fuera' },
+    ]);
     assert.deepEqual(auditarAccesosOpencode(null, ALCANCE), []);
     assert.deepEqual(auditarAccesosOpencode(undefined, ALCANCE), []);
   });
@@ -443,9 +447,10 @@ describe('V-o. punta a punta con opencode-falso', () => {
         herramienta: 'webfetch',
         detalle: 'https://ejemplo.test/pagina',
         negado: false,
+        escritura: false,
       },
     ]);
-    assert.ok(res.stderr.includes('r0 verificador: 1 acceso(s) fuera de la carpeta'));
+    assert.ok(res.stderr.includes('r0 verificador: accesos fuera 1 (0 escrituras), temporal 0, negados dentro 0'));
   });
 
   test('V5 (C5 segunda correccion): en la ronda 2 el implementador retoma --session ses-i1 y el verificador ses-v1', (t) => {
