@@ -50,10 +50,12 @@ Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
   Implementando, DeepSeek entregó 3 de 3 bloques y GLM 2 de 3, de 4 a 11
   veces más lento. Implementa DeepSeek aunque sea el más capaz de los dos:
   lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en
-  proporción a su tamaño. Detrás siguen la revisión dirigida de Opus y
-  Carbon en el PR.
+  proporción a su tamaño. Detrás siguen la revisión dirigida de Opus y la
+  revisión del PR (sección 6, paso 4).
 - **Gemini salió del ciclo** (decisión de Juan, 06-12-2026): toda su cuota
-  queda para Carbon, que revisa el PR. El motor `agy` sigue en el script
+  queda para Carbon, que revisa el PR. Con menos del 20 % de la semanal,
+  Carbon queda para los PR de contratos o seguridad y Sonnet revisa los
+  demás (decisión de Juan, 08-12-2026). El motor `agy` sigue en el script
   (para Miguel, o si Juan lo pide), con el presupuesto diario de Gemini y
   `permisosAgy`: ver "Si un bloque usa agy" en la sección 2.
 - Implementador y verificador son siempre modelos distintos. En el respaldo
@@ -582,15 +584,18 @@ bloque y los controles:
    - lo que ningún criterio cubría.
 3. Decidir si las pruebas del verificador se quedan en el repositorio (van en
    el commit del bloque) o se borran.
-4. Para fusionar, la revisión del PR por Carbon sigue igual: un modelo
-   distinto del que implementó (DeepSeek o Sonnet; sin NaN, Hydrogen, Neon
-   o Sonnet) y del que verificó (GLM, Sonnet u Opus).
-   - Va con encargo acotado (ver la regla de revisión del PR en el
-     `CLAUDE.md` global).
-   - Con NaN, toda la cuota de Gemini es para Carbon, así que se puede
-     revisar siempre que el límite de 5 h tenga lugar. Sin NaN, Carbon sale
-     de la reserva que el presupuesto diario deja para revisar PR
-     (`reservaRevision`).
+4. Para fusionar, el PR lo revisa un modelo distinto del que implementó
+   (DeepSeek o Sonnet; sin NaN, Hydrogen, Neon o Sonnet) y del que verificó
+   (GLM, Sonnet u Opus), con encargo acotado. Quién revisa lo fija la regla
+   de revisión del PR del `CLAUDE.md` global:
+   - Carbon, por defecto. Con NaN, toda la cuota de Gemini es para Carbon,
+     así que revisa siempre que la semanal y el límite de 5 h tengan lugar.
+     Sin NaN, Carbon sale de la reserva que el presupuesto diario deja para
+     revisar PR (`reservaRevision`).
+   - Sonnet `high`, de solo lectura, cuando a la semanal de Gemini le queda
+     menos del 20 % y el PR no toca contratos ni seguridad. Nunca en un PR
+     con bloques que Sonnet implementó o verificó (el respaldo, o el par sin
+     NaN): ese espera a Carbon, como los de contratos o seguridad.
 
 "Todo el código se revisa antes del PR" se cumple así: el verificador lee y
 prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
