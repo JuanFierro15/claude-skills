@@ -400,15 +400,25 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    Con OpenCode, además audita los eventos del turno: acceso a la web, rutas
    fuera del repositorio y de la carpeta del bloque, comandos de terminal que
    salen y permisos negados. En la terminal mira el `workdir` de la
-   herramienta y cada comando de una línea compuesta (`;`, `&&`, `||`,
-   `|`, `&`): `cd`, `git -C` (también pegado, `-C../otro`),
-   `--prefix=` y las rutas, también las de una redirección. Un `cd` o
-   `pushd` a una carpeta del repositorio cambia la carpeta desde la que se
-   leen las rutas que siguen, solo si va unido a ellas por `&&`, `;` o un
-   salto de línea y el comando no tiene paréntesis, acentos graves ni
-   `popd`. Así, el seguimiento nunca esconde una salida. Un `cd` sin
-   carpeta cuenta como salida (va a la carpeta personal). Las opciones de
-   Windows con `//` (`tasklist //FI`) no cuentan como rutas. Lo que encuentra queda en `accesosFuera`; no
+   herramienta y cada parte de un comando compuesto (`;`, `&&`, `||`,
+   `|`, `&` y el salto de línea): `cd`, `git -C` (también pegado,
+   `-C../otro`), `--prefix=` y las rutas, también las de una redirección.
+   Las rutas se leen desde el `workdir` o el repositorio. La única
+   excepción es el patrón común `cd <carpeta> && ...`:
+   - El `cd` (o `pushd`) va primero, con una carpeta literal del
+     repositorio o del bloque.
+   - En el comando no hay otro `cd`, `pushd`, `popd`, `builtin`,
+     `command` ni `eval`, ni variables, acentos graves, paréntesis,
+     comentarios, here-docs ni comillas escapadas.
+   - Con eso, las rutas de la cadena de `&&` o `|` que sigue se leen
+     desde esa carpeta.
+
+   El seguimiento es así de corto a propósito: una versión que interpretaba
+   más sintaxis de bash dejaba esconder salidas. Un `cd` sin carpeta
+   cuenta como salida (va a la carpeta personal). Las opciones de Windows
+   con `//` (`tasklist //FI`) no cuentan como rutas.
+
+   Lo que encuentra queda en `accesosFuera`; no
    escala, lo revisa el orquestador.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`.
