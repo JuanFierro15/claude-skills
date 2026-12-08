@@ -520,30 +520,46 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    Para que `cd` no llene la auditoría de falsas alarmas, el script les
    pide a los agentes de OpenCode que usen el `workdir` de la terminal.
 
-   Cada acceso se clasifica:
-   - `fuera`: la web o una ruta fuera del repositorio, de la carpeta del
-     bloque y de los temporales. Una variable que no es del temporal
-     seguida de una ruta (`$HOME/x`) también cuenta: no se puede resolver.
-   - `temporal`: solo toca carpetas temporales: `os.tmpdir()`, la de
-     OpenCode (`~/.local/share/opencode`) y `$TMPDIR`, `$TEMP` o
-     `%TEMP%`. Otra lista se pasa en `CICLO_TEMPORALES` (separada por
-     `path.delimiter`; vacía, ninguna).
+   Cada acceso se clasifica, sin quitar nunca texto del comando antes de
+   analizarlo:
+   - Primero se juntan todos sus motivos con la misma lectura de siempre:
+     cada palabra de cada parte del comando, también dentro de un heredoc
+     o después de un `#`.
+   - Solo dos reglas exactas bajan un motivo:
+     - Una ruta resuelta dentro de una carpeta temporal pasa a `temporal`.
+       Son temporales `os.tmpdir()` y la carpeta de OpenCode, o la lista de
+       `CICLO_TEMPORALES` (separada por `path.delimiter`; vacía, ninguna).
+       También cuentan `$TMPDIR`, `$TEMP`, `$TMP` o `%TEMP%` seguidos de
+       una ruta sin otras variables.
+     - El primer pedazo de una raíz del alcance cortada en un espacio
+       (`C:/Users/ana/Mis` de `C:/Users/ana/Mis Proyectos/app/...`) se
+       descarta si, con las palabras que siguen, queda dentro de esa raíz.
+       Esas palabras se revisan solas.
+   - Una variable en lugar de una ruta (`> $DEST`, `git -C $DEST`) o
+     seguida de una ruta (`$HOME/x`, `%USERPROFILE%\x`) cuenta como
+     `fuera`.
+   - Una prueba diferencial compara con una copia congelada de la versión
+     anterior (`scripts/pruebas/auditoria-main.mjs`): todo lo que esa
+     informaba se sigue informando, salvo por esas dos reglas.
+
+   Las clases son:
+   - `fuera`: la web, o algún motivo que quedó fuera;
+   - `temporal`: todos sus motivos quedaron en el temporal;
    - `negado`: un permiso negado dentro del alcance.
-   - Cada acceso dice además si escribe (`escritura`): las herramientas
-     `write`, `edit`, `patch` y `multiedit`, y en la terminal
-     `mkdir`, `touch`, `rm`, `rmdir`, `tee`, `truncate`, `mv`,
-     el destino de `cp`, `ln` e `install`, `sed -i` y las
-     redirecciones de salida (`>`, `>>`, `2>`).
-   - Una ruta absoluta sin comillas con espacios se reconoce entera si
-     empieza como el repositorio, la carpeta del bloque o un temporal. Solo
-     se le unen palabras que, solas, no se informarían: un `../` o una
-     ruta absoluta que sigue se revisa aparte.
-   - El cuerpo de un heredoc no se analiza (su palabra de cierre empieza
-     con letra o `_`, así que `1<<2` no es heredoc).
-   - Límites: lo que va dentro de `bash -c "..."`, `sh -c`,
-     `powershell -c` o `cmd /c` no se analiza (issue #14). Una ruta sin
-     comillas con espacios que está fuera del alcance se informa como
-     `fuera`, pero su escritura puede no marcarse.
+
+   Cada acceso dice además si escribe (`escritura`):
+   - las herramientas `write`, `edit`, `patch` y `multiedit`;
+   - en la terminal, `mkdir`, `touch`, `rm`, `rmdir`, `tee`, `truncate` y
+     `mv`, el destino de `cp`, `ln` e `install`, `sed -i` y las
+     redirecciones de salida, también dentro de `$(...)`.
+
+   Es una marca de mejor esfuerzo: si falla, el acceso igual se informa.
+
+   Límites:
+   - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o
+     `cmd /c` no se analiza (issue #14);
+   - una ruta sin comillas con espacios que está fuera del alcance se
+     informa como `fuera`, pero su escritura puede no marcarse.
 
    Nada de esto escala: lo revisa el orquestador. El log de cada turno
    dice `accesos fuera <n> (<e> escrituras), temporal <t>, negados dentro
@@ -618,7 +634,8 @@ bloque y los controles:
   dentro del repositorio) y se miran solo si algo no cuadra. En la etapa 40
   de Convite, un `mv` del verificador a `../../planificacion/...` creó una
   carpeta fuera del repositorio y se perdió entre 55 avisos: ahora sale
-  como escritura fuera, en su propia línea del log.
+  como escritura fuera, en su propia línea del log. Lo que va dentro de un
+  heredoc se informa como en cualquier otra parte del comando.
 - `procesosCerrados`: lo que el script cerró al terminar cada turno, con
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
   `huerfano`).
