@@ -260,14 +260,14 @@ describe('verificador auditoria clasificada: C6 rutas sin comillas con espacios'
 });
 
 describe('verificador auditoria clasificada: C7 heredocs', () => {
-  test('C7: el cuerpo no se analiza y el cierre termina el salto', () => {
+  test('C7: el cuerpo se lee como parte del comando y no esconde lo que sale', () => {
     for (const command of [
       "node - <<'EOF'\ncat C:/otra/x\ncat ../../fuera\ncd /\nEOF",
       "node - <<EOF\ncat C:/otra/x\ncd /\nEOF",
       "node - <<\"PY\"\ncat C:/otra/x\ncd /\nPY",
       "node - <<-EOF\n\tcat C:/otra/x\n\tcd /\n\tEOF",
     ]) {
-      assert.deepEqual(comando(command), [], command);
+      assert.deepEqual(clases(comando(command)), ['fuera'], command);
     }
   });
 
@@ -279,8 +279,8 @@ describe('verificador auditoria clasificada: C7 heredocs', () => {
     assert.deepEqual(clases(comando("cat <<'EOF'\nfoo\nEOF\ncat ../../otra/b")), ['fuera']);
   });
 
-  test('C7: heredoc sin linea de cierre no informa nada de lo que sigue', () => {
-    assert.deepEqual(comando("cat <<'EOF'\ncat ../../otra/a\ncat ../../otra/b"), []);
+  test('C7: heredoc sin linea de cierre no oculta lo que sigue', () => {
+    assert.deepEqual(clases(comando("cat <<'EOF'\ncat ../../otra/a\ncat ../../otra/b")), ['fuera']);
   });
 });
 

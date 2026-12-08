@@ -109,9 +109,9 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
     );
   });
 
-  test('heredoc: la linea de cierre con espacios y heredocs encadenados', () => {
-    // La linea de cierre con espacios a la izquierda reanuda el analisis:
-    // sobre-informa frente a bash, pero no esconde nada (detalle, no bloquea).
+  test('heredoc: el cuerpo tambien se lee y nada queda oculto', () => {
+    // El diseno nuevo no quita el cuerpo del heredoc: se analiza como texto del
+    // comando, asi que lo que sale dentro tambien se informa.
     assert.deepEqual(
       clases(comando("cat <<'EOF'\n  EOF\ncat ../../otra/b")),
       ['fuera'],
@@ -120,7 +120,10 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
       clases(comando("cat <<'EOF'\ncat C:/otra/a\nEOF\ncat <<'FIN'\nbody\nFIN\ncat ../../otra/b")),
       ['fuera'],
     );
-    assert.deepEqual(comando("cat <<'EOF'\ncat C:/otra/a\nEOF\ncat <<'FIN'\ncat ../../otra/b\nFIN"), []);
+    assert.deepEqual(
+      clases(comando("cat <<'EOF'\ncat C:/otra/a\nEOF\ncat <<'FIN'\ncat ../../otra/b\nFIN")),
+      ['fuera'],
+    );
   });
 
   test('una variable del temporal sola cuenta como ruta del primer temporal', () => {
