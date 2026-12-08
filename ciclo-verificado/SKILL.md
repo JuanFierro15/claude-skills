@@ -520,8 +520,35 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    Para que `cd` no llene la auditoría de falsas alarmas, el script les
    pide a los agentes de OpenCode que usen el `workdir` de la terminal.
 
-   Lo que encuentra queda en `accesosFuera`; no
-   escala, lo revisa el orquestador.
+   Cada acceso se clasifica:
+   - `fuera`: la web o una ruta fuera del repositorio, de la carpeta del
+     bloque y de los temporales. Una variable que no es del temporal
+     seguida de una ruta (`$HOME/x`) también cuenta: no se puede resolver.
+   - `temporal`: solo toca carpetas temporales: `os.tmpdir()`, la de
+     OpenCode (`~/.local/share/opencode`) y `$TMPDIR`, `$TEMP` o
+     `%TEMP%`. Otra lista se pasa en `CICLO_TEMPORALES` (separada por
+     `path.delimiter`; vacía, ninguna).
+   - `negado`: un permiso negado dentro del alcance.
+   - Cada acceso dice además si escribe (`escritura`): las herramientas
+     `write`, `edit`, `patch` y `multiedit`, y en la terminal
+     `mkdir`, `touch`, `rm`, `rmdir`, `tee`, `truncate`, `mv`,
+     el destino de `cp`, `ln` e `install`, `sed -i` y las
+     redirecciones de salida (`>`, `>>`, `2>`).
+   - Una ruta absoluta sin comillas con espacios se reconoce entera si
+     empieza como el repositorio, la carpeta del bloque o un temporal. Solo
+     se le unen palabras que, solas, no se informarían: un `../` o una
+     ruta absoluta que sigue se revisa aparte.
+   - El cuerpo de un heredoc no se analiza (su palabra de cierre empieza
+     con letra o `_`, así que `1<<2` no es heredoc).
+   - Límites: lo que va dentro de `bash -c "..."`, `sh -c`,
+     `powershell -c` o `cmd /c` no se analiza (issue #14). Una ruta sin
+     comillas con espacios que está fuera del alcance se informa como
+     `fuera`, pero su escritura puede no marcarse.
+
+   Nada de esto escala: lo revisa el orquestador. El log de cada turno
+   dice `accesos fuera <n> (<e> escrituras), temporal <t>, negados dentro
+   <k>`, y al final `auditoria: ...` con el total y una línea por cada
+   escritura fuera.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
    cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
@@ -581,16 +608,17 @@ bloque y los controles:
   con lo que decidió el par, o `null` si no se evaluó (sin `respaldo`, o el
   par principal no usa agy).
 - `permisosAgy`: la ruta resuelta del archivo, o `null` sin él.
-- `accesosFuera`: lo que encontró la auditoría de OpenCode, uno por acceso,
-  con `turno`, `herramienta`, `detalle` y `negado`. Leerlo siempre: un
-  acceso a otro repositorio o a la web merece una mirada al diff aunque el
-  bloque haya aprobado. Hasta que se cierre la issue #8 trae muchas falsas
-  alarmas: el temporal del sistema, las salidas de la terminal de OpenCode
-  y rutas del repositorio cortadas en un espacio. Buscar en particular las
-  rutas con `../` y las absolutas que no estén en el temporal, y anotar en
-  el reporte lo que se encuentre. En la etapa 40 de Convite, un `mv` del
-  verificador a `../../planificacion/...` creó una carpeta fuera del
-  repositorio y se perdió entre 55 avisos.
+- `accesosFuera`, `accesosTemporal` y `accesosNegados`: lo que encontró la
+  auditoría de OpenCode, por clase, uno por acceso, con `turno`,
+  `herramienta`, `detalle`, `negado` y `escritura`. Leer siempre
+  `accesosFuera`, empezando por las escrituras: un acceso a otro
+  repositorio o a la web merece una mirada al diff aunque el bloque haya
+  aprobado, y lo que se encuentre se anota en el reporte. Las otras dos
+  listas son las falsas alarmas de antes (temporales y permisos negados
+  dentro del repositorio) y se miran solo si algo no cuadra. En la etapa 40
+  de Convite, un `mv` del verificador a `../../planificacion/...` creó una
+  carpeta fuera del repositorio y se perdió entre 55 avisos: ahora sale
+  como escritura fuera, en su propia línea del log.
 - `procesosCerrados`: lo que el script cerró al terminar cada turno, con
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
   `huerfano`).
