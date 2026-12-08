@@ -55,7 +55,8 @@ Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
 - **Gemini salió del ciclo** (decisión de Juan, 06-12-2026): toda su cuota
   queda para Carbon, que revisa el PR. Con menos del 20 % de la semanal,
   Carbon queda para los PR de contratos o seguridad y Sonnet revisa los
-  demás (decisión de Juan, 08-12-2026). El motor `agy` sigue en el script
+  demás, salvo los que tienen código suyo (decisión de Juan, 08-12-2026;
+  sección 6, paso 4). El motor `agy` sigue en el script
   (para Miguel, o si Juan lo pide), con el presupuesto diario de Gemini y
   `permisosAgy`: ver "Si un bloque usa agy" en la sección 2.
 - Implementador y verificador son siempre modelos distintos. En el respaldo
@@ -588,14 +589,17 @@ bloque y los controles:
    (DeepSeek o Sonnet; sin NaN, Hydrogen, Neon o Sonnet) y del que verificó
    (GLM, Sonnet u Opus), con encargo acotado. Quién revisa lo fija la regla
    de revisión del PR del `CLAUDE.md` global:
-   - Carbon, por defecto. Con NaN, toda la cuota de Gemini es para Carbon,
-     así que revisa siempre que la semanal y el límite de 5 h tengan lugar.
-     Sin NaN, Carbon sale de la reserva que el presupuesto diario deja para
-     revisar PR (`reservaRevision`).
-   - Sonnet `high`, de solo lectura, cuando a la semanal de Gemini le queda
-     menos del 20 % y el PR no toca contratos ni seguridad. Nunca en un PR
-     con bloques que Sonnet implementó o verificó (el respaldo, o el par sin
-     NaN): ese espera a Carbon, como los de contratos o seguridad.
+   - Carbon, por defecto: con la semanal de Gemini en 20 % o más, y siempre
+     en los PR que Sonnet no puede revisar. Con NaN, toda la cuota de Gemini
+     es para Carbon. Sin NaN, Carbon sale de la reserva que el presupuesto
+     diario deja para revisar PR (`reservaRevision`).
+   - Sonnet `high`, de solo lectura y sin correr pruebas, cuando a la
+     semanal de Gemini le queda menos del 20 % y el PR no toca contratos ni
+     seguridad. Nunca en un PR con bloques que Sonnet implementó o verificó
+     (el respaldo, o el par sin NaN): ese espera a Carbon, como los de
+     contratos o seguridad cuando a Carbon no le alcanza la cuota.
+   - La re-revisión la hace el revisor de la ronda anterior; los casos en
+     que cambia están en la regla global.
 
 "Todo el código se revisa antes del PR" se cumple así: el verificador lee y
 prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
