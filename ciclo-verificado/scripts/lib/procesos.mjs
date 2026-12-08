@@ -1,0 +1,648 @@
+// Observador de procesos, cierre por turno y ejecucion con limite de tiempo.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { esObjetoPlano } from './comun.mjs';
+
+const POLL_PROCESOS_MS_DEFECTO = 3000;
+
+const REGLA_DESCENDIENTE = 'descendiente';
+
+const REGLA_HUERFANO = 'huerfano';
+
+const NOMBRES_NAVEGADOR_HEADLESS = new Set(['chrome', 'msedge', 'chromium', 'headless_shell']);
+
+let contadorObservadores = 0;
+
+/**
+ * Resuelve cada cuantos milisegundos se observan los procesos del equipo.
+ * Un valor ausente, no numerico, 0 o negativo usa 3000 por defecto.
+ */
+export function resolverPollProcesosMs(valor = process.env.CICLO_POLL_PROCESOS_MS) {
+  if (valor === undefined || valor === null || valor === '') return POLL_PROCESOS_MS_DEFECTO;
+  const numero = Number(valor);
+  if (!Number.isFinite(numero) || numero <= 0) return POLL_PROCESOS_MS_DEFECTO;
+  const entero = Math.floor(numero);
+  return entero > 0 ? entero : POLL_PROCESOS_MS_DEFECTO;
+}
+
+function procesoValido(proceso) {
+  return (
+    esObjetoPlano(proceso) &&
+    Number.isInteger(proceso.pid) &&
+    proceso.pid >= 0 &&
+    Number.isInteger(proceso.ppid) &&
+    proceso.ppid >= 0 &&
+    typeof proceso.nombre === 'string' &&
+    typeof proceso.comando === 'string' &&
+    typeof proceso.inicioMs === 'number' &&
+    Number.isFinite(proceso.inicioMs) &&
+    proceso.inicioMs >= 0
+  );
+}
+
+/**
+ * Parsea una lista de procesos como la escribe el observador: un JSON con un
+ * arreglo (o un objeto si trae uno solo). Devuelve null si no se entiende.
+ */
+export function parsearListaProcesos(salida) {
+  const texto = typeof salida === 'string' ? salida.trim() : '';
+  if (!texto) return null;
+  let valor;
+  try {
+    valor = JSON.parse(texto);
+  } catch {
+    return null;
+  }
+  if (valor === null || valor === undefined) return null;
+  const lista = Array.isArray(valor) ? valor : [valor];
+  if (lista.length === 0) return [];
+  const procesos = [];
+  for (const proceso of lista) {
+    if (!procesoValido(proceso)) return null;
+    procesos.push({
+      pid: proceso.pid,
+      ppid: proceso.ppid,
+      nombre: proceso.nombre,
+      comando: proceso.comando,
+      inicioMs: proceso.inicioMs,
+    });
+  }
+  return procesos;
+}
+
+function normalizarComparacion(texto) {
+  return String(texto ?? '')
+    .replace(/\\/g, '/')
+    .toLowerCase();
+}
+
+function nombreSinExtension(nombre) {
+  return String(nombre ?? '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase();
+}
+
+function esNavegadorHeadless(proceso) {
+  if (!NOMBRES_NAVEGADOR_HEADLESS.has(nombreSinExtension(proceso.nombre))) return false;
+  return String(proceso.comando ?? '').toLowerCase().includes('--headless');
+}
+
+function indiceInstancias(procesos) {
+  const mapa = new Map();
+  for (const proceso of procesos) {
+    if (!procesoValido(proceso)) continue;
+    let instancias = mapa.get(proceso.pid);
+    if (!instancias) {
+      instancias = [];
+      mapa.set(proceso.pid, instancias);
+    }
+    if (!instancias.some((p) => p.inicioMs === proceso.inicioMs)) {
+      instancias.push(proceso);
+    }
+  }
+  return mapa;
+}
+
+// Instancia de `pid` que pudo haber sido el padre de un proceso nacido en `inicioMax`.
+function buscarInstancia(mapa, pid, inicioMax) {
+  const instancias = mapa.get(pid);
+  if (!instancias) return null;
+  let mejor = null;
+  for (const proceso of instancias) {
+    if (proceso.inicioMs > inicioMax) continue;
+    if (!mejor || proceso.inicioMs > mejor.inicioMs) mejor = proceso;
+  }
+  return mejor;
+}
+
+function pidAncestros(mapa) {
+  const ancestros = new Set([process.pid]);
+  if (Number.isInteger(process.ppid) && process.ppid > 0) ancestros.add(process.ppid);
+  let actual = buscarInstancia(mapa, process.pid, Number.POSITIVE_INFINITY);
+  for (let vueltas = 0; actual && actual.ppid > 0 && vueltas < 1000; vueltas += 1) {
+    if (ancestros.has(actual.ppid)) break;
+    ancestros.add(actual.ppid);
+    actual = buscarInstancia(mapa, actual.ppid, actual.inicioMs);
+  }
+  return ancestros;
+}
+
+function esDescendienteDe(proceso, raizPid, mapa, desdeMs) {
+  if (proceso.pid === raizPid) return false;
+  let actual = proceso;
+  const visitados = new Set([`${proceso.pid}:${proceso.inicioMs}`]);
+  for (let vueltas = 0; vueltas < 1000; vueltas += 1) {
+    if (actual.ppid === raizPid) return true;
+    const padre = buscarInstancia(mapa, actual.ppid, actual.inicioMs);
+    if (!padre) return false;
+    if (padre.inicioMs < desdeMs) return false;
+    const clave = `${padre.pid}:${padre.inicioMs}`;
+    if (visitados.has(clave)) return false;
+    visitados.add(clave);
+    actual = padre;
+  }
+  return false;
+}
+
+function padreSigueVivo(proceso, finales) {
+  const padre = finales.find((p) => p.pid === proceso.ppid);
+  return padre !== undefined && padre.inicioMs <= proceso.inicioMs;
+}
+
+// Despues de la ruta del repo solo puede venir un separador de ruta, una comilla,
+// un espacio o el final del texto. Asi `convite` no coincide con `convite-worktrees`
+// ni con `convite2`, aunque sean worktrees hermanos del mismo repo.
+const LIMITES_RUTA_REPO = new Set(['', '/', '"', "'", ' ']);
+
+function comandoNombraRutaDeRepo(comando, repoNormalizado) {
+  if (!repoNormalizado) return false;
+  const texto = normalizarComparacion(comando);
+  let desde = 0;
+  for (;;) {
+    const indice = texto.indexOf(repoNormalizado, desde);
+    if (indice === -1) return false;
+    const siguiente = texto[indice + repoNormalizado.length] ?? '';
+    if (LIMITES_RUTA_REPO.has(siguiente)) return true;
+    desde = indice + 1;
+  }
+}
+
+function esHuerfanoDeEsteRepo(proceso, finales, repoNormalizado) {
+  if (padreSigueVivo(proceso, finales)) return false;
+  if (comandoNombraRutaDeRepo(proceso.comando, repoNormalizado)) {
+    return true;
+  }
+  return esNavegadorHeadless(proceso);
+}
+
+/**
+ * Elige, entre los procesos vivos al terminar un turno, los que nacieron desde
+ * `desdeMs` y son descendientes de `raizPid` o huerfanos de este repositorio.
+ * Nunca devuelve el proceso del script ni sus ancestros.
+ */
+export function elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo }) {
+  const listaVistos = Array.isArray(vistos) ? vistos : [];
+  const listaFinales = Array.isArray(finales) ? finales.filter(procesoValido) : [];
+  const mapa = indiceInstancias([...listaVistos.filter(procesoValido), ...listaFinales]);
+  const ancestros = pidAncestros(mapa);
+  const desde = typeof desdeMs === 'number' && Number.isFinite(desdeMs) ? desdeMs : 0;
+  const raiz = Number.isInteger(raizPid) && raizPid > 0 ? raizPid : null;
+  const repoNormalizado = normalizarComparacion(repo).replace(/\/+$/, '');
+  const elegidos = [];
+  const yaElegidos = new Set();
+
+  for (const proceso of listaFinales) {
+    if (proceso.pid <= 0 || yaElegidos.has(proceso.pid)) continue;
+    if (proceso.inicioMs < desde) continue;
+    if (ancestros.has(proceso.pid)) continue;
+
+    let regla = null;
+    if (raiz !== null && esDescendienteDe(proceso, raiz, mapa, desde)) {
+      regla = REGLA_DESCENDIENTE;
+    } else if (esHuerfanoDeEsteRepo(proceso, listaFinales, repoNormalizado)) {
+      regla = REGLA_HUERFANO;
+    }
+    if (regla !== null) {
+      elegidos.push({ ...proceso, regla });
+      yaElegidos.add(proceso.pid);
+    }
+  }
+  return elegidos;
+}
+
+export function resolverLimiteMs(nombreEnv, minutos) {
+  const crudo = process.env[nombreEnv];
+  if (crudo !== undefined && crudo !== '') {
+    const ms = Number(crudo);
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.min(Math.floor(ms), 2147483647);
+    }
+  }
+  return Math.min(minutos * 60 * 1000, 2147483647);
+}
+
+export function matarArbolPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  } else {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Ignorar si ya termino
+    }
+  }
+}
+
+function matarArbolProceso(child) {
+  if (!child || child.pid === undefined) return;
+  matarArbolPid(child.pid);
+}
+
+function escaparComillasSimplesPowerShell(texto) {
+  return String(texto).replace(/'/g, "''");
+}
+
+function cuerpoListaPowerShell() {
+  return [
+    'function ListaProcesos {',
+    '  $lista = @(Get-CimInstance Win32_Process | ForEach-Object {',
+    '    [pscustomobject]@{',
+    '      pid = [int]$_.ProcessId;',
+    '      ppid = [int]$_.ParentProcessId;',
+    '      nombre = [string]$_.Name;',
+    '      comando = if ($_.CommandLine) { [string]$_.CommandLine } else { "" };',
+    '      inicioMs = if ($_.CreationDate) { [long]([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }',
+    '    }',
+    '  })',
+    '  return (ConvertTo-Json -InputObject $lista -Compress -Depth 3)',
+    '}',
+  ].join('\n');
+}
+
+function scriptObservadorPowerShell(pollMs, rutaDisparo) {
+  const disparo = escaparComillasSimplesPowerShell(rutaDisparo);
+  return `${cuerpoListaPowerShell()}
+$trigger = '${disparo}'
+$ErrorActionPreference = 'Stop'
+while ($true) {
+  $fin = [DateTimeOffset]::Now.AddMilliseconds(${pollMs})
+  while ([DateTimeOffset]::Now -lt $fin) {
+    if (Test-Path -LiteralPath $trigger) {
+      [Console]::Out.WriteLine("FINAL " + (ListaProcesos))
+      [Console]::Out.Flush()
+      exit 0
+    }
+    Start-Sleep -Milliseconds 25
+  }
+  [Console]::Out.WriteLine((ListaProcesos))
+  [Console]::Out.Flush()
+}`;
+}
+
+function scriptObservadorUnix() {
+  return String.raw`const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const trigger = process.argv[1];
+const pollMs = Number(process.argv[2]);
+function lista() {
+  let salida = '';
+  try {
+    salida = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args=,etimes='], {
+      encoding: 'utf8',
+      windowsHide: true,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+  const ahora = Date.now();
+  const procesos = [];
+  for (const linea of salida.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*?)\s+(\d+)\s*$/.exec(linea);
+    if (!m) continue;
+    procesos.push({
+      pid: Number(m[1]),
+      ppid: Number(m[2]),
+      nombre: m[3],
+      comando: m[4],
+      inicioMs: ahora - Number(m[5]) * 1000,
+    });
+  }
+  return procesos;
+}
+function escribir(procesos) {
+  if (procesos === null) return;
+  process.stdout.write(JSON.stringify(procesos) + '\n');
+}
+while (true) {
+  const fin = Date.now() + pollMs;
+  let terminar = false;
+  while (Date.now() < fin) {
+    if (fs.existsSync(trigger)) {
+      terminar = true;
+      break;
+    }
+    const pausa = Math.max(5, Math.min(25, fin - Date.now()));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pausa);
+  }
+  if (terminar) {
+    const finales = lista();
+    if (finales !== null) process.stdout.write('FINAL ' + JSON.stringify(finales) + '\n');
+    process.exit(0);
+  }
+  escribir(lista());
+}`;
+}
+
+// CICLO_PROCESOS_CMD permite sustituir el observador en las pruebas: un .mjs se
+// ejecuta con node y cualquier otro valor se usa tal cual, siempre con la ruta
+// de disparo y el intervalo como argumentos. El valor `ninguno` apaga el
+// observador: no se arranca ningun proceso y no se cierra nada.
+export function observacionProcesosDesactivada() {
+  return process.env.CICLO_PROCESOS_CMD === 'ninguno';
+}
+
+function resolverComandoObservadorProcesos(pollMs, rutaDisparo) {
+  const override = process.env.CICLO_PROCESOS_CMD;
+  if (override !== undefined && override !== '') {
+    if (/\.(mjs|js|cjs)$/i.test(override)) {
+      if (!fs.existsSync(override)) {
+        return { ok: false, motivo: `CICLO_PROCESOS_CMD apunta a un archivo inexistente: ${override}` };
+      }
+      return { ok: true, cmd: process.execPath, args: [override, rutaDisparo, String(pollMs)] };
+    }
+    return { ok: true, cmd: override, args: [rutaDisparo, String(pollMs)] };
+  }
+  if (process.platform === 'win32') {
+    return {
+      ok: true,
+      cmd: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-Command', scriptObservadorPowerShell(pollMs, rutaDisparo)],
+    };
+  }
+  return { ok: true, cmd: process.execPath, args: ['-e', scriptObservadorUnix(), rutaDisparo, String(pollMs)] };
+}
+
+function esperarConLimite(promesa, limiteMs) {
+  return new Promise((resolve) => {
+    let resuelto = false;
+    const timer = setTimeout(() => {
+      if (resuelto) return;
+      resuelto = true;
+      resolve(null);
+    }, limiteMs);
+    promesa.then((valor) => {
+      if (resuelto) return;
+      resuelto = true;
+      clearTimeout(timer);
+      resolve(valor);
+    });
+  });
+}
+
+/**
+ * Arranca el observador de procesos: un solo proceso que repite la consulta y
+ * escribe una linea JSON por vuelta. `finalizar` le pide la ultima foto y lo cierra.
+ */
+export function iniciarObservadorProcesos(pollMs) {
+  if (observacionProcesosDesactivada()) {
+    return {
+      ok: true,
+      desactivado: true,
+      motivo: () => '',
+      vistos: [],
+      finalizar: async () => null,
+      detener: async () => {},
+    };
+  }
+
+  contadorObservadores += 1;
+  const rutaDisparo = path.join(
+    os.tmpdir(),
+    `ciclo-procesos-${process.pid}-${Date.now()}-${contadorObservadores}.trigger`,
+  );
+  try {
+    fs.rmSync(rutaDisparo, { force: true });
+  } catch {
+    // No existia
+  }
+
+  const resuelto = resolverComandoObservadorProcesos(pollMs, rutaDisparo);
+  if (!resuelto.ok) {
+    return {
+      ok: false,
+      motivo: () => resuelto.motivo,
+      vistos: [],
+      finalizar: async () => null,
+      detener: async () => {},
+    };
+  }
+
+  let child;
+  try {
+    child = spawn(resuelto.cmd, resuelto.args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      motivo: () => err.message,
+      vistos: [],
+      finalizar: async () => null,
+      detener: async () => {},
+    };
+  }
+
+  const vistos = [];
+  const clavesVistas = new Set();
+  const agregarLista = (lista) => {
+    for (const proceso of lista) {
+      const clave = `${proceso.pid}:${proceso.inicioMs}`;
+      if (clavesVistas.has(clave)) continue;
+      clavesVistas.add(clave);
+      vistos.push(proceso);
+    }
+  };
+
+  let buffer = '';
+  let stderr = '';
+  let motivoFallo = null;
+  let finales = null;
+  let finalRecibido = false;
+  let cerrado = false;
+  let resolverFinal = null;
+  let resolverCierre = null;
+  const promesaFinal = new Promise((resolve) => {
+    resolverFinal = resolve;
+  });
+  const promesaCierre = new Promise((resolve) => {
+    resolverCierre = resolve;
+  });
+
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk) => {
+    buffer += chunk;
+    let corte;
+    while ((corte = buffer.indexOf('\n')) !== -1) {
+      const linea = buffer.slice(0, corte).replace(/\r$/, '');
+      buffer = buffer.slice(corte + 1);
+      if (!linea.trim()) continue;
+      if (linea.startsWith('FINAL ')) {
+        const lista = parsearListaProcesos(linea.slice(6));
+        if (lista === null) {
+          if (!motivoFallo) motivoFallo = 'la lista final de procesos no se entiende';
+        } else {
+          finales = lista;
+          finalRecibido = true;
+          if (resolverFinal) resolverFinal(finales);
+        }
+        continue;
+      }
+      const lista = parsearListaProcesos(linea);
+      if (lista === null) {
+        if (!motivoFallo) motivoFallo = 'la lista de procesos no se entiende';
+        continue;
+      }
+      agregarLista(lista);
+    }
+  });
+
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', (chunk) => {
+    stderr += chunk;
+    if (stderr.length > 4000) stderr = stderr.slice(-4000);
+  });
+
+  child.on('error', (err) => {
+    if (!motivoFallo) motivoFallo = err.message;
+  });
+
+  child.on('close', () => {
+    cerrado = true;
+    if (!finalRecibido && resolverFinal) {
+      finalRecibido = true;
+      resolverFinal(null);
+    }
+    if (resolverCierre) resolverCierre();
+  });
+
+  const motivo = () => {
+    if (motivoFallo) return motivoFallo;
+    const ultima = stderr.trim().split(/\r?\n/).filter(Boolean).at(-1);
+    return ultima ?? '';
+  };
+
+  const detener = async () => {
+    try {
+      fs.rmSync(rutaDisparo, { force: true });
+    } catch {
+      // Se borra al salir
+    }
+    if (!cerrado && child.pid) matarArbolPid(child.pid);
+    await esperarConLimite(promesaCierre, 2500);
+  };
+
+  const finalizar = async () => {
+    if (cerrado) {
+      await detener();
+      return finalRecibido ? finales : null;
+    }
+    try {
+      fs.writeFileSync(rutaDisparo, 'fin', 'utf8');
+    } catch (err) {
+      if (!motivoFallo) motivoFallo = err.message;
+      await detener();
+      return null;
+    }
+    const limite = Math.max(10000, pollMs * 2 + 5000);
+    const recibido = await esperarConLimite(promesaFinal, limite);
+    await detener();
+    if (recibido === null) {
+      if (!motivoFallo) motivoFallo = 'el observador no respondio';
+      return null;
+    }
+    return recibido;
+  };
+
+  return { ok: true, vistos, finalizar, detener, motivo };
+}
+
+export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs, env }) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let combinada = '';
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+    let forceTimer = null;
+
+    const finalizar = (resultado) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (forceTimer) clearTimeout(forceTimer);
+      resolve(resultado);
+    };
+
+    let child;
+    try {
+      const opciones = { shell, cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+      if (env !== undefined) opciones.env = env;
+      child = args ? spawn(cmd, args, opciones) : spawn(cmd, opciones);
+    } catch (err) {
+      finalizar({
+        spawnError: err.message,
+        timedOut: false,
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        combinada: '',
+        pid: null,
+      });
+      return;
+    }
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      matarArbolProceso(child);
+      forceTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finalizar({
+          spawnError: null,
+          timedOut: true,
+          exitCode: null,
+          stdout,
+          stderr,
+          combinada,
+          pid: child.pid ?? null,
+        });
+      }, 500);
+      forceTimer.unref();
+    }, limiteMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      combinada += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+      combinada += chunk;
+    });
+
+    child.on('error', (err) => {
+      finalizar({
+        spawnError: err.message,
+        timedOut,
+        exitCode: null,
+        stdout,
+        stderr,
+        combinada,
+        pid: child.pid ?? null,
+      });
+    });
+
+    child.on('close', (code) => {
+      finalizar({
+        spawnError: null,
+        timedOut,
+        exitCode: timedOut ? null : (code ?? 1),
+        stdout,
+        stderr,
+        combinada,
+        pid: child.pid ?? null,
+      });
+    });
+  });
+}

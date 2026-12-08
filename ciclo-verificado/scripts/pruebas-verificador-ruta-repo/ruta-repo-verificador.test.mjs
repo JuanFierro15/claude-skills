@@ -11,7 +11,9 @@ import { describe, test } from 'node:test';
 import { elegirProcesosACerrar } from '../ciclo.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const CODIGO_CICLO = fs.readFileSync(path.join(DIR, '..', 'ciclo.mjs'), 'utf8');
+const CODIGO_CICLO = ['ciclo.mjs', ...fs.readdirSync(path.join(DIR, '..', 'lib')).map((n) => `lib/${n}`)]
+  .map((r) => fs.readFileSync(path.join(DIR, '..', r), 'utf8'))
+  .join('\n');
 
 const P = (pid, ppid, nombre, comando, inicioMs) => ({ pid, ppid, nombre, comando, inicioMs });
 

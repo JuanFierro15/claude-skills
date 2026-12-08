@@ -387,6 +387,7 @@ describe('V-C4/C8 modo --presupuesto', () => {
     t.after(() => fs.rmSync(copia, { recursive: true, force: true }));
     fs.mkdirSync(path.join(copia, 'scripts'));
     fs.copyFileSync(RUTA_CICLO, path.join(copia, 'scripts', 'ciclo.mjs'));
+    fs.cpSync(path.join(DIR_SCRIPTS, 'lib'), path.join(copia, 'scripts', 'lib'), { recursive: true });
     fs.cpSync(path.join(RAIZ_SKILL, 'esquemas'), path.join(copia, 'esquemas'), { recursive: true });
     fs.cpSync(path.join(RAIZ_SKILL, 'plantillas'), path.join(copia, 'plantillas'), { recursive: true });
     const usoPath = path.join(copia, 'usage.json');
