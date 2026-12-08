@@ -137,6 +137,40 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 - Incluyen los casos para romperlo: valor límite exacto, segundo y último
   elemento, repetir la acción, fallo de red, datos de otro usuario y otro rol.
 - Un bloque visual lleva un criterio con revisión headless o captura.
+- Un bloque que cambia algo con estado (un servicio con caché, una carga que
+  se puede repetir, una guardia) lleva al menos un criterio de dos
+  operaciones seguidas: falla y después entra, carga A y después B, vuelve a
+  lo mismo. Desde el 08-12-2026: en la etapa 40 de Convite los criterios
+  probaban por separado la recarga fallida y el atajo que evita recargar, y
+  el único bloqueante de fondo (el atajo no miraba el error de la recarga
+  anterior) solo aparecía con una después de la otra. Lo encontró la
+  revisión del PR.
+- Un bloque que agrega ramas de código (un `if`, un caso de error, una
+  guardia) lleva un criterio de mutación: cada rama nueva tiene una prueba
+  que falla sin ella. Desde el 08-12-2026: en la etapa 40 el verificador
+  aprobó una rama sin prueba y unas pruebas que pasaban sin llegar a la rama
+  que nombraban. Con este criterio, dos bloques atraparon todas sus
+  mutaciones (3 y 5) sin un gasto de más que se notara.
+
+  ```
+  - Cn: Cada rama nueva del bloque tiene una prueba que falla sin ella.
+    Cómo comprobarlo (lo hace el verificador): por cada rama, guardar una
+    copia del archivo en `mutaciones/`, dentro de la carpeta del bloque (la
+    de `instruccion.md`); quitar o invertir la rama; correr el spec de ese
+    archivo; confirmar que falla al menos una prueba, y restaurar el
+    archivo copiando la copia encima. Es la única excepción a la regla de
+    archivos del verificador, y al terminar el archivo debe quedar
+    idéntico. La evidencia nombra cada mutación (archivo, línea y cambio) y
+    la prueba que falló.
+  ```
+
+  La copia va en la carpeta del bloque y no en el temporal del sistema: el
+  `AGENTS.md` de OpenCode no deja salir del repositorio, salvo a la carpeta
+  del bloque. Si el bloque escala durante el turno del verificador
+  (`TIEMPO_AGOTADO`, `SIN_CUOTA`), el script no alcanza a comparar los
+  archivos: revisar el diff antes de relanzar, porque un archivo puede
+  haber quedado mutado.
+
 - Un bloque que cambia archivos de interfaz (HTML, CSS o SCSS, plantillas de
   componentes) lleva además un criterio con el detector de impeccable
   (`~/.claude/skills/impeccable/scripts/impeccable`). No usa modelo: cuesta
@@ -175,7 +209,18 @@ Los mismos criterios van en el `PLAN.md` (verificación del bloque) y dentro de
 En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 
 - `instruccion.md`: como dice `planificacion-por-etapas` (`base.md` +
-  `tarea.md`), empieza con `[MODO EJECUTOR]` y trae los criterios.
+  `tarea.md`), empieza con `[MODO EJECUTOR]` y trae los criterios. Le pide
+  al implementador correr solo las pruebas de los archivos que toca
+  (`--include` o el filtro del runner), no la suite completa. El
+  verificador y la prueba final corren `comandoPrueba`. La suite completa
+  la corre el verificador cuando un criterio la pide (o cuando va dentro de
+  `comandoPrueba`), y siempre el orquestador antes del PR (sección 6). Si
+  la suite del proyecto es pesada, el `base.md` del proyecto fija con
+  cuántos procesos corre.
+  Desde el 08-12-2026: en la etapa 40 de Convite, dos de los tres cortes por
+  memoria cayeron en una suite completa del implementador, y la retoma de
+  ese bloque, sin ella y con la suite en 2 procesos, aprobó en la ronda 0
+  sin cortes.
 - `criterios.md`.
 - `ciclo.json`:
 
@@ -512,7 +557,13 @@ bloque y los controles:
 - `accesosFuera`: lo que encontró la auditoría de OpenCode, uno por acceso,
   con `turno`, `herramienta`, `detalle` y `negado`. Leerlo siempre: un
   acceso a otro repositorio o a la web merece una mirada al diff aunque el
-  bloque haya aprobado.
+  bloque haya aprobado. Hasta que se cierre la issue #8 trae muchas falsas
+  alarmas: el temporal del sistema, las salidas de la terminal de OpenCode
+  y rutas del repositorio cortadas en un espacio. Buscar en particular las
+  rutas con `../` y las absolutas que no estén en el temporal, y anotar en
+  el reporte lo que se encuentre. En la etapa 40 de Convite, un `mv` del
+  verificador a `../../planificacion/...` creó una carpeta fuera del
+  repositorio y se perdió entre 55 avisos.
 - `procesosCerrados`: lo que el script cerró al terminar cada turno, con
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
   `huerfano`).
