@@ -154,14 +154,22 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
   ```
   - Cn: Cada rama nueva del bloque tiene una prueba que falla sin ella.
-    Cómo comprobarlo: por cada rama, guardar una copia del archivo en tu
-    carpeta de pruebas o en el temporal del sistema, quitar o invertir la
-    rama, correr el spec de ese archivo, confirmar que falla al menos una
-    prueba y restaurar el archivo copiando la copia encima. Es la única vez
-    que puedes cambiar un archivo fuera de tu carpeta, y al terminar debe
-    quedar idéntico. La evidencia nombra cada mutación (archivo, línea y
-    cambio) y la prueba que falló.
+    Cómo comprobarlo (lo hace el verificador): por cada rama, guardar una
+    copia del archivo en `mutaciones/`, dentro de la carpeta del bloque (la
+    de `instruccion.md`); quitar o invertir la rama; correr el spec de ese
+    archivo; confirmar que falla al menos una prueba, y restaurar el
+    archivo copiando la copia encima. Es la única excepción a la regla de
+    archivos del verificador, y al terminar el archivo debe quedar
+    idéntico. La evidencia nombra cada mutación (archivo, línea y cambio) y
+    la prueba que falló.
   ```
+
+  La copia va en la carpeta del bloque y no en el temporal del sistema: el
+  `AGENTS.md` de OpenCode no deja salir del repositorio, salvo a la carpeta
+  del bloque. Si el bloque escala durante el turno del verificador
+  (`TIEMPO_AGOTADO`, `SIN_CUOTA`), el script no alcanza a comparar los
+  archivos: revisar el diff antes de relanzar, porque un archivo puede
+  haber quedado mutado.
 
 - Un bloque que cambia archivos de interfaz (HTML, CSS o SCSS, plantillas de
   componentes) lleva además un criterio con el detector de impeccable
@@ -203,9 +211,12 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 - `instruccion.md`: como dice `planificacion-por-etapas` (`base.md` +
   `tarea.md`), empieza con `[MODO EJECUTOR]` y trae los criterios. Le pide
   al implementador correr solo las pruebas de los archivos que toca
-  (`--include` o el filtro del runner), no la suite completa: esa la corren
-  el verificador y la prueba final. Si la suite del proyecto es pesada, el
-  `base.md` del proyecto y `comandoPrueba` fijan con cuántos procesos corre.
+  (`--include` o el filtro del runner), no la suite completa. El
+  verificador y la prueba final corren `comandoPrueba`. La suite completa
+  la corre el verificador cuando un criterio la pide (o cuando va dentro de
+  `comandoPrueba`), y siempre el orquestador antes del PR (sección 6). Si
+  la suite del proyecto es pesada, el `base.md` del proyecto fija con
+  cuántos procesos corre.
   Desde el 08-12-2026: en la etapa 40 de Convite, dos de los tres cortes por
   memoria cayeron en una suite completa del implementador, y la retoma de
   ese bloque, sin ella y con la suite en 2 procesos, aprobó en la ronda 0
