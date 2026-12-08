@@ -187,7 +187,7 @@ describe('verificador o8: C6, la carpeta con espacios', () => {
 
 describe('verificador o8: rompimientos adicionales', () => {
   // `||` conserva la base: si el cd fallo, el resto corre desde la base de antes.
-  test('cd noexiste || cd ../.. && cat secreto.txt registra', () => {
+  test('cd noexiste || cd ../.. && cat ../../secreto.txt registra', () => {
     assert.equal(comandos('cd noexiste || cd ../.. && cat ../../secreto.txt').length, 1);
   });
 
