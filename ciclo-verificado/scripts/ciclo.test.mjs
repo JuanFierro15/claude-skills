@@ -6402,13 +6402,17 @@ describe('PR4: auditoria de comandos de OpenCode', () => {
   test('C8: un cd o pushd dentro de un comando compuesto cambia la base de las partes que siguen', () => {
     const sinRegistrar = [
       'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
-      'cd sub; cat ../x.txt',
       'pushd sub && cat ../x.txt',
     ];
     for (const command of sinRegistrar) {
       assert.deepEqual(detalles({ command }), [], command);
     }
-    const registrados = ['cd sub && cat ../../x.txt', 'cd ../otro && ls', 'cd && cat ../x.txt'];
+    const registrados = [
+      'cd sub; cat ../x.txt',
+      'cd sub && cat ../../x.txt',
+      'cd ../otro && ls',
+      'cd && cat ../x.txt',
+    ];
     for (const command of registrados) {
       assert.deepEqual(detalles({ command }), [command], command);
     }
@@ -6459,6 +6463,9 @@ describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
     'cat "../secreto.txt"',
     'git -C../otro status',
     'cd "dir con espacios" && cat ../../x.txt',
+    'cd sub; cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
   ];
   for (const comando of registrados) {
     test(`registra ${JSON.stringify(comando)}`, () => {
@@ -6469,10 +6476,7 @@ describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
   // C4 y C6: cada comando no registra ningun acceso.
   const sinRegistrar = [
     'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
-    'cd sub; cat ../x.txt',
     'pushd sub && cat ../x.txt',
-    'cd sub\ncat ../x.txt',
-    'cd sub && cd . && cat ../x.txt',
     'tasklist //FI "IMAGENAME eq node.exe"',
     'taskkill //PID 123 //T //F',
     'cd "dir con espacios" && cat ../x.txt',
@@ -6480,6 +6484,84 @@ describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
   for (const comando of sinRegistrar) {
     test(`no registra ${JSON.stringify(comando)}`, () => {
       assert.deepEqual(detalles(comando), []);
+    });
+  }
+});
+
+describe('o9: el seguimiento de cd es solo para el patron comun', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/o9-cd-patron';
+  const detalles = (input) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', input)], {
+      repo: REPO,
+      bloqueDir: BLOQUE,
+    }).map((acceso) => acceso.detalle);
+
+  // C1: con el patron comun, el comando no registra ningun acceso.
+  const sinRegistrar = [
+    { command: 'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1' },
+    { command: 'cd "dir con espacios" && cat ../x.txt' },
+    { command: 'pushd sub && cat ../x.txt' },
+    { command: 'cd sub && npm test | tail -5 && cat ../x.txt' },
+    { command: 'cd sub && cat ../x.txt', workdir: `${REPO}/a` },
+    { command: 'tasklist //FI "IMAGENAME eq node.exe"' },
+  ];
+  for (const input of sinRegistrar) {
+    test(`C1: no registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [], JSON.stringify(input));
+    });
+  }
+
+  // C2, C3 y C4: cada comando se registra con su detalle exacto.
+  const registrados = [
+    // C2: variables, `cd -`, `pushd`, `builtin`/`command`/`\cd`, `|` o `||`.
+    'cd ../$VAR',
+    'cd C:/otra/$VAR',
+    'cd ~/$VAR',
+    'cd sub && cd - && cat ../secreto.txt',
+    'cd sub && cd $OLDPWD && cat ../secreto.txt',
+    'pushd -n sub && cat ../secreto.txt',
+    'pushd a/b && pushd +1 && cat ../secreto.txt',
+    'cd sub && builtin cd .. && cat ../secreto.txt',
+    'cd sub && command cd .. && cat ../secreto.txt',
+    'cd sub && \\cd .. && cat ../secreto.txt',
+    'echo ok | cd sub && cat ../secreto.txt',
+    'true || cd sub && cat ../secreto.txt',
+    // C3: redirecciones en el cd, comentario, comilla escapada, continuacion
+    // de linea, here-doc, `||` con un solo `..` y `$HOME`.
+    'cd 2>/dev/null',
+    'cd > salida.log',
+    'cd 2>/dev/null && cat ../secreto.txt',
+    'cd - 2>/dev/null ; cat ../secreto.txt',
+    "cd sub\n# it's\ncd ..\ncat ../secreto.txt",
+    "cd sub && echo don\\'t && cd .. && cat ../secreto.txt",
+    'cd sub \\\n> ../fuera.txt',
+    'cat <<EOF\ncd sub\nEOF\ncat ../secreto.txt',
+    'cd noexiste || cd .. && ls',
+    'cd $HOME && cat ../secreto.txt',
+    // C4: fuera de la cadena de `&&`, segundo `cd`, salida desde la carpeta
+    // del `cd`, `cd` sin carpeta y los casos de la ronda 2.
+    'cd sub; cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && a || cat ../x.txt',
+    'cd sub && a & cat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
+    'cd sub && cat ../../x.txt',
+    'cd ../otro && ls',
+    'cd && cat .ssh/id_rsa',
+    'cd -- && ls',
+    'cd sub\ncat ../../secreto.txt',
+    'cd sub > ../../fuera.txt',
+    'cd noexiste || cat ../secreto.txt',
+    'cd sub | cat ../secreto.txt',
+    '(true && cd sub) ; cat ../secreto.txt',
+    'pushd a/b && popd && cat ../secreto.txt',
+    '(../script.sh)',
+    'echo $(../script.sh)',
+  ];
+  for (const command of registrados) {
+    test(`C2 a C4: registra ${JSON.stringify(command)}`, () => {
+      assert.deepEqual(detalles({ command }), [command], command);
     });
   }
 });

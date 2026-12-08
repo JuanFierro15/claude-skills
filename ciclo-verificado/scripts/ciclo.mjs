@@ -2300,69 +2300,169 @@ function esOpcionWindowsConDobleBarra(token) {
   return /^\/\/[A-Za-z]+$/.test(token);
 }
 
-// `base` es la carpeta donde corre el comando. El seguimiento de `cd`/`pushd`
-// solo mueve la base cuando el comando no tiene paréntesis, acentos graves ni
-// `popd` y el separador es `&&`, `;` o un salto de línea.
+// Palabras de un segmento sin sus redirecciones ni sus destinos. Solo sirve
+// para saber si un `cd`/`pushd` trae carpeta: `cd 2>/dev/null` y
+// `cd > salida.log` quedan como `cd`.
+function palabrasSinRedirecciones(texto) {
+  const palabras = [];
+  let actual = '';
+  let comilla = null;
+  let i = 0;
+  const cerrar = () => {
+    if (actual.length > 0) {
+      palabras.push(quitarComillasExtremas(actual));
+      actual = '';
+    }
+  };
+  while (i < texto.length) {
+    const caracter = texto[i];
+    if (comilla) {
+      actual += caracter;
+      if (caracter === comilla) comilla = null;
+      i += 1;
+      continue;
+    }
+    if (caracter === '"' || caracter === "'") {
+      comilla = caracter;
+      actual += caracter;
+      i += 1;
+      continue;
+    }
+    // Redireccion con descriptor opcional: `>`, `>>`, `<`, `2>`, `&>`, `>&2`.
+    let j = i;
+    while (j < texto.length && texto[j] >= '0' && texto[j] <= '9') j += 1;
+    const operador = texto[j];
+    if (operador === '>' || operador === '<') {
+      cerrar();
+      let k = j + 1;
+      if (texto[k] === operador) k += 1;
+      if (texto[k] === '&') {
+        k += 1;
+        while (k < texto.length && /[0-9-]/.test(texto[k])) k += 1;
+      } else {
+        while (texto[k] === ' ' || texto[k] === '\t') k += 1;
+        let finComilla = null;
+        while (k < texto.length) {
+          const destino = texto[k];
+          if (finComilla) {
+            if (destino === finComilla) finComilla = null;
+            k += 1;
+            continue;
+          }
+          if (destino === '"' || destino === "'") {
+            finComilla = destino;
+            k += 1;
+            continue;
+          }
+          if (destino === ' ' || destino === '\t') break;
+          k += 1;
+        }
+      }
+      i = k;
+      continue;
+    }
+    if (caracter === ' ' || caracter === '\t') {
+      cerrar();
+      i += 1;
+      continue;
+    }
+    actual += caracter;
+    i += 1;
+  }
+  cerrar();
+  return palabras;
+}
+
+// La carpeta del `cd`/`pushd` es literal: sin comillas solo letras, digitos,
+// `_`, `.`, `-`, `/`, `\` y `:`; entre comillas, lo mismo mas espacios. No
+// empieza con `-`, `~` ni `+`, y no trae `$`, `*`, `?` ni `[`.
+const RE_CD_LITERAL =
+  /^\s*(?:cd|pushd)\s+([A-Za-z0-9_./\\:-]+|"[A-Za-z0-9_./\\: -]+"|'[A-Za-z0-9_./\\: -]+')\s*$/;
+
+function carpetaLiteralDeCd(texto) {
+  const coincidencia = RE_CD_LITERAL.exec(texto);
+  if (!coincidencia) return null;
+  const carpeta = quitarComillasExtremas(coincidencia[1]);
+  if (!carpeta || /^[-~+]/.test(carpeta)) return null;
+  return carpeta;
+}
+
+// El seguimiento solo vale para el patron comun: `cd <carpeta> && ...`, con
+// carpeta literal y sin sintaxis que pueda esconder otra base. En cualquier
+// otro caso no hay seguimiento.
+function seguimientoDeCd(comando, segmentos) {
+  if (segmentos.length < 2 || segmentos[0].separador !== '&&') return null;
+  const carpeta = carpetaLiteralDeCd(segmentos[0].texto);
+  if (carpeta === null) return null;
+  const resto = comando.slice(segmentos[0].texto.length);
+  if (/\b(?:cd|pushd|popd|builtin|command|eval)\b/.test(resto)) return null;
+  if (/[$`()#]|<<|\\['"\r\n]/.test(comando)) return null;
+  return carpeta;
+}
+
+// `base` es la carpeta donde corre el comando. Con el patron comun de `cd`,
+// la base nueva vale para los segmentos unidos por `&&` o `|`; desde el primer
+// `;`, `||`, `&` o salto de linea vuelve la base de siempre. Sin seguimiento,
+// todas las rutas se leen desde la base de siempre.
 function comandoSaleDelRepo(comando, alcance, base) {
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
-  const sigueLaBase = !/[()`]/.test(comando) && !/\bpopd\b/.test(comando);
-  let baseActual = base;
-  const fuera = (ruta) => {
+  const segmentos = segmentosDeComando(comando);
+  const fuera = (ruta, baseUsada) => {
     // El dispositivo nulo no es un acceso (`2>/dev/null`).
     if (ruta === '/dev/null') return false;
-    const absoluta = rutaDesdeToken(ruta, baseActual);
+    const absoluta = rutaDesdeToken(ruta, baseUsada);
     return absoluta !== null && !rutaPermitida(absoluta, alcance);
   };
-  const nombraFuera = (ruta) => (pareceRutaAbsoluta(ruta) || tieneSegmentoPadre(ruta)) && fuera(ruta);
-  const tokensSalenDelRepo = (tokens, desde, omitir = -1) => {
-    for (let i = desde; i < tokens.length; i += 1) {
-      if (i === omitir) continue;
+  const nombraFuera = (ruta, baseUsada) =>
+    (pareceRutaAbsoluta(ruta) || tieneSegmentoPadre(ruta)) && fuera(ruta, baseUsada);
+  const tokensSalenDelRepo = (tokens, baseUsada) => {
+    for (let i = 0; i < tokens.length; i += 1) {
       let token = tokens[i];
       if (esOpcionWindowsConDobleBarra(token)) continue;
       if (i > 0 && tokens[i - 1] === '-C') {
-        if (fuera(token)) return true;
+        if (fuera(token, baseUsada)) return true;
         continue;
       }
       if (token.startsWith('-')) {
         // `-C<ruta>` pegado vale como `-C <ruta>`.
-        if (token.startsWith('-C') && nombraFuera(token.slice(2))) return true;
+        if (token.startsWith('-C') && nombraFuera(token.slice(2), baseUsada)) return true;
         const igual = token.indexOf('=');
         if (igual === -1) continue;
         token = quitarComillasExtremas(token.slice(igual + 1));
       }
       if (esOpcionWindowsConDobleBarra(token)) continue;
-      if (nombraFuera(token)) return true;
+      if (nombraFuera(token, baseUsada)) return true;
     }
     return false;
   };
-  for (const { texto, separador } of segmentosDeComando(comando)) {
+
+  const carpetaSeguir = seguimientoDeCd(comando, segmentos);
+  if (carpetaSeguir !== null) {
+    const absoluta = rutaDesdeToken(carpetaSeguir, base);
+    if (absoluta === null || !rutaPermitida(absoluta, alcance)) return true;
+    let baseSeguir = absoluta;
+    for (let i = 1; i < segmentos.length; i += 1) {
+      const anterior = segmentos[i - 1];
+      if (anterior.separador !== '&&' && anterior.separador !== '|') baseSeguir = base;
+      const tokens = tokensDeComando(segmentos[i].texto);
+      if (tokens.length === 0) continue;
+      if (tokensSalenDelRepo(tokens, baseSeguir)) return true;
+    }
+    return false;
+  }
+
+  for (const { texto } of segmentos) {
     const tokens = tokensDeComando(texto);
     if (tokens.length === 0) continue;
-    if (tokens[0] === 'cd' || tokens[0] === 'pushd') {
-      const resto = tokens.slice(1);
-      const carpeta = resto.find((token) => !token.startsWith('-'));
-      const indiceCarpeta = carpeta === undefined ? -1 : tokens.indexOf(carpeta, 1);
-      let baseNueva = baseActual;
-      if (carpeta !== undefined && !carpeta.includes('$')) {
-        const absoluta = rutaDesdeToken(carpeta, baseActual);
-        if (absoluta !== null) {
-          if (!rutaPermitida(absoluta, alcance)) return true;
-          baseNueva = absoluta;
-        }
-      } else if (carpeta === undefined && !resto.includes('-')) {
-        // `cd` sin carpeta (o con solo `--`) va a la carpeta personal, fuera
-        // del repositorio. `cd -` deja la base como estaba.
-        return true;
-      }
-      // El resto del segmento (redirecciones, otros argumentos) se lee desde la
-      // base de antes del `cd`, sin volver a mirar la carpeta del propio `cd`.
-      if (tokensSalenDelRepo(tokens, 1, indiceCarpeta)) return true;
-      if (sigueLaBase && (separador === '&&' || separador === ';' || separador === '\n')) {
-        baseActual = baseNueva;
-      }
-      continue;
+    const palabras = palabrasSinRedirecciones(texto);
+    if (palabras[0] === 'cd' || palabras[0] === 'pushd') {
+      const argumentos = palabras.slice(1);
+      const carpeta = argumentos.find((palabra) => !palabra.startsWith('-'));
+      // `cd` sin carpeta (o `cd --`) va a la carpeta personal, fuera del
+      // repositorio. `cd -` no se marca por si solo.
+      if (carpeta === undefined && !argumentos.includes('-')) return true;
     }
-    if (tokensSalenDelRepo(tokens, 0)) return true;
+    if (tokensSalenDelRepo(tokens, base)) return true;
   }
   return false;
 }

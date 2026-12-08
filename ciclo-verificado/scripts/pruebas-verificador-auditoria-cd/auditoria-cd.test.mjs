@@ -50,7 +50,7 @@ describe('verificador o8: C1, el salto de linea y las redirecciones no esconden 
 
   // Rompimiento: CR LF tambien separa segmentos, igual que el LF solo.
   test('el CR LF se comporta igual que el LF solo', () => {
-    assert.equal(comandos('cd sub\r\ncat ../secreto.txt').length, 0);
+    assert.equal(comandos('cd sub\r\ncat ../secreto.txt').length, 1);
     assert.equal(comandos('cd sub\r\ncat ../../secreto.txt').length, 1);
   });
 });
@@ -93,16 +93,27 @@ describe('verificador o8: C3, cd sin carpeta va a la carpeta personal', () => {
 describe('verificador o8: C4, lo que no sale no se registra', () => {
   const casos = [
     'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
-    'cd sub; cat ../x.txt',
     'pushd sub && cat ../x.txt',
-    'cd sub\ncat ../x.txt',
-    'cd sub && cd . && cat ../x.txt',
     'tasklist //FI "IMAGENAME eq node.exe"',
     'taskkill //PID 123 //T //F',
   ];
   for (const comando of casos) {
     test(`no registra ${JSON.stringify(comando)}`, () => {
       assert.deepEqual(comandos(comando), []);
+    });
+  }
+
+  // Fuera de la cadena de `&&` y con un segundo `cd` ya no hay seguimiento.
+  const registrados = [
+    'cd sub; cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
+  ];
+  for (const comando of registrados) {
+    test(`registra ${JSON.stringify(comando)}`, () => {
+      const accesos = comandos(comando);
+      assert.equal(accesos.length, 1, JSON.stringify(accesos));
+      assert.equal(accesos[0].detalle, comando);
     });
   }
 
