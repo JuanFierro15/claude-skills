@@ -33,6 +33,7 @@ import {
   auditarAccesosOpencode,
   sinCuotaOpencode,
   textoParaCuotaAgy,
+  TEXTO_TERMINAL_OPENCODE,
   validarVeredicto,
   validarVeredictoParcial,
 } from './ciclo.mjs';
@@ -4287,7 +4288,7 @@ describe('opencode: C2 argv, entorno y C7 consumo', () => {
     ]);
     assert.equal(
       impl.argv.at(-1),
-      `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'instruccion.md')} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`,
+      `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'instruccion.md')} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.\n\n${TEXTO_TERMINAL_OPENCODE}`,
     );
     assert.equal(impl.argv.includes('--session'), false);
     assert.equal(impl.OPENCODE_DISABLE_CLAUDE_CODE, '1');
@@ -4305,7 +4306,7 @@ describe('opencode: C2 argv, entorno y C7 consumo', () => {
     const promptVerif = verif.argv.at(-1);
     assert.ok(
       promptVerif.startsWith(
-        `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'verificacion.md')} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`,
+        `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'verificacion.md')} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.\n\n${TEXTO_TERMINAL_OPENCODE}\n\nResponde solo con un objeto JSON valido`,
       ),
     );
     assert.ok(promptVerif.includes('Responde solo con un objeto JSON valido'));
@@ -6399,15 +6400,10 @@ describe('PR4: auditoria de comandos de OpenCode', () => {
     });
   }
 
-  test('C8: un cd o pushd dentro de un comando compuesto cambia la base de las partes que siguen', () => {
-    const sinRegistrar = [
+  test('C8: sin seguimiento, el cd no quita la base de siempre y las rutas se leen desde todas las bases', () => {
+    const registrados = [
       'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
       'pushd sub && cat ../x.txt',
-    ];
-    for (const command of sinRegistrar) {
-      assert.deepEqual(detalles({ command }), [], command);
-    }
-    const registrados = [
       'cd sub; cat ../x.txt',
       'cd sub && cat ../../x.txt',
       'cd ../otro && ls',
@@ -6466,6 +6462,9 @@ describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
     'cd sub; cat ../x.txt',
     'cd sub\ncat ../x.txt',
     'cd sub && cd . && cat ../x.txt',
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'pushd sub && cat ../x.txt',
+    'cd "dir con espacios" && cat ../x.txt',
   ];
   for (const comando of registrados) {
     test(`registra ${JSON.stringify(comando)}`, () => {
@@ -6475,11 +6474,8 @@ describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
 
   // C4 y C6: cada comando no registra ningun acceso.
   const sinRegistrar = [
-    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
-    'pushd sub && cat ../x.txt',
     'tasklist //FI "IMAGENAME eq node.exe"',
     'taskkill //PID 123 //T //F',
-    'cd "dir con espacios" && cat ../x.txt',
   ];
   for (const comando of sinRegistrar) {
     test(`no registra ${JSON.stringify(comando)}`, () => {
@@ -6488,7 +6484,7 @@ describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
   }
 });
 
-describe('o9: el seguimiento de cd es solo para el patron comun', () => {
+describe('o9: la auditoria de cd ya no da seguimiento', () => {
   const REPO = 'C:/trabajo/repo';
   const BLOQUE = 'C:/trabajo/bloques/o9-cd-patron';
   const detalles = (input) =>
@@ -6497,18 +6493,26 @@ describe('o9: el seguimiento de cd es solo para el patron comun', () => {
       bloqueDir: BLOQUE,
     }).map((acceso) => acceso.detalle);
 
-  // C1: con el patron comun, el comando no registra ningun acceso.
+  // C1: sin seguimiento, el patron comun tambien registra cuando una ruta sale
+  // de la base de siempre.
   const sinRegistrar = [
-    { command: 'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1' },
-    { command: 'cd "dir con espacios" && cat ../x.txt' },
-    { command: 'pushd sub && cat ../x.txt' },
-    { command: 'cd sub && npm test | tail -5 && cat ../x.txt' },
     { command: 'cd sub && cat ../x.txt', workdir: `${REPO}/a` },
     { command: 'tasklist //FI "IMAGENAME eq node.exe"' },
   ];
   for (const input of sinRegistrar) {
     test(`C1: no registra ${JSON.stringify(input)}`, () => {
       assert.deepEqual(detalles(input), [], JSON.stringify(input));
+    });
+  }
+
+  for (const input of [
+    { command: 'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1' },
+    { command: 'cd "dir con espacios" && cat ../x.txt' },
+    { command: 'pushd sub && cat ../x.txt' },
+    { command: 'cd sub && npm test | tail -5 && cat ../x.txt' },
+  ]) {
+    test(`C1: registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [input.command], JSON.stringify(input));
     });
   }
 
@@ -6564,6 +6568,138 @@ describe('o9: el seguimiento de cd es solo para el patron comun', () => {
       assert.deepEqual(detalles({ command }), [command], command);
     });
   }
+});
+
+describe('o10: la auditoria de comandos no sigue el cd', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/b';
+  const detalles = (input) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', input)], {
+      repo: REPO,
+      bloqueDir: BLOQUE,
+    }).map((acceso) => acceso.detalle);
+  const registra = (etiqueta, input) => {
+    test(`${etiqueta}: registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [input.command], JSON.stringify(input));
+    });
+  };
+  const noRegistra = (etiqueta, input) => {
+    test(`${etiqueta}: no registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [], JSON.stringify(input));
+    });
+  };
+  const comando = (command) => ({ command });
+
+  // C1: casos de la ronda 4. Una ruta escondida por barras, comillas, `;`,
+  // `||`, llaves, tilde o asignaciones se registra igual.
+  for (const command of [
+    'cd sub\\&& cat ../secreto.txt',
+    'cd .\\. && cat secreto.txt',
+    'cd a\\b && cat ../../secreto.txt',
+    'cd sub && cat .\\./.\\./secreto.txt',
+    'cd sub && c\\d .. && cat ../secreto.txt',
+    "cd sub && c'd' .. && cat ../secreto.txt",
+    'pushd sub && p"o"pd && cat ../secreto.txt',
+    'cd C:/trabajo/bloques/b && true; cat ../repo/secreto.txt',
+    'cd sub && true; cat ../../trabajo/repo/secreto.txt',
+    'cd sub && cat ../{..,sub}/secreto.txt',
+    'cat {..,x}/secreto.txt',
+    'cd sub && cat ~-/../secreto.txt',
+    'pushd sub && cat ~1/../secreto.txt',
+    'cat ~usuario/x',
+    'export CDPATH=.. && cd sub && cat x.txt',
+    'CDPATH=.. cd sub',
+  ]) {
+    registra('C1', comando(command));
+  }
+  for (const command of ['cd .. && true; cat ../a/secreto.txt', 'cd .. && false || cat ../a/secreto.txt']) {
+    registra('C1', { command, workdir: `${REPO}/a` });
+  }
+
+  // C2: antes no se marcaban por el seguimiento; ahora la base de siempre sigue
+  // valiendo y la ruta relativa sale.
+  for (const command of [
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'cd sub && cat ../x.txt',
+    'pushd sub && cat ../x.txt',
+    'cd "dir con espacios" && cat ../x.txt',
+  ]) {
+    registra('C2', comando(command));
+  }
+
+  // C3: lo que queda dentro de una base no se registra.
+  for (const command of [
+    'cd sub && cat x.txt',
+    'cd sub && npm test',
+    'cd - && ls',
+    'git log HEAD~1',
+    'node --test a.test.mjs > ../bloques/b/salidas/v.log 2>&1',
+    'tasklist //FI "IMAGENAME eq node.exe"',
+  ]) {
+    noRegistra('C3', comando(command));
+  }
+  noRegistra('C3', { command: 'cat ../x.txt', workdir: `${REPO}/a` });
+  noRegistra('C3', { command: 'cd sub && cat ../x.txt', workdir: `${REPO}/a` });
+
+  // C4: el limite exacto de bases y de variantes con llaves.
+  noRegistra('C4', comando('cd a; cd b; cd c; cd d; ls'));
+  registra('C4', comando('cd a; cd b; cd c; cd d; cd e; ls'));
+  noRegistra('C4', comando('cd .; cd .; cd .; cd .; cd .; ls'));
+  noRegistra('C4', comando('echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}'));
+  registra('C4', comando('echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}'));
+
+  // C5: un cd o pushd sin carpeta va a la carpeta personal; `cd -` no.
+  for (const command of [
+    'cd',
+    'cd 2>/dev/null',
+    'cd > salida.log',
+    "c'd'",
+    'builtin cd',
+    'command cd && ls',
+    'cd -- && ls',
+  ]) {
+    registra('C5', comando(command));
+  }
+  noRegistra('C5', comando('cd -'));
+
+  // Un cd o pushd a una carpeta con variable o acento grave va a un destino
+  // que no se puede saber.
+  for (const command of [
+    'cd $HOME && cat .ssh/id_rsa',
+    'cd "$HOME"; cat .ssh/id_rsa',
+    'cd ${D}',
+    'cd $(dirname x); ls',
+    'pushd `pwd`; ls',
+  ]) {
+    registra('C5', comando(command));
+  }
+  noRegistra('C5', comando('cd sub && echo $PATH'));
+
+  // C6: lo que se marcaba leyendo todas las rutas desde la base de siempre
+  // sigue marcandose con las bases acumuladas.
+  test('C6: los comandos marcados en rondas anteriores siguen marcados', () => {
+    const anteriores = [
+      'cd sub\\&& cat ../secreto.txt',
+      "cd sub && c'd' .. && cat ../secreto.txt",
+      'cat {..,x}/secreto.txt',
+      'cat ~usuario/x',
+      'CDPATH=.. cd sub',
+      'cd sub && cat ../../secreto.txt',
+      'cd ../otro && ls',
+      'cd && cat .ssh/id_rsa',
+      'cd sub; cat ../x.txt',
+      'cd sub && cd . && cat ../x.txt',
+      'git -C../otro status',
+      'cat //servidor/compartido/x.txt',
+      'echo x >C:/otra/a.txt',
+      'echo x 2>>../err.txt',
+      'cat ".."/secreto.txt',
+      'ls|cat ../x',
+    ];
+    for (const command of anteriores) {
+      assert.deepEqual(detalles(comando(command)), [command], command);
+    }
+  });
 });
 
 describe('PR4: par de opencode con variantes', () => {

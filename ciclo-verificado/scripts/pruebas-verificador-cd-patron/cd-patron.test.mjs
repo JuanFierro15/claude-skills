@@ -28,16 +28,25 @@ const comandos = (input) =>
     bloqueDir: BLOQUE,
   }).map((acceso) => acceso.detalle);
 
-describe('verificador o9: C1, con el patron comun no se registra nada', () => {
+describe('verificador o9: C1, sin seguimiento el patron comun tambien se registra', () => {
   const casos = [
     { command: 'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1' },
     { command: 'cd "dir con espacios" && cat ../x.txt' },
     { command: 'pushd sub && cat ../x.txt' },
     { command: 'cd sub && npm test | tail -5 && cat ../x.txt' },
-    { command: 'cd sub && cat ../x.txt', workdir: `${REPO}/a` },
-    { command: 'tasklist //FI "IMAGENAME eq node.exe"' },
   ];
   for (const input of casos) {
+    test(`registra ${JSON.stringify(input)}`, () => {
+      assert.equal(comandos(input).length, 1, JSON.stringify(comandos(input)));
+      assert.equal(comandos(input)[0], input.command);
+    });
+  }
+
+  // Sin rutas que salgan de una base, no hay acceso.
+  for (const input of [
+    { command: 'cd sub && cat ../x.txt', workdir: `${REPO}/a` },
+    { command: 'tasklist //FI "IMAGENAME eq node.exe"' },
+  ]) {
     test(`no registra ${JSON.stringify(input)}`, () => {
       assert.deepEqual(comandos(input), []);
     });
@@ -122,21 +131,20 @@ describe('verificador o9: C4, todo lo que no es el patron comun se registra', ()
 });
 
 describe('verificador o9: rompimientos propios', () => {
-  // El bien: el patron comun con pushd y con candenas largas no se marca.
-  test('el patron comun con pushd y cadena larga no se marca', () => {
+  // La cadena larga sin rutas que salgan de una base no se marca.
+  test('la cadena larga con pushd y rutas relativas dentro de las bases no se marca', () => {
     assert.deepEqual(comandos({ command: 'pushd ciclo-verificado/scripts/pruebas-x && cat salidas-x/v.log && node a.test.mjs; ls salir.txt' }), []);
   });
 
-  // Valor limite: `cd` y `pushd` sin salida y sin comandos siguientes.
-  test('cd solo, sin carpeta ni salida, no se marca; con salida del repo si', () => {
+  // Valor limite: los cambios de carpeta y los comandos que no salen.
+  test('cd sub y pushd sub solos no se marcan; cd sin carpeta seguido de una salida si', () => {
     assert.deepEqual(comandos({ command: 'cd sub' }), []);
     assert.deepEqual(comandos({ command: 'pushd sub' }), []);
     assert.equal(comandos({ command: 'cd&&cat ../x.txt' }).length, 1);
   });
 
-  // El ultimo y el penultimo segmento de la cadena: la base nueva sigue viva
-  // hasta la salida, y el ultimo segmento que sale se marca.
-  test('la base nueva se mantiene en segmentos intermedios y finales', () => {
+  // La cadena intermedia no sale; la salida del ultimo segmento se marca.
+  test('la cadena intermedia no se marca y la salida final con ../../ si', () => {
     assert.deepEqual(comandos({ command: 'cd sub && cat x.txt && ls && echo fin' }), []);
     assert.equal(comandos({ command: 'cd sub && cat x.txt && cat ../../fuera.txt' }).length, 1);
   });
@@ -150,15 +158,18 @@ describe('verificador o9: rompimientos propios', () => {
     assert.equal(accesos.length, 1);
   });
 
-  // El separador `&&` pegado sin espacios tampoco quita el seguimiento; para
-  // salir del repo con el patron comun hace falta `../..`.
-  test('el && pegado mantiene el seguimiento y el patron sin seguimiento se marca', () => {
+  // El separador `&&` pegado no separa nada; el `..` que sale de la base de
+  // siempre se marca.
+  test('el && pegado no separa y la salida con ../../ se marca', () => {
     assert.deepEqual(comandos({ command: 'cd sub&&cat x.txt' }), []);
     assert.equal(comandos({ command: 'cd sub&&cat ../../secreto.txt' }).length, 1);
   });
 
-  // Pesta y espacios multiples entre `cd` y la carpeta valen como patron comun.
-  test('espacios multiples entre cd y carpeta mantienen el seguimiento', () => {
-    assert.deepEqual(comandos({ command: 'cd   "dir con espacios" && cat ../x.txt' }), []);
+  // Pesta y espacios multiples entre `cd` y la carpeta cambian de carpeta, pero
+  // el `../x.txt` se lee tambien desde la base de siempre y sale.
+  test('espacios multiples entre cd y carpeta: el ../x.txt sale y se marca', () => {
+    const accesos = comandos({ command: 'cd   "dir con espacios" && cat ../x.txt' });
+    assert.equal(accesos.length, 1, JSON.stringify(accesos));
+    assert.equal(accesos[0], 'cd   "dir con espacios" && cat ../x.txt');
   });
 });

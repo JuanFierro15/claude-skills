@@ -90,10 +90,8 @@ describe('verificador o8: C3, cd sin carpeta va a la carpeta personal', () => {
   }
 });
 
-describe('verificador o8: C4, lo que no sale no se registra', () => {
+describe('verificador o8: C4, la base de siempre delata las rutas que salen', () => {
   const casos = [
-    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
-    'pushd sub && cat ../x.txt',
     'tasklist //FI "IMAGENAME eq node.exe"',
     'taskkill //PID 123 //T //F',
   ];
@@ -103,8 +101,11 @@ describe('verificador o8: C4, lo que no sale no se registra', () => {
     });
   }
 
-  // Fuera de la cadena de `&&` y con un segundo `cd` ya no hay seguimiento.
+  // Un cd o pushd ya no mueve la base: las rutas se leen tambien desde el
+  // repositorio y estas salen.
   const registrados = [
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'pushd sub && cat ../x.txt',
     'cd sub; cat ../x.txt',
     'cd sub\ncat ../x.txt',
     'cd sub && cd . && cat ../x.txt',
@@ -174,8 +175,10 @@ describe('verificador o8: C5, las salidas conocidas siguen registrandose', () =>
 });
 
 describe('verificador o8: C6, la carpeta con espacios', () => {
-  test('cd "dir con espacios" && cat ../x.txt no registra', () => {
-    assert.deepEqual(comandos('cd "dir con espacios" && cat ../x.txt'), []);
+  test('cd "dir con espacios" && cat ../x.txt registra porque ../x.txt sale del repositorio', () => {
+    const accesos = comandos('cd "dir con espacios" && cat ../x.txt');
+    assert.equal(accesos.length, 1, JSON.stringify(accesos));
+    assert.equal(accesos[0].detalle, 'cd "dir con espacios" && cat ../x.txt');
   });
 
   test('cd "dir con espacios" && cat ../../x.txt registra', () => {

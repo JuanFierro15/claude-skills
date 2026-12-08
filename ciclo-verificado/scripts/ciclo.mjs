@@ -26,6 +26,8 @@ const CANDADO_EXPIRA_MS = 10000;
 const CANDADO_ESPERA_MAX_MS = 30000;
 const TEXTO_MODO_EJECUTOR_CLAUDE =
   'Modo ejecutor: te lanzo el script del ciclo verificado. Haz solo la tarea del mensaje. No delegues: no lances agy, subagentes, workflows ni otras sesiones. Git solo para leer: nada de commit, push, merge, rebase, reset, checkout, switch, stash ni worktree. No preguntes ni esperes respuesta. Modifica solo los archivos que la tarea permite y cierra todo servidor que levantes. Las reglas de delegacion y orquestacion de tus instrucciones globales no aplican aqui.';
+export const TEXTO_TERMINAL_OPENCODE =
+  'En la terminal no uses cd ni pushd: para correr un comando en otra carpeta, pasa esa carpeta en el parametro workdir de la herramienta de terminal. Las rutas del comando se leen desde esa carpeta.';
 
 const RUTA_SCRIPT = fileURLToPath(import.meta.url);
 const RAIZ_SKILL = path.resolve(path.dirname(RUTA_SCRIPT), '..');
@@ -2373,37 +2375,91 @@ function palabrasSinRedirecciones(texto) {
   return palabras;
 }
 
-// La carpeta del `cd`/`pushd` es literal: sin comillas solo letras, digitos,
-// `_`, `.`, `-`, `/`, `\` y `:`; entre comillas, lo mismo mas espacios. No
-// empieza con `-`, `~` ni `+`, y no trae `$`, `*`, `?` ni `[`.
-const RE_CD_LITERAL =
-  /^\s*(?:cd|pushd)\s+([A-Za-z0-9_./\\:-]+|"[A-Za-z0-9_./\\: -]+"|'[A-Za-z0-9_./\\: -]+')\s*$/;
+// Bases de un comando y variantes bash de cada palabra. Sin seguimiento de
+// `cd`, la base de siempre nunca deja de valer y los cambios de carpeta solo
+// suman bases: un `cd` puede agregar marcas, nunca quitarlas.
+const MAX_BASES_COMANDO = 16;
+const MAX_VARIANTES_LLAVES = 64;
 
-function carpetaLiteralDeCd(texto) {
-  const coincidencia = RE_CD_LITERAL.exec(texto);
-  if (!coincidencia) return null;
-  const carpeta = quitarComillasExtremas(coincidencia[1]);
-  if (!carpeta || /^[-~+]/.test(carpeta)) return null;
-  return carpeta;
+// Un `\X` de bash es `X`: se quitan las barras de escape.
+function sinBarrasDeEscape(texto) {
+  return texto.replace(/\\([\s\S])/g, '$1');
 }
 
-// El seguimiento solo vale para el patron comun: `cd <carpeta> && ...`, con
-// carpeta literal y sin sintaxis que pueda esconder otra base. En cualquier
-// otro caso no hay seguimiento.
-function seguimientoDeCd(comando, segmentos) {
-  if (segmentos.length < 2 || segmentos[0].separador !== '&&') return null;
-  const carpeta = carpetaLiteralDeCd(segmentos[0].texto);
-  if (carpeta === null) return null;
-  const resto = comando.slice(segmentos[0].texto.length);
-  if (/\b(?:cd|pushd|popd|builtin|command|eval)\b/.test(resto)) return null;
-  if (/[$`()#]|<<|\\['"\r\n]/.test(comando)) return null;
-  return carpeta;
+// `c'd'`, `"cd"` y `c\d` leidos como bash son `cd`: se quitan las comillas y
+// las barras de escape.
+function limpiarPalabraDeComando(texto) {
+  return sinBarrasDeEscape(texto).replace(/["']/g, '');
 }
 
-// `base` es la carpeta donde corre el comando. Con el patron comun de `cd`,
-// la base nueva vale para los segmentos unidos por `&&` o `|`; desde el primer
-// `;`, `||`, `&` o salto de linea vuelve la base de siempre. Sin seguimiento,
-// todas las rutas se leen desde la base de siempre.
+// Expande las llaves con coma sin anidar (`{..,sub}/x`). Devuelve null cuando
+// pasaria de `limite` variantes; una llave sin coma queda literal.
+function expandirLlaves(palabra, limite) {
+  const grupo = /\{([^{}]*,[^{}]*)\}/.exec(palabra);
+  if (!grupo) return [palabra];
+  const alternativas = grupo[1].split(',');
+  const prefijo = palabra.slice(0, grupo.index);
+  const sufijo = palabra.slice(grupo.index + grupo[0].length);
+  const variantes = [];
+  for (const alternativa of alternativas) {
+    const resto = expandirLlaves(`${prefijo}${alternativa}${sufijo}`, limite);
+    if (resto === null) return null;
+    for (const variante of resto) {
+      variantes.push(variante);
+      if (variantes.length > limite) return null;
+    }
+  }
+  return variantes;
+}
+
+// Lecturas de una palabra: la de hoy y la de bash sin barras de escape, cada
+// una con sus llaves expandidas. Null si hay demasiadas variantes.
+function variantesDePalabra(palabra) {
+  const variantes = new Set();
+  for (const forma of [palabra, sinBarrasDeEscape(palabra)]) {
+    const expandidas = expandirLlaves(forma, MAX_VARIANTES_LLAVES);
+    if (expandidas === null) return null;
+    for (const variante of expandidas) variantes.add(variante);
+  }
+  return [...variantes];
+}
+
+// Un `~` seguido de algo distinto de `/` o `\` (`~-`, `~+`, `~1`, `~usuario`)
+// apunta a una carpeta que no se puede saber.
+function esTildeOpaca(palabra) {
+  return /^~[^\\/]/.test(palabra);
+}
+
+const RE_ASIGNACION = /^[A-Za-z_][A-Za-z0-9_]*=(.*)$/;
+
+// Si el segmento es un cambio de carpeta, devuelve la carpeta; `sin-carpeta`
+// y `opaca` marcan, `ninguno` es `cd -`.
+function cambioDeCarpeta(texto) {
+  const palabras = palabrasSinRedirecciones(texto).map(limpiarPalabraDeComando);
+  let i = 0;
+  while (
+    i < palabras.length &&
+    (palabras[i] === 'builtin' || palabras[i] === 'command' || RE_ASIGNACION.test(palabras[i]))
+  ) {
+    i += 1;
+  }
+  const orden = palabras[i];
+  if (orden !== 'cd' && orden !== 'pushd') return null;
+  const argumentos = palabras.slice(i + 1);
+  const carpeta = argumentos.find((palabra) => !palabra.startsWith('-'));
+  if (carpeta === undefined) {
+    // `cd` sin carpeta (o `cd --`) va a la carpeta personal, fuera del
+    // repositorio. `cd -` no se marca por si solo y no agrega base.
+    return argumentos.includes('-') ? { tipo: 'ninguno' } : { tipo: 'sin-carpeta' };
+  }
+  // Con `$` o acento grave (`cd $HOME`, `cd $(pwd)`) el destino no se
+  // puede saber.
+  if (/[$\u0060]/.test(carpeta)) return { tipo: 'opaca' };
+  return { tipo: 'carpeta', carpeta };
+}
+
+// Cada base es una carpeta donde puede correr el segmento. Las rutas se leen
+// desde todas: la de siempre y las que agregaron los cambios de carpeta.
 function comandoSaleDelRepo(comando, alcance, base) {
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
   const segmentos = segmentosDeComando(comando);
@@ -2413,56 +2469,80 @@ function comandoSaleDelRepo(comando, alcance, base) {
     const absoluta = rutaDesdeToken(ruta, baseUsada);
     return absoluta !== null && !rutaPermitida(absoluta, alcance);
   };
-  const nombraFuera = (ruta, baseUsada) =>
-    (pareceRutaAbsoluta(ruta) || tieneSegmentoPadre(ruta)) && fuera(ruta, baseUsada);
-  const tokensSalenDelRepo = (tokens, baseUsada) => {
+  const palabraFuera = (palabra, baseUsada) => {
+    if (esOpcionWindowsConDobleBarra(palabra)) return false;
+    const variantes = variantesDePalabra(palabra);
+    if (variantes === null) return true;
+    const revisar = (candidata) => {
+      if (!candidata || candidata === '/dev/null') return false;
+      if (esTildeOpaca(candidata)) return true;
+      if (!pareceRutaAbsoluta(candidata) && !tieneSegmentoPadre(candidata)) return false;
+      return fuera(candidata, baseUsada);
+    };
+    for (const variante of variantes) {
+      if (revisar(variante)) return true;
+    }
+    // En `NOMBRE=valor`, sola o tras `export`, el valor se lee como ruta.
+    const asignacion = RE_ASIGNACION.exec(palabra);
+    if (asignacion) {
+      const valor = asignacion[1];
+      if (!valor) return false;
+      const variantesValor = variantesDePalabra(valor);
+      if (variantesValor === null) return true;
+      for (const variante of variantesValor) {
+        if (revisar(variante)) return true;
+      }
+    }
+    return false;
+  };
+  const tokensSalenDelRepo = (tokens, basesUsadas) => {
+    const enAlgunaBase = (palabra) =>
+      basesUsadas.some((baseUsada) => palabraFuera(palabra, baseUsada));
     for (let i = 0; i < tokens.length; i += 1) {
       let token = tokens[i];
       if (esOpcionWindowsConDobleBarra(token)) continue;
       if (i > 0 && tokens[i - 1] === '-C') {
-        if (fuera(token, baseUsada)) return true;
+        if (enAlgunaBase(token)) return true;
         continue;
       }
       if (token.startsWith('-')) {
         // `-C<ruta>` pegado vale como `-C <ruta>`.
-        if (token.startsWith('-C') && nombraFuera(token.slice(2), baseUsada)) return true;
+        if (token.startsWith('-C') && enAlgunaBase(token.slice(2))) return true;
         const igual = token.indexOf('=');
         if (igual === -1) continue;
         token = quitarComillasExtremas(token.slice(igual + 1));
+        if (esOpcionWindowsConDobleBarra(token)) continue;
+        if (enAlgunaBase(token)) return true;
+        continue;
       }
-      if (esOpcionWindowsConDobleBarra(token)) continue;
-      if (nombraFuera(token, baseUsada)) return true;
+      if (enAlgunaBase(token)) return true;
     }
     return false;
   };
 
-  const carpetaSeguir = seguimientoDeCd(comando, segmentos);
-  if (carpetaSeguir !== null) {
-    const absoluta = rutaDesdeToken(carpetaSeguir, base);
-    if (absoluta === null || !rutaPermitida(absoluta, alcance)) return true;
-    let baseSeguir = absoluta;
-    for (let i = 1; i < segmentos.length; i += 1) {
-      const anterior = segmentos[i - 1];
-      if (anterior.separador !== '&&' && anterior.separador !== '|') baseSeguir = base;
-      const tokens = tokensDeComando(segmentos[i].texto);
-      if (tokens.length === 0) continue;
-      if (tokensSalenDelRepo(tokens, baseSeguir)) return true;
+  const bases = [base];
+  const agregarBase = (nueva) => {
+    const normal = normalizarParaContener(nueva);
+    if (!bases.some((existente) => normalizarParaContener(existente) === normal)) {
+      bases.push(nueva);
     }
-    return false;
-  }
+  };
 
   for (const { texto } of segmentos) {
     const tokens = tokensDeComando(texto);
     if (tokens.length === 0) continue;
-    const palabras = palabrasSinRedirecciones(texto);
-    if (palabras[0] === 'cd' || palabras[0] === 'pushd') {
-      const argumentos = palabras.slice(1);
-      const carpeta = argumentos.find((palabra) => !palabra.startsWith('-'));
-      // `cd` sin carpeta (o `cd --`) va a la carpeta personal, fuera del
-      // repositorio. `cd -` no se marca por si solo.
-      if (carpeta === undefined && !argumentos.includes('-')) return true;
+    if (tokensSalenDelRepo(tokens, bases)) return true;
+    const cambio = cambioDeCarpeta(texto);
+    if (cambio === null || cambio.tipo === 'ninguno') continue;
+    if (cambio.tipo === 'sin-carpeta' || cambio.tipo === 'opaca') return true;
+    const nuevas = [];
+    for (const baseActual of bases) {
+      const absoluta = rutaDesdeToken(cambio.carpeta, baseActual);
+      if (absoluta === null || !rutaPermitida(absoluta, alcance)) return true;
+      nuevas.push(absoluta);
     }
-    if (tokensSalenDelRepo(tokens, base)) return true;
+    for (const nueva of nuevas) agregarBase(nueva);
+    if (bases.length > MAX_BASES_COMANDO) return true;
   }
   return false;
 }
@@ -3441,8 +3521,11 @@ export async function main() {
       const headAntes = leerHead(cfg.repo);
       const snapAntes = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
 
-      const promptTurno =
-        esOpencode && esVerificador ? `${prompt}${instruccionVeredictoOpencode}` : prompt;
+      const promptTurno = esOpencode
+        ? esVerificador
+          ? `${prompt}\n\n${TEXTO_TERMINAL_OPENCODE}${instruccionVeredictoOpencode}`
+          : `${prompt}\n\n${TEXTO_TERMINAL_OPENCODE}`
+        : prompt;
 
       let args;
       if (esClaude) {

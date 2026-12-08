@@ -638,8 +638,8 @@ function detallesAuditoria(input) {
 }
 
 describe('o7: auditoria con cd (C8)', () => {
-  test('C8: los comandos con cd dentro del repositorio ya no se marcan', () => {
-    const sinRegistrar = [
+  test('C8: los comandos con cd se marcan cuando una ruta sale de la base de siempre', () => {
+    const registrados = [
       'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
       'pushd sub && cat ../x.txt',
       'cd ./sub && cat ../x.txt',
@@ -647,8 +647,8 @@ describe('o7: auditoria con cd (C8)', () => {
       "cd 'sub' && cat ../x.txt",
       'cd pruebas-x && cat ../x.txt',
     ];
-    for (const command of sinRegistrar) {
-      assert.deepEqual(detallesAuditoria({ command }), [], command);
+    for (const command of registrados) {
+      assert.deepEqual(detallesAuditoria({ command }), [command], command);
     }
   });
 
