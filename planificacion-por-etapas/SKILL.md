@@ -56,7 +56,7 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    - los bloques, con quién los hace, sus rutas y las olas;
    - la verificación, con los criterios de aceptación de cada bloque (skill
      `ciclo-verificado`, sección 1);
-   - los commits;
+   - los commits y los PR en que se parte la etapa: uno por tema, y chicos, para que la revisión de cada uno salga barata;
    - una sección "Por aprobar".
 
    **Rama propia:** antes del primer cambio, crear la rama de la etapa desde `main` (`feat/<nombre>` o `fix/<nombre>`) y anotarla en el plan. Nunca se escribe sobre `main`; la fusión la decide Juan. Si Juan pide trabajar directo sobre `main`, aconsejarle que no.
@@ -94,7 +94,10 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado. Las pruebas se lanzan con `con-limite` y la salida a un log, y Haiku lee el log y devuelve solo las fallas (regla "Ejecutar pruebas" del `CLAUDE.md` global).
    - Revisión dirigida (skill `ciclo-verificado`, sección 6): reportes de los ciclos, puntos donde se conectan los bloques, alto riesgo a fondo y lo que ningún criterio cubría. Probar en la app real cuando el cambio es visual.
    - Hacer los commits como diga el plan, sin trailers, y push.
-   - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar.
+   - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar. Cierra con una sección "Métricas del ciclo", para comparar etapas y decidir ajustes al flujo:
+     - por bloque: el par usado (`parUsado` y `modelos` de `resultado.json`), la ronda en que aprobó y sus correcciones, y los tokens de cada turno (`consumo`: entrada, caché y salida);
+     - por PR: las rondas de revisión de Carbon y lo que gastó cada una de la semanal y del límite de 5 h de Gemini (`agy usage` antes y después);
+     - por etapa: el gasto de Claude, con el `/usage` de Juan al empezar y al terminar (si no lo corrió, se anota que falta).
    - Cerrar la fila de la etapa en el README.
 7. **Reglas que cambian en la sesión:**
    - Si son del proyecto, se corrigen en su `CLAUDE.md`, `GEMINI.md`, `comun/base.md` y README a la vez, y se anotan en el reporte.
