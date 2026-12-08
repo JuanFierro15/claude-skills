@@ -583,12 +583,14 @@ bloque y los controles:
 3. Decidir si las pruebas del verificador se quedan en el repositorio (van en
    el commit del bloque) o se borran.
 4. Para fusionar, la revisión del PR por Carbon sigue igual: un modelo
-   distinto del que implementó (DeepSeek o Sonnet) y del que verificó (GLM u
-   Opus).
+   distinto del que implementó (DeepSeek o Sonnet; sin NaN, Hydrogen, Neon
+   o Sonnet) y del que verificó (GLM, Sonnet u Opus).
    - Va con encargo acotado (ver la regla de revisión del PR en el
      `CLAUDE.md` global).
-   - Toda la cuota de Gemini es para Carbon, así que se puede revisar
-     siempre que el límite de 5 h tenga lugar.
+   - Con NaN, toda la cuota de Gemini es para Carbon, así que se puede
+     revisar siempre que el límite de 5 h tenga lugar. Sin NaN, Carbon sale
+     de la reserva que el presupuesto diario deja para revisar PR
+     (`reservaRevision`).
 
 "Todo el código se revisa antes del PR" se cumple así: el verificador lee y
 prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
