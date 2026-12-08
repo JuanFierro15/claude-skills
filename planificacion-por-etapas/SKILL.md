@@ -66,6 +66,8 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
 
    **Verificación que intenta romper el código:** la sección de verificación lista, además del caso feliz, los casos que pueden fallar: valores límite, el segundo y el último elemento (no solo el primero), repetir la acción, fallos de red, datos de otro usuario y otro rol. Las pruebas unitarias, la revisión en la app y las pruebas manuales deben cubrirlos.
 
+   **Escenario sin ventana en etapas de pantallas:** cada cambio de comportamiento que se ve en una pantalla lleva en la verificación del plan un escenario sin ventana (headless) que abre la pantalla real, llega a ella por la navegación real y lee su estado, con datos de prueba o con datos reales y toda escritura bloqueada. Es parte del plan, no algo opcional del cierre. Desde el 08-12-2026: en la etapa 40 de Convite, el envío no elegía la tanda más reciente porque la ruta no traía `mode`. Las pruebas unitarias fijaban `mode` a mano, y el error pasó por el implementador, el verificador, la revisión dirigida y el revisor del PR. Solo lo vio el escenario sin ventana.
+
    Agregar la fila de la etapa al README marcada "en curso". Si un riesgo técnico puede tumbar el plan, hacer un prototipo en el scratchpad y dejar la evidencia en `revision/`. Esperar la aprobación.
 3. **Bloques.** Por cada bloque delegado, escribir `tarea.md` autocontenida:
    - objetivo;
@@ -124,6 +126,7 @@ Crear `planificacion/README.md` (estructura, tabla de etapas vacía y el comando
 - no nombrar documentos que ya no existan;
 - no atarse a una fase concreta ("Eres el desarrollador de un bloque del proyecto", no "de la fase 1");
 - remitir a "la parte del plan que va copiada en tu tarea" y no a un archivo de plan;
+- decir qué pruebas corre el implementador: solo las de sus archivos, no la suite completa (skill `ciclo-verificado`, sección 2), y con cuántos procesos corre la suite si es pesada;
 - repetir las trampas del stack que ya costaron tiempo, como imports o comandos que fallan.
 
 Si cambia, anotarlo en el reporte de la etapa.
