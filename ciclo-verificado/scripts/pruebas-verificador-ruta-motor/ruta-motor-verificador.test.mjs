@@ -412,7 +412,7 @@ describe('verif f3 C3: resolverComando', () => {
     t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
 
     for (const extension of ['mjs', 'js', 'cjs', 'MJS']) {
-      const script = path.join(raiz, `motor-${extension}.${extension.toLowerCase()}`);
+      const script = path.join(raiz, `motor-${extension}.${extension}`);
       fs.writeFileSync(script, 'console.log("ok");\n', 'utf8');
       const relativa = path.relative(process.cwd(), script);
       const r = conVariableEntorno('CICLO_AGY', relativa, () => resolverComando('CICLO_AGY', 'agy', ['-p', 'hola']));

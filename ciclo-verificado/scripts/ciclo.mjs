@@ -3675,8 +3675,10 @@ export async function main() {
       let salidaCrudo = null;
       let salidaJson = null;
       let resumenOpencode = null;
+      let eventosOpencode = [];
       if (esOpencode) {
         const eventos = parsearEventosOpencode(proc.stdout);
+        eventosOpencode = eventos;
         resumenOpencode = resumirEventosOpencode(eventos);
         salidaJson = normalizarSalidaOpencode(resumenOpencode, proc);
         const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir });
@@ -3809,7 +3811,7 @@ export async function main() {
       // arranco de verdad; escalar aqui evita seguir al siguiente turno con la
       // causa perdida.
       const sinSalidaTurno = esOpencode
-        ? parsearEventosOpencode(proc.stdout).length === 0
+        ? eventosOpencode.length === 0
         : salidaCrudo === null;
       if (proc.exitCode !== 0 && sinSalidaTurno && cambios.length === 0) {
         const codigoNoDisponible = esClaude
