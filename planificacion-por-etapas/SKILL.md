@@ -1,6 +1,6 @@
 ---
 name: planificacion-por-etapas
-description: "Usar en cualquier proyecto de Juan al empezar una tarea nueva, una etapa, un plan, una delegación (a agy o a Claude Code) o un reporte: organiza todo en planificacion/ (fuera del repositorio) por etapas numeradas con PLAN.md, REPORTE.md, bloques/ y logs/, y mantiene el índice en planificacion/README.md. También para arrancar esa estructura en un proyecto que no la tiene."
+description: "Usar en cualquier proyecto de Juan al empezar una tarea nueva, una etapa, un plan, una delegación (a OpenCode o a Claude Code) o un reporte: organiza todo en planificacion/ (fuera del repositorio) por etapas numeradas con PLAN.md, REPORTE.md, bloques/ y logs/, y mantiene el índice en planificacion/README.md. También para arrancar esa estructura en un proyecto que no la tiene."
 ---
 
 # Planificación por etapas
@@ -77,11 +77,11 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
 4. **Lanzar el ciclo** en segundo plano, un proceso por bloque:
 
    ```
-   node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloque>
+   node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etiqueta "ciclo <id>" --log <carpeta-del-bloque>/salida.log -- node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloque>
    ```
 
-   - El script lanza al implementador y al verificador con `[MODO EJECUTOR]` y el modelo fijado: agy con `--mode accept-edits` y Claude Code con `--permission-mode auto`. Nunca `--dangerously-skip-permissions` sin que Juan lo autorice.
-   - Los modelos y el reparto de cuota los fija el `CLAUDE.md` global. `ciclo.json` siempre lleva `respaldo`: el script elige el par según el presupuesto de Gemini del día.
+   - El script lanza al implementador y al verificador con `[MODO EJECUTOR]` y el modelo fijado: OpenCode con `--auto` (y el `AGENTS.md` de ejecutor), Claude Code con `--permission-mode auto` y agy con `--mode accept-edits`. Nunca `--dangerously-skip-permissions` sin que Juan lo autorice.
+   - Los modelos y el reparto de cuota los fija el `CLAUDE.md` global. `ciclo.json` siempre lleva `respaldo`: el script elige el par según el cupo de NaN (el respaldo, si a un modelo le queda menos del margen).
    - Si hay que lanzar agy a mano fuera del ciclo (revisar un PR, por ejemplo), el prompt corto va sin tildes ni comillas internas y apunta a un archivo UTF-8. Nunca pasar el contenido con `$(cat ...)` ni `$(Get-Content ... -Raw)`: PowerShell 5.1 parte el argumento en las comillas y daña las tildes.
 
    Ciclos de una misma ola en paralelo según la memoria libre (500 MB por agente; cada ciclo ocupa uno a la vez). Ciclos en paralelo sobre el mismo repositorio van cada uno en su worktree.
@@ -89,7 +89,7 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    - `APROBADO`: anotar veredicto y correcciones en `INDICE-BLOQUES.md`; arreglar los `detalles` baratos.
    - `ESCALADO`: actuar según el `codigo` (skill `ciclo-verificado`, sección 5). Si `HEAD` cambió, parar y avisar.
 6. **Cerrar.**
-   - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado. Las pruebas las corre Haiku con `claude -p` y devuelve solo las fallas (regla "Ejecutar pruebas con Haiku" del `CLAUDE.md` global).
+   - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado. Las pruebas se lanzan con `con-limite` y la salida a un log, y Haiku lee el log y devuelve solo las fallas (regla "Ejecutar pruebas" del `CLAUDE.md` global).
    - Revisión dirigida (skill `ciclo-verificado`, sección 6): reportes de los ciclos, puntos donde se conectan los bloques, alto riesgo a fondo y lo que ningún criterio cubría. Probar en la app real cuando el cambio es visual.
    - Hacer los commits como diga el plan, sin trailers, y push.
    - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar.

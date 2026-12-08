@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
@@ -12,16 +13,27 @@ import {
   conCandadoEstado,
   decidirVeredicto,
   diferenciaInstantaneas,
+  elegirProcesosACerrar,
   estaEnCarpeta,
+  evaluarCupoNan,
   evaluarPresupuestoGemini,
   extraerIdsCriterios,
   generarHallazgosMd,
   generarVerificacionMd,
+  inicioPeriodoNan,
+  leerConfiguracionCupoNan,
   limpiarReservas,
   normalizarSalidaClaude,
+  parsearListaProcesos,
   parsearPorcelain,
   parsearSalidaAgy,
+  parsearSalidaOpencode,
+  proximaRenovacionNan,
+  resolverPollProcesosMs,
+  auditarAccesosOpencode,
+  sinCuotaOpencode,
   textoParaCuotaAgy,
+  TEXTO_TERMINAL_OPENCODE,
   validarVeredicto,
   validarVeredictoParcial,
 } from './ciclo.mjs';
@@ -135,6 +147,10 @@ function ejecutarCiclo(bloqueDir, escenarioPath, extraEnv = {}, { cwd } = {}) {
       AGY_FALSO_ESCENARIO: escenarioPath,
       // Nunca la carpeta estado/ real de la skill.
       CICLO_ESTADO_CUOTA: rutaEstadoPrueba(path.dirname(escenarioPath)),
+      // Sin observador por defecto: las pruebas del cierre de procesos lo piden
+      // explicitamente con CICLO_PROCESOS_CMD: ''.
+      CICLO_PROCESOS_CMD: 'ninguno',
+      CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
       ...extraEnv,
     },
   });
@@ -353,6 +369,228 @@ describe('Funciones puras de ciclo.mjs', () => {
     assert.ok(hallazgosMd.includes('## Detalles (corrige solo si es barato)\n- `src/a.js:12` (C2): Detalle menor'));
 
     assert.deepEqual(extraerIdsCriterios('- C1: a\n- C2: b\n- C2: c'), { ids: ['C1', 'C2'], repetidos: ['C2'] });
+  });
+});
+
+describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
+  const P = (pid, ppid, nombre, comando, inicioMs) => ({ pid, ppid, nombre, comando, inicioMs });
+
+  test('C1. solo devuelve finales nacidos desde desdeMs y nunca el script ni sus ancestros', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const finales = [
+      P(process.pid, process.ppid, 'node', 'node ciclo.test.mjs', 1200),
+      P(process.ppid, 1, 'shell', 'shell', 400),
+      P(101, raizPid, 'node', `node ${repo}/directo.mjs`, 1000),
+      P(102, raizPid, 'node', `node ${repo}/viejo.mjs`, 999),
+    ];
+    assert.deepEqual(elegirProcesosACerrar({ vistos: [], finales, raizPid, desdeMs, repo }), [
+      { ...P(101, raizPid, 'node', `node ${repo}/directo.mjs`, 1000), regla: 'descendiente' },
+    ]);
+  });
+
+  test('C2. descendiente cubre hijo, nieto con padre muerto visto, bisnieto y corta el PID reutilizado', () => {
+    const raizPid = 10;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const vistos = [
+      P(30, raizPid, 'node', 'padre', 1500),
+      P(40, 30, 'node', 'hijo', 2000),
+    ];
+    const finales = [
+      P(20, raizPid, 'node', 'hijo directo', 1200),
+      P(50, 40, 'node', 'bisnieto', 2500),
+    ];
+    assert.deepEqual(
+      elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo }).map((p) => [p.pid, p.regla]),
+      [
+        [20, 'descendiente'],
+        [50, 'descendiente'],
+      ],
+    );
+
+    // El unico 30 nacio despues del hijo: el PID reutilizado corta la cadena.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [P(30, raizPid, 'node', 'padre reutilizado', 4000)],
+        finales: [P(40, 30, 'node', '', 2500)],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+
+    // Un eslabon nacido antes de desdeMs no cuenta.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [P(30, raizPid, 'node', '', 900)],
+        finales: [P(40, 30, 'node', '', 1200)],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+  });
+
+  test('C3. huerfano por repo o navegador headless, con limite exacto y padre vivo que no desciende', () => {
+    const raizPid = 10;
+    const desdeMs = 1000;
+    const repo = 'C:/Proyectos/Repo';
+    const huerfanoRepo = P(60, 999, 'node', 'node c:\\proyectos\\repo\\x.mjs', 2000);
+    assert.deepEqual(elegirProcesosACerrar({ vistos: [], finales: [huerfanoRepo], raizPid, desdeMs, repo }), [
+      { ...huerfanoRepo, regla: 'huerfano' },
+    ]);
+
+    for (const nombre of ['chrome.exe', 'msedge', 'chromium', 'headless_shell.exe']) {
+      const navegador = P(61, 999, nombre, `${nombre} --headless=new`, 2000);
+      assert.deepEqual(
+        elegirProcesosACerrar({ vistos: [], finales: [navegador], raizPid, desdeMs, repo }).map((p) => p.regla),
+        ['huerfano'],
+        nombre,
+      );
+    }
+
+    // No nombra el repo y no es un navegador headless: no se cierra.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [P(62, 999, 'node', 'node C:/otro/x.mjs', 2000)],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+
+    // Padre vivo que no desciende de la raiz: no se cierra aunque nombre el repo.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [
+          P(70, 1, 'node', 'padre vivo', 500),
+          P(80, 70, 'node', `node ${repo}/x.mjs`, 2000),
+        ],
+        raizPid,
+        desdeMs,
+        repo,
+      }),
+      [],
+    );
+
+    // Padre vivo pero nacido despues: la instancia anterior murio, es huerfano.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [
+          P(70, 1, 'node', 'padre reutilizado', 3000),
+          P(80, 70, 'node', `node ${repo}/x.mjs`, 2000),
+        ],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.pid),
+      [80],
+    );
+
+    // Limite exacto: inicioMs === desdeMs si se considera; uno menos no.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [
+          P(81, 999, 'node', `node ${repo}/exacto.mjs`, 1000),
+          P(82, 999, 'node', `node ${repo}/viejo.mjs`, 999),
+        ],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.pid),
+      [81],
+    );
+
+    // Si ademas desciende de la raiz, gana la regla descendiente.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [P(30, raizPid, 'node', '', 1500)],
+        finales: [P(40, 30, 'node', `node ${repo}/x.mjs`, 2000)],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.regla),
+      ['descendiente'],
+    );
+  });
+
+  test('C1 y C2. la ruta del repo solo cuenta con limite de ruta, comilla, espacio o final', () => {
+    const raizPid = 10;
+    const desdeMs = 1000;
+    const repo = 'C:/trabajo/convite';
+    const cerrar = (comando) =>
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [P(60, 999, 'node', comando, 2000)],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => p.regla);
+
+    const nombranElRepo = [
+      'node C:/trabajo/convite/x.js',
+      'node C:\\trabajo\\convite\\x.js',
+      'node "C:/trabajo/convite"',
+      "node 'C:/Trabajo/Convite'",
+      'cmd /c cd C:/trabajo/convite && npm test',
+      'node C:/trabajo/convite',
+    ];
+    for (const comando of nombranElRepo) {
+      assert.deepEqual(cerrar(comando), ['huerfano'], comando);
+    }
+
+    const noNombranElRepo = [
+      'node C:/trabajo/convite-worktrees/x/a.js',
+      'node C:/trabajo/convite2/a.js',
+      'node C:\\trabajo\\convite.bak\\a.js',
+    ];
+    for (const comando of noNombranElRepo) {
+      assert.deepEqual(cerrar(comando), [], comando);
+    }
+
+    // Una aparicion con limite basta aunque otra sea un worktree hermano.
+    assert.deepEqual(
+      cerrar('node C:/trabajo/convite-worktrees/x/a.js C:/trabajo/convite/a.js'),
+      ['huerfano'],
+    );
+
+    // La ruta con barra final tambien cuenta, igual que sin ella.
+    assert.deepEqual(
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [P(61, 999, 'node', 'node C:/trabajo/convite/', 2000)],
+        raizPid,
+        desdeMs,
+        repo: 'C:/trabajo/convite/',
+      }).map((p) => p.regla),
+      ['huerfano'],
+    );
+  });
+
+  test('C10. resolverPollProcesosMs usa 3000 con valores ausentes o invalidos y respeta los validos', () => {
+    for (const valor of [undefined, '', 'abc', '0', '-1', '0.5', 'NaN', 'Infinity', '  ']) {
+      assert.equal(resolverPollProcesosMs(valor), 3000, String(valor));
+    }
+    assert.equal(resolverPollProcesosMs('3000'), 3000);
+    assert.equal(resolverPollProcesosMs('250'), 250);
+    assert.equal(resolverPollProcesosMs('1.9'), 1);
+  });
+
+  test('parsearListaProcesos acepta un objeto o un arreglo y rechaza lo que no se entiende', () => {
+    const proceso = { pid: 1, ppid: 0, nombre: 'node', comando: 'node x', inicioMs: 10 };
+    assert.deepEqual(parsearListaProcesos(JSON.stringify(proceso)), [proceso]);
+    assert.deepEqual(parsearListaProcesos(JSON.stringify([proceso])), [proceso]);
+    assert.equal(parsearListaProcesos('{malformed'), null);
+    assert.equal(parsearListaProcesos('{"pid":1}'), null);
   });
 });
 
@@ -1555,6 +1793,9 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'parUsado',
       'presupuestoGemini',
       'permisosAgy',
+      'accesosFuera',
+      'procesosCerrados',
+      'cupoNan',
     ]);
   });
 
@@ -1608,6 +1849,34 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
         ['C3', true, 'ok C3'],
       ],
     );
+  });
+
+  test('N5b. C4: toda llamada a claude lleva --strict-mcp-config y ninguna lleva --mcp-config, en r0 y en r1', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrMixto(env, {
+      claude: [pasoClaudeImpl('v0'), pasoClaudeVerif(r0), pasoClaudeImpl('v1'), pasoClaudeVerif(r1)],
+    });
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasClaude.length, 4);
+    for (const llamada of res.llamadasClaude) {
+      assert.equal(llamada.argv.filter((a) => a === '--strict-mcp-config').length, 1, JSON.stringify(llamada.argv));
+      assert.equal(llamada.argv.includes('--mcp-config'), false, JSON.stringify(llamada.argv));
+    }
+    // r0 arranca sin --resume; r1 retoma cada conversacion de su rol.
+    assert.equal(res.llamadasClaude[0].argv.includes('--resume'), false);
+    assert.equal(res.llamadasClaude[1].argv.includes('--resume'), false);
+    assert.equal(valorFlag(res.llamadasClaude[2].argv, '--resume'), 'sess-i');
+    assert.equal(valorFlag(res.llamadasClaude[3].argv, '--resume'), 'sess-v');
   });
 
   test('N6. reverificacion lista "ninguno" cuando lo que fallo fue la prueba final', (t) => {
@@ -1712,7 +1981,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
         },
         MOTIVO_MISMO_MODELO,
       ],
-      [{ verificador: { motor: 'gpt', modelo: 'x' } }, 'configuracion: motor de verificador debe ser agy o claude'],
+      [{ verificador: { motor: 'gpt', modelo: 'x' } }, 'configuracion: motor de verificador debe ser agy, claude u opencode'],
       [{ verificador: { motor: 'claude', modelo: '' } }, 'configuracion: modelo de verificador debe ser un texto no vacio'],
       [
         { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'extremo' } },
@@ -2226,7 +2495,7 @@ describe('Par de respaldo en el ciclo completo', () => {
       ],
       [
         { respaldo: { implementador: { motor: 'gpt', modelo: 'x' }, verificador } },
-        'configuracion: motor de respaldo.implementador debe ser agy o claude',
+        'configuracion: motor de respaldo.implementador debe ser agy, claude u opencode',
       ],
       [
         { respaldo: { implementador: 'opus', verificador } },
@@ -2438,6 +2707,7 @@ describe('Modo --presupuesto', () => {
           AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
           AGY_FALSO_USAGE: usagePath,
           CICLO_ESTADO_CUOTA: rutaEstadoPrueba(raiz),
+          CICLO_CUPO_NAN: path.join(raiz, 'sin-cupo-nan.json'),
           ...envAhora(ahoraMs),
         },
       });
@@ -2466,6 +2736,7 @@ describe('Modo --presupuesto', () => {
       'disponible',
       'usarRespaldo',
       'motivo',
+      'cupoNan',
     ]);
     assert.deepEqual(
       [primera.salida.semanal, primera.salida.cincoHoras, primera.salida.reset, primera.salida.reserva],
@@ -2506,7 +2777,9 @@ describe('Modo --presupuesto', () => {
     const env = crearPresupuesto(t, [{ fallar: true }]);
     const res = env.correr();
     assert.equal(res.status, 1);
-    assert.deepEqual(res.salida, { error: 'agy usage termino con codigo 1' });
+    assert.deepEqual(Object.keys(res.salida), ['error', 'cupoNan']);
+    assert.equal(res.salida.error, 'agy usage termino con codigo 1');
+    assert.deepEqual(Object.keys(res.salida.cupoNan), ['error']);
     assert.equal(fs.existsSync(rutaEstadoPrueba(env.raiz)), false);
   });
 
@@ -2545,6 +2818,8 @@ function ejecutarCicloAsync(bloqueDir, escenarioPath, extraEnv = {}) {
         CICLO_AGY: RUTA_AGY_FALSO,
         CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
         AGY_FALSO_ESCENARIO: escenarioPath,
+        CICLO_PROCESOS_CMD: 'ninguno',
+        CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
         ...extraEnv,
       },
     });
@@ -2977,6 +3252,7 @@ describe('Reservas y candado del presupuesto de Gemini', () => {
           AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
           AGY_FALSO_USAGE: usagePath,
           CICLO_ESTADO_CUOTA: estadoPath,
+          CICLO_CUPO_NAN: path.join(raiz, 'sin-cupo-nan.json'),
           ...envAhora(),
         },
       });
@@ -2999,6 +3275,7 @@ describe('Reservas y candado del presupuesto de Gemini', () => {
       'disponible',
       'usarRespaldo',
       'motivo',
+      'cupoNan',
     ]);
     assert.equal(agotado.salida.costoEstimado, 0.07);
     assert.equal(agotado.salida.reservado, 0.03);
@@ -3830,5 +4107,2656 @@ describe('Permisos de agy por bloque', () => {
     );
     assert.equal(res.resultado.parUsado, 'principal');
     assert.deepEqual(JSON.parse(fs.readFileSync(rutaEstadoPrueba(env.raiz), 'utf8')), estadoDe());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Motor opencode: configuracion, salida JSONL, auditoria y ciclo completo
+// ---------------------------------------------------------------------------
+
+const RUTA_OPENCODE_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'opencode-falso.mjs');
+const ROL_OPENCODE_IMPL = { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' };
+const ROL_OPENCODE_VERIF = { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' };
+
+function eventoTexto(sessionID, texto) {
+  return { type: 'text', sessionID, part: { type: 'text', text: texto } };
+}
+
+function eventoPaso(sessionID, { input = 0, output = 0, reasoning = 0, cacheRead = 0 } = {}) {
+  return {
+    type: 'step_finish',
+    sessionID,
+    part: { tokens: { input, output, reasoning, cache: { read: cacheRead, write: 0 } } },
+  };
+}
+
+function eventoError(sessionID, mensaje) {
+  return { type: 'error', sessionID, part: { error: mensaje } };
+}
+
+function eventoHerramienta(sessionID, tool, input, estado = {}) {
+  return {
+    type: 'tool_use',
+    sessionID,
+    part: {
+      type: 'tool',
+      tool,
+      state: { status: 'completed', input, output: 'ok', ...estado },
+    },
+  };
+}
+
+function pasoOpencodeImpl({ session = 'ses-i0', archivo = 'src/app.js', contenido = 'ok\n', tokens } = {}) {
+  return {
+    escribir: { [archivo]: contenido },
+    salida: [eventoTexto(session, 'listo'), eventoPaso(session, tokens)],
+  };
+}
+
+function pasoOpencodeVerif(veredicto, { session = 'ses-v0', tokens, texto } = {}) {
+  const contenido = texto !== undefined ? texto : JSON.stringify(veredicto);
+  return {
+    salida: [eventoTexto(session, contenido), eventoPaso(session, tokens)],
+  };
+}
+
+function correrOpencode(env, { opencode, claude, usage, extraEnv = {} } = {}) {
+  const escenarioOpencode = path.join(env.raiz, 'opencode.json');
+  if (opencode !== undefined) fs.writeFileSync(escenarioOpencode, JSON.stringify(opencode, null, 2), 'utf8');
+  const escenarioClaude = path.join(env.raiz, 'claude-opencode.json');
+  if (claude !== undefined) fs.writeFileSync(escenarioClaude, JSON.stringify(claude, null, 2), 'utf8');
+  const usagePath = path.join(env.raiz, 'usage.json');
+  if (usage) fs.writeFileSync(usagePath, JSON.stringify(usage, null, 2), 'utf8');
+  const res = ejecutarCiclo(env.bloque, env.escenario, {
+    CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
+    OPENCODE_FALSO_ESCENARIO: escenarioOpencode,
+    ...(claude !== undefined ? { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenarioClaude } : {}),
+    ...(usage ? { AGY_FALSO_USAGE: usagePath } : {}),
+    ...extraEnv,
+  });
+  return {
+    ...res,
+    llamadasOpencode: leerJsonl(`${escenarioOpencode}.llamadas.jsonl`),
+    llamadasClaude: leerJsonl(`${escenarioClaude}.llamadas.jsonl`),
+    llamadasUsage: leerJsonl(`${env.escenario}.usage.jsonl`),
+  };
+}
+
+function rutaConBarras(ruta) {
+  return ruta.replace(/\\/g, '/');
+}
+
+function cicloOpencode(extras = {}) {
+  return {
+    implementador: ROL_OPENCODE_IMPL,
+    verificador: ROL_OPENCODE_VERIF,
+    ...extras,
+  };
+}
+
+describe('opencode: C1 configuracion', () => {
+  test('acepta opencode en implementador y verificador con modelos distintos', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode(),
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'opencode:nan/glm5.3-flash#high',
+    });
+  });
+
+  test('rechaza motor desconocido, modelo vacio, effort en opencode, mismo modelo y respaldo opencode', (t) => {
+    const casos = [
+      [
+        { verificador: { motor: 'gpt', modelo: 'x' } },
+        'configuracion: motor de verificador debe ser agy, claude u opencode',
+      ],
+      [
+        { implementador: { motor: 'opencode', modelo: '   ' } },
+        'configuracion: modelo de implementador debe ser un texto no vacio',
+      ],
+      [
+        { verificador: { motor: 'opencode', modelo: 'nan/x', effort: 'high' } },
+        'configuracion: effort de verificador solo vale con motor claude',
+      ],
+      [
+        {
+          implementador: { motor: 'opencode', modelo: 'nan/DeepSeek' },
+          verificador: { motor: 'opencode', modelo: 'nan/deepseek' },
+        },
+        MOTIVO_MISMO_MODELO,
+      ],
+      [
+        {
+          respaldo: {
+            implementador: { motor: 'opencode', modelo: 'nan/a' },
+            verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+          },
+        },
+        'configuracion: respaldo.implementador debe usar motor claude',
+      ],
+    ];
+    for (const [ciclo, motivo] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode(ciclo), pasos: [] });
+      const res = correrOpencode(env, { opencode: [] });
+      assert.equal(res.status, 2, motivo);
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, motivo);
+      assert.equal(res.llamadasOpencode.length, 0);
+      assert.equal(res.llamadas.length, 0);
+      assert.equal(res.llamadasUsage.length, 0);
+      assert.deepEqual(res.resultado.accesosFuera, []);
+    }
+  });
+});
+
+describe('opencode: C2 argv, entorno y C7 consumo', () => {
+  test('lanza run con los flags, -m, --title y el prompt al final, con stdin cerrado y el entorno pedido', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode(),
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl({ tokens: { input: 10, output: 3, reasoning: 2, cacheRead: 5 } }),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { tokens: { input: 20, output: 4, reasoning: 1, cacheRead: 6 } }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.llamadasOpencode.length, 2);
+
+    const [impl, verif] = res.llamadasOpencode;
+    assert.equal(impl.cwd, env.repo);
+    assert.deepEqual(impl.argv.slice(0, 10), [
+      'run',
+      '--standalone',
+      '--archived',
+      '--auto',
+      '--format',
+      'json',
+      '-m',
+      'nan/deepseek-v4-flash#high',
+      '--title',
+      `${env.bloqueNombre} r0 implementador`,
+    ]);
+    assert.equal(
+      impl.argv.at(-1),
+      `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'instruccion.md')} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.\n\n${TEXTO_TERMINAL_OPENCODE}`,
+    );
+    assert.equal(impl.argv.includes('--session'), false);
+    assert.equal(impl.OPENCODE_DISABLE_CLAUDE_CODE, '1');
+    assert.deepEqual(JSON.parse(impl.OPENCODE_CONFIG_CONTENT), {
+      permissions: [
+        { action: 'external_directory', resource: '*', effect: 'deny' },
+        { action: 'external_directory', resource: `${rutaConBarras(env.bloque)}/*`, effect: 'allow' },
+        { action: 'webfetch', resource: '*', effect: 'deny' },
+        { action: 'websearch', resource: '*', effect: 'deny' },
+      ],
+    });
+
+    assert.equal(verif.cwd, env.repo);
+    assert.equal(valorFlag(verif.argv, '--title'), `${env.bloqueNombre} r0 verificador`);
+    const promptVerif = verif.argv.at(-1);
+    assert.ok(
+      promptVerif.startsWith(
+        `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'verificacion.md')} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.\n\n${TEXTO_TERMINAL_OPENCODE}\n\nResponde solo con un objeto JSON valido`,
+      ),
+    );
+    assert.ok(promptVerif.includes('Responde solo con un objeto JSON valido'));
+    assert.ok(promptVerif.includes('"veredicto"'));
+
+    assert.equal(res.resultado.consumo.length, 2);
+    assert.deepEqual(res.resultado.consumo[0], {
+      turno: 'r0-implementador',
+      motor: 'opencode',
+      modelo: 'nan/deepseek-v4-flash#high',
+      effort: null,
+      estado: 'SUCCESS',
+      tokensEntrada: 10,
+      tokensCache: 5,
+      tokensSalida: 5,
+      costoUsd: null,
+      duracionSegundos: res.resultado.consumo[0].duracionSegundos,
+      accionesNegadas: null,
+    });
+    assert.equal(typeof res.resultado.consumo[0].duracionSegundos, 'number');
+    assert.equal(res.resultado.consumo[1].tokensEntrada, 20);
+    assert.equal(res.resultado.consumo[1].tokensCache, 6);
+    assert.equal(res.resultado.consumo[1].tokensSalida, 5);
+    assert.equal(res.resultado.consumo[1].accionesNegadas, null);
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+    assert.equal(res.resultado.presupuestoGemini, null);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+  });
+});
+
+describe('opencode: C3 parsearSalidaOpencode', () => {
+  test('toma sesion, ultimo texto, suma tokens de step_finish y errores, ignorando ruido y la ultima linea cortada', () => {
+    const stdout = [
+      '',
+      'no es json',
+      JSON.stringify(eventoTexto('ses-1', 'hola')),
+      JSON.stringify(eventoPaso('ses-1', { input: 10, output: 3, reasoning: 2, cacheRead: 5 })),
+      '',
+      JSON.stringify(eventoTexto('ses-2', 'final')),
+      JSON.stringify(eventoPaso('ses-2', { input: 1, output: 4, reasoning: 1, cacheRead: 2 })),
+      JSON.stringify(eventoError('ses-2', 'boom')),
+      '{"type":"text","part":{"text":"cort',
+    ].join('\n');
+    const parseado = parsearSalidaOpencode(stdout);
+    assert.equal(parseado.sessionID, 'ses-1');
+    assert.equal(parseado.texto, 'final');
+    assert.deepEqual(parseado.tokens, { input: 11, output: 7, reasoning: 3, cacheRead: 7 });
+    assert.equal(parseado.errores.length, 1);
+    assert.equal(parseado.errores[0].part.error, 'boom');
+  });
+
+  test('stdout vacio o null no lanza y devuelve valores neutros', () => {
+    const neutro = {
+      sessionID: null,
+      texto: null,
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 },
+      errores: [],
+    };
+    assert.deepEqual(parsearSalidaOpencode(''), neutro);
+    assert.deepEqual(parsearSalidaOpencode(null), neutro);
+  });
+});
+
+describe('opencode: C10 auditarAccesosOpencode', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/3-bloque';
+  const alcance = { repo: REPO, bloqueDir: BLOQUE };
+  const auditar = (eventos) => auditarAccesosOpencode(eventos, alcance);
+
+  test('marca webfetch y websearch', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'webfetch', { url: 'https://ejemplo.test/a' }),
+      eventoHerramienta('s', 'websearch', { query: 'algo' }),
+    ]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'webfetch', detalle: 'https://ejemplo.test/a', negado: false },
+      { herramienta: 'websearch', detalle: 'algo', negado: false },
+    ]);
+  });
+
+  test('marca un filePath o path fuera del repo y del bloque, e ignora los de dentro', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta('s', 'edit', { path: '../secreto.txt' }),
+      eventoHerramienta('s', 'read', { filePath: 'c:/TRABAJO/REPO/src/x.js' }),
+      eventoHerramienta('s', 'write', { path: 'C:/trabajo/bloques/3-bloque/x.md' }),
+      eventoHerramienta('s', 'read', { path: 'src/otro.js' }),
+    ]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
+      { herramienta: 'edit', detalle: '../secreto.txt', negado: false },
+    ]);
+  });
+
+  test('analiza comandos de terminal: .., git -C fuera y rutas absolutas fuera; no marca los de dentro', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'shell', { command: 'cat ../x' }),
+      eventoHerramienta('s', 'shell', { command: 'git -C C:/otra status' }),
+      eventoHerramienta('s', 'shell', { command: 'cat /etc/passwd' }),
+      eventoHerramienta('s', 'shell', { command: 'cat ~/x' }),
+      eventoHerramienta('s', 'shell', { command: 'cat /c/otra/x' }),
+      eventoHerramienta('s', 'shell', { command: 'cat src/../src/x.js' }),
+      eventoHerramienta('s', 'shell', { command: 'git -C src status' }),
+      eventoHerramienta('s', 'shell', { command: 'cat C:/TRABAJO/REPO/src/x.js' }),
+      eventoHerramienta('s', 'shell', { command: 'cat /c/trabajo/repo/src/x.js' }),
+      eventoHerramienta('s', 'shell', { command: 'git status' }),
+    ]);
+    assert.deepEqual(
+      accesos.map((a) => a.detalle),
+      ['cat ../x', 'git -C C:/otra status', 'cat /etc/passwd', 'cat ~/x', 'cat /c/otra/x'],
+    );
+    assert.equal(accesos.every((a) => a.negado === false), true);
+  });
+
+  test('marca rutas absolutas con .. que salen y no las que se resuelven dentro', () => {
+    const repo = REPO.replace(/\//g, path.sep);
+    const repoBarras = REPO.replace(/\//g, '\\');
+    const bloque = BLOQUE.replace(/\//g, path.sep);
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: `${REPO}/../../otra/x.txt` }),
+      eventoHerramienta('s', 'read', { path: `${repoBarras}\\..\\..\\otra\\x.txt` }),
+      eventoHerramienta('s', 'read', { filePath: `${REPO}/src/../a.js` }),
+      eventoHerramienta('s', 'read', { path: `${bloque}/sub/../instruccion.md` }),
+      eventoHerramienta('s', 'shell', { command: `cat ${REPO}/../x.txt` }),
+      eventoHerramienta('s', 'shell', { command: `cat ${repo}/src/../a.js` }),
+      eventoHerramienta('s', 'read', { filePath: '/c/trabajo/repo/../../otra/x.txt' }),
+    ]);
+    assert.deepEqual(
+      accesos.map((a) => a.detalle),
+      [
+        `${REPO}/../../otra/x.txt`,
+        `${repoBarras}\\..\\..\\otra\\x.txt`,
+        `cat ${REPO}/../x.txt`,
+        '/c/trabajo/repo/../../otra/x.txt',
+      ],
+    );
+  });
+
+  test('marca toda llamada con Permission denied con negado true', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'shell', { command: 'git push' }, { status: 'error', error: 'Permission denied: git push' }),
+    ]);
+    assert.deepEqual(accesos, [{ herramienta: 'shell', detalle: 'git push', negado: true }]);
+  });
+
+  test('recorta el detalle a 200 caracteres e ignora eventos que no son herramientas', () => {
+    const larga = `C:/otra/${'x'.repeat(300)}.txt`;
+    const accesos = auditar([
+      { type: 'text', sessionID: 's', part: { type: 'text', text: 'hola' } },
+      eventoHerramienta('s', 'read', { filePath: larga }),
+    ]);
+    assert.equal(accesos.length, 1);
+    assert.equal(accesos[0].detalle.length, 200);
+    assert.equal(accesos[0].detalle, larga.slice(0, 200));
+    assert.deepEqual(auditar([]), []);
+  });
+});
+
+describe('opencode: C4, C5, C6 ciclo completo', () => {
+  test('C13a: aprueba a la primera con la prueba final y sin agy', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.correcciones, 0);
+    assert.equal(res.resultado.consumo.length, 2);
+    assert.equal(res.resultado.consumo[0].estado, 'SUCCESS');
+    assert.equal(res.resultado.consumo[1].estado, 'SUCCESS');
+    assert.equal(res.resultado.pruebaFinal.codigo, 0);
+    assert.deepEqual(res.resultado.conversaciones, { implementador: 'ses-i0', verificador: 'ses-v0' });
+    assert.deepEqual(res.resultado.accesosFuera, []);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+  });
+
+  test('C13b: la correccion retoma con --session el sessionID de cada rol', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'r1') });
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl({ session: 'ses-i0' }),
+        pasoOpencodeVerif(r0, { session: 'ses-v0' }),
+        pasoOpencodeImpl({ session: 'ses-i1', contenido: 'v1\n' }),
+        pasoOpencodeVerif(r1, { session: 'ses-v1' }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.llamadasOpencode.length, 4);
+    assert.equal(res.llamadasOpencode[2].argv.includes('--session'), true);
+    assert.equal(valorFlag(res.llamadasOpencode[2].argv, '--session'), 'ses-i0');
+    assert.equal(valorFlag(res.llamadasOpencode[3].argv, '--session'), 'ses-v0');
+    assert.deepEqual(res.resultado.conversaciones, { implementador: 'ses-i1', verificador: 'ses-v1' });
+  });
+
+  test('C13c: veredicto invalido se reintenta en la misma sesion y luego aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v0', texto: 'esto no es JSON' }),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v0' }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasOpencode.length, 3);
+    assert.equal(valorFlag(res.llamadasOpencode[2].argv, '--session'), 'ses-v0');
+    assert.ok(res.llamadasOpencode[2].argv.at(-1).includes('Responde solo con un objeto JSON valido'));
+  });
+
+  test('C13c: dos veredictos invalidos escalan VEREDICTO_INVALIDO con el motivo exacto', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v0', texto: 'esto no es JSON' }),
+        pasoOpencodeVerif(hacerVeredicto('APROBADO'), { session: 'ses-v1', texto: 'sigue sin JSON' }),
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VEREDICTO_INVALIDO');
+    assert.equal(res.resultado.motivo, 'el verificador no devolvio un veredicto valido: sin JSON');
+    assert.equal(res.llamadasOpencode.length, 3);
+    assert.equal(valorFlag(res.llamadasOpencode[2].argv, '--session'), 'ses-v0');
+  });
+
+  test('C5: sin sessionID en el turno previo del implementador escala SIN_CONVERSACION', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        { escribir: { 'src/app.js': 'v0\n' }, salida: [eventoTexto(null, 'listo'), eventoPaso(null)] },
+        pasoOpencodeVerif(r0, { session: 'ses-v0' }),
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CONVERSACION');
+    assert.equal(
+      res.resultado.motivo,
+      'no hay conversation_id del implementador para retomar en la ronda 1',
+    );
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('C13d: implementador opencode con verificador claude aprueba y no llama a agy', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: ROL_OPENCODE_IMPL, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl()],
+      claude: [{ salida: salidaClaude({ structured: hacerVeredicto('APROBADO') }) }],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasOpencode.length, 1);
+    assert.equal(res.llamadasClaude.length, 1);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'claude:sonnet@high',
+    });
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+  });
+
+  test('C8: implementador claude con verificador opencode tampoco llama a agy', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: ROL_OPENCODE_VERIF },
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      claude: [{ escribir: { 'src/app.js': 'ok\n' }, salida: salidaClaude({ session: 'sess-i' }) }],
+      opencode: [pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasOpencode.length, 1);
+    assert.equal(res.llamadasClaude.length, 1);
+    assert.equal(res.llamadas.length, 0);
+    assert.equal(res.llamadasUsage.length, 0);
+    assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
+    assert.equal(res.resultado.presupuestoGemini, null);
+  });
+
+  test('C6: lee el veredicto entre ```json del response', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const fenced = `\`\`\`json\n${JSON.stringify(hacerVeredicto('APROBADO'))}\n\`\`\``;
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'), { texto: fenced })],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+  });
+
+  test('un implementador opencode sin SUCCESS sigue a los controles y el ciclo aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.codigoSalida = 1;
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.consumo[0].estado, 'ERROR');
+  });
+});
+
+describe('opencode: C9 y C13e escalados', () => {
+  test('C13e: CICLO_OPENCODE inexistente escala OPENCODE_NO_DISPONIBLE', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const inexistente = path.join(env.raiz, 'no-existe-opencode.mjs');
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl()],
+      extraEnv: { CICLO_OPENCODE: inexistente },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'OPENCODE_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      `no se pudo ejecutar opencode: CICLO_OPENCODE apunta a un archivo inexistente: ${inexistente}`,
+    );
+    assert.equal(res.llamadasOpencode.length, 0);
+  });
+
+  test('C13e: evento de error con cupo escala SIN_CUOTA con motivo de NaN/OpenCode y el turno', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salida: [eventoError('ses-i0', '429 rate limit exceeded')] }],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
+  });
+
+  test('C13e: codigo distinto de 0 sin texto y quota en stderr escala SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salidaCruda: '', stderr: 'quota exceeded for this plan', codigoSalida: 1 }],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
+  });
+
+  test('C13e: implementador opencode fuera de permitidos escala FUERA_DE_PERMITIDOS', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl({ archivo: 'otro/x.js' })],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(res.resultado.motivo, 'el implementador modifico archivos fuera de permitidos: otro/x.js');
+    assert.equal(res.llamadasOpencode.length, 1);
+  });
+
+  test('C13e: implementador opencode que hace commit escala HEAD_CAMBIO', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.commit = true;
+    const res = correrOpencode(env, { opencode: [impl] });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'HEAD_CAMBIO');
+    assert.ok(res.resultado.motivo.startsWith('HEAD o la rama cambio durante el turno del implementador'));
+  });
+
+  test('C9: un turno opencode que pasa timeoutMinutos + 10 se mata y escala TIEMPO_AGOTADO', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ timeoutMinutos: 45 }),
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [{ esperarMs: 30000 }],
+      extraEnv: { CICLO_TIMEOUT_AGY_MS: '1500' },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'TIEMPO_AGOTADO');
+    assert.equal(res.resultado.motivo, 'el turno del implementador supero el limite de 55 minutos');
+  });
+});
+
+describe('opencode: cuota lee solo eventos de error y stderr', () => {
+  test('C1: un error sin palabras de cuota y una salida de herramienta con 429 no escalan SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.salida = [
+      { type: 'error', sessionID: 'ses-i0', error: { name: 'ContextOverflow', message: 'context window too large' } },
+      eventoHerramienta('ses-i0', 'read', { filePath: 'src/app.js' }, { output: 'quota exceeded 429' }),
+      eventoTexto('ses-i0', 'listo'),
+      eventoPaso('ses-i0'),
+    ];
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.consumo[0].estado, 'ERROR');
+  });
+
+  test('C2: codigo distinto de 0, sin texto y rate limit solo en una salida de herramienta no escala SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = {
+      escribir: { 'src/app.js': 'ok\n' },
+      salida: [eventoHerramienta('ses-i0', 'shell', { command: 'npm run pruebas' }, { output: 'rate limit' })],
+      codigoSalida: 1,
+    };
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.consumo[0].estado, 'ERROR');
+  });
+
+  test('C2: un evento de error que dice quota escala SIN_CUOTA con el motivo exacto', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salida: [eventoError('ses-i0', 'quota agotada')] }],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
+  });
+});
+
+describe('opencode: C11 y C13f accesosFuera', () => {
+  test('C13f: registra un acceso fuera y uno negado sin cambiar el estado, y deja una linea en el log', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.salida = [
+      eventoHerramienta('ses-i0', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta(
+        'ses-i0',
+        'shell',
+        { command: 'git push' },
+        { status: 'error', error: 'Permission denied: git push' },
+      ),
+      ...impl.salida,
+    ];
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
+      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true },
+    ]);
+    assert.ok(res.stderr.includes('r0 implementador: 2 acceso(s) fuera de la carpeta'));
+  });
+
+  test('accesosFuera queda vacio sin turnos opencode y en los resultados de ERROR', (t) => {
+    const envAgy = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const resAgy = ejecutarCiclo(envAgy.bloque, envAgy.escenario);
+    assert.equal(resAgy.status, 0);
+    assert.deepEqual(resAgy.resultado.accesosFuera, []);
+
+    const envError = crearEntorno(t, {
+      ciclo: cicloOpencode({ implementador: { motor: 'opencode', modelo: '' } }),
+      pasos: [],
+    });
+    const resError = correrOpencode(envError, { opencode: [] });
+    assert.equal(resError.status, 2);
+    assert.deepEqual(resError.resultado.accesosFuera, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Procesos que quedan vivos: observador, cierre y resultado
+// ---------------------------------------------------------------------------
+
+function crearScriptVivo(repo, nombre, contenido = 'setInterval(() => {}, 1000);\n') {
+  const dir = path.join(repo, '.procesos');
+  fs.mkdirSync(dir, { recursive: true });
+  const ruta = path.join(dir, nombre);
+  fs.writeFileSync(ruta, contenido, 'utf8');
+  return ruta;
+}
+
+function esperarHasta(condicion, limiteMs, pasoMs = 50) {
+  const limite = Date.now() + limiteMs;
+  return new Promise((resolve) => {
+    const revisar = () => {
+      if (condicion()) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() >= limite) {
+        resolve(false);
+        return;
+      }
+      setTimeout(revisar, pasoMs);
+    };
+    revisar();
+  });
+}
+
+function lanzarProcesoVivo(script, cwd, args = []) {
+  const hijo = spawn(process.execPath, [script, ...args], {
+    cwd,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  hijo.unref();
+  return hijo.pid;
+}
+
+function procesoSigueVivo(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function matarProcesoDePrueba(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Ya termino
+  }
+}
+
+function pidDeArchivo(ruta) {
+  return Number.parseInt(fs.readFileSync(ruta, 'utf8').trim(), 10);
+}
+
+// Observadores hijos del script: en Windows son powershell.exe y en Unix el
+// node con el script -e que contiene el nombre del disparo `ciclo-procesos-`.
+function observadoresHijosDe(pidPadre) {
+  if (process.platform === 'win32') {
+    const consulta = [
+      `@(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${pidPadre}"`,
+      "| Where-Object { $_.CommandLine -like '*ciclo-procesos-*' }).Count",
+    ].join(' ');
+    const salida = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', consulta], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+    });
+    return Number.parseInt(salida.trim(), 10) || 0;
+  }
+  const salida = execFileSync('ps', ['-eo', 'ppid=,args='], { encoding: 'utf8', windowsHide: true });
+  return salida.split(/\r?\n/).filter((linea) => {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(linea);
+    return m && Number(m[1]) === pidPadre && m[2].includes('ciclo-procesos-');
+  }).length;
+}
+
+async function contarObservadoresHastaFin(child, limiteMs = 30000) {
+  let maximo = 0;
+  const limite = Date.now() + limiteMs;
+  while (child.exitCode === null && Date.now() < limite) {
+    maximo = Math.max(maximo, observadoresHijosDe(child.pid));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return maximo;
+}
+
+function ejecutarCicloConHijo(bloqueDir, escenarioPath, extraEnv = {}) {
+  const child = spawn(process.execPath, [RUTA_CICLO, bloqueDir], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      CICLO_AGY: RUTA_AGY_FALSO,
+      CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+      AGY_FALSO_ESCENARIO: escenarioPath,
+      CICLO_PROCESOS_CMD: 'ninguno',
+      CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
+      ...extraEnv,
+    },
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const fin = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (status) => {
+      const resultadoPath = path.join(bloqueDir, 'resultado.json');
+      const resultado = fs.existsSync(resultadoPath)
+        ? JSON.parse(fs.readFileSync(resultadoPath, 'utf8'))
+        : null;
+      resolve({ status, stdout, stderr, resultado });
+    });
+  });
+  return { child, fin };
+}
+
+describe('Procesos que quedan vivos', () => {
+  test('C9a y C6: un descendiente directo del agente, mas longevo que el intervalo, se cierra como descendiente y se registra', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const script = crearScriptVivo(env.repo, 'directo.mjs');
+    const pidPath = path.join(env.raiz, 'directo.pid');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            lanzarProceso: { archivoPid: pidPath, script, args: ['x'.repeat(250)] },
+            esperarMs: 1500,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    const cerrado = res.resultado.procesosCerrados.find(
+      (p) => p.pid === pid && p.turno === 'r0-implementador',
+    );
+    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.equal(cerrado.regla, 'descendiente');
+    assert.equal(cerrado.comando.length, 200);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+
+    const linea = res.stderr
+      .split(/\r?\n/)
+      .find((l) => l.includes(`PID ${pid}`) && l.includes('r0-implementador') && l.includes('descendiente'));
+    assert.ok(linea, res.stderr);
+  });
+
+  test('C9b: un huerfano de un intermediario que termino enseguida se cierra como huerfano por nombrar el repo', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const script = crearScriptVivo(env.repo, 'huerfano.mjs');
+    const pidPath = path.join(env.raiz, 'huerfano.pid');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            lanzarProceso: { archivoPid: pidPath, script, intermediario: true },
+            esperarArchivo: pidPath,
+            esperarArchivoTimeoutMs: 10000,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    // Con un intervalo largo el observador no alcanza a ver al intermediario:
+    // el padre ya murio y el proceso queda como huerfano.
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '5000',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    const cerrado = res.resultado.procesosCerrados.find(
+      (p) => p.pid === pid && p.turno === 'r0-implementador',
+    );
+    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.equal(cerrado.regla, 'huerfano');
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C9c: un proceso lanzado antes del turno, con el repo en su linea de comando, sigue vivo', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const script = crearScriptVivo(env.repo, 'antes.mjs');
+    const pid = lanzarProcesoVivo(script, os.tmpdir());
+    t.after(() => matarProcesoDePrueba(pid));
+    assert.equal(await esperarHasta(() => procesoSigueVivo(pid), 5000), true);
+
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          { salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(procesoSigueVivo(pid), true);
+    assert.equal(res.resultado.procesosCerrados.some((p) => p.pid === pid), false);
+    matarProcesoDePrueba(pid);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C9d: un proceso lanzado durante el turno por la prueba, con su padre vivo fuera del agente, sigue vivo', async (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const aviso = path.join(env.raiz, 'agente-aviso.txt');
+    const senal = path.join(env.raiz, 'agente-senal.txt');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            avisarArchivo: aviso,
+            esperarArchivo: senal,
+            esperarArchivoTimeoutMs: 10000,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+          pasoVerifAgy(hacerVeredicto('APROBADO')),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const promesa = ejecutarCicloAsync(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(await esperarHasta(() => fs.existsSync(aviso), 10000), true, 'el agente no aviso');
+    // Fuera del repo: el archivo no puede aparecer como cambio del implementador.
+    const script = crearScriptVivo(env.raiz, 'durante.mjs');
+    const pid = lanzarProcesoVivo(script, os.tmpdir());
+    t.after(() => matarProcesoDePrueba(pid));
+    assert.equal(await esperarHasta(() => procesoSigueVivo(pid), 5000), true);
+    fs.writeFileSync(senal, 'sigue', 'utf8');
+
+    const res = await promesa;
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(procesoSigueVivo(pid), true);
+    assert.equal(res.resultado.procesosCerrados.some((p) => p.pid === pid), false);
+    matarProcesoDePrueba(pid);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C9e: un proceso que deja comandoPrueba se cierra con turno r0-prueba', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { comandoPrueba: 'node prueba-con-hijo.mjs' },
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const script = crearScriptVivo(env.repo, 'hijo-de-prueba.mjs');
+    const pidPath = path.join(env.raiz, 'prueba.pid');
+    fs.writeFileSync(
+      path.join(env.repo, 'prueba-con-hijo.mjs'),
+      [
+        "import { spawn } from 'node:child_process';",
+        "import fs from 'node:fs';",
+        `const hijo = spawn(process.execPath, [${JSON.stringify(script)}], {`,
+        '  detached: true,',
+        "  stdio: 'ignore',",
+        '  windowsHide: true,',
+        '});',
+        'hijo.unref();',
+        `fs.writeFileSync(${JSON.stringify(pidPath)}, String(hijo.pid), 'utf8');`,
+        "console.log('PRUEBA_OK');",
+      ].join('\n'),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    const cerrado = res.resultado.procesosCerrados.find((p) => p.pid === pid && p.turno === 'r0-prueba');
+    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C4: un turno que agota el tiempo no deja vivo al descendiente que dejo el agente', async (t) => {
+    const env = crearEntorno(t, { ciclo: { timeoutMinutos: 45 }, pasos: [] });
+    const script = crearScriptVivo(env.repo, 'timeout.mjs');
+    const pidPath = path.join(env.raiz, 'timeout.pid');
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify(
+        [
+          {
+            lanzarProceso: { archivoPid: pidPath, script },
+            esperarMs: 30000,
+            salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+          },
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    t.after(() => {
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: '',
+      CICLO_POLL_PROCESOS_MS: '200',
+      CICLO_TIMEOUT_AGY_MS: '1500',
+    });
+    assert.equal(res.status, 1, res.stderr);
+    assert.equal(res.resultado.codigo, 'TIEMPO_AGOTADO');
+    const pid = pidDeArchivo(pidPath);
+    t.after(() => matarProcesoDePrueba(pid));
+    assert.equal(Array.isArray(res.resultado.procesosCerrados), true);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C5: con CICLO_PROCESOS_CMD=ninguno no arranca observador, lo dice una vez y el resultado no cambia', async (t) => {
+    const pasos = [{ ...pasoImpl(), esperarMs: 2000 }, pasoVerifAgy(hacerVeredicto('APROBADO'))];
+
+    const envSinObservador = crearEntorno(t, { pasos });
+    const sinObservador = ejecutarCicloConHijo(envSinObservador.bloque, envSinObservador.escenario);
+    t.after(() => {
+      if (sinObservador.child.exitCode === null) matarProcesoDePrueba(sinObservador.child.pid);
+    });
+    const observadoresVistos = await contarObservadoresHastaFin(sinObservador.child);
+    const resSin = await sinObservador.fin;
+    assert.equal(resSin.status, 0, resSin.stderr);
+    assert.equal(resSin.resultado.estado, 'APROBADO');
+    assert.deepEqual(resSin.resultado.procesosCerrados, []);
+    assert.equal(observadoresVistos, 0);
+    const avisos = resSin.stderr
+      .split(/\r?\n/)
+      .filter((l) => l.includes('procesos: observacion desactivada (CICLO_PROCESOS_CMD=ninguno)'));
+    assert.equal(avisos.length, 1, resSin.stderr);
+
+    const envConObservador = crearEntorno(t, { pasos });
+    const conObservador = ejecutarCicloConHijo(envConObservador.bloque, envConObservador.escenario, {
+      CICLO_PROCESOS_CMD: '',
+    });
+    t.after(() => {
+      if (conObservador.child.exitCode === null) matarProcesoDePrueba(conObservador.child.pid);
+    });
+    const observadoresReales = await contarObservadoresHastaFin(conObservador.child);
+    const resCon = await conObservador.fin;
+    assert.equal(resCon.status, 0, resCon.stderr);
+    assert.equal(resCon.resultado.estado, 'APROBADO');
+    assert.equal(observadoresReales > 0, true, 'no se vio el observador real');
+    assert.equal(resCon.stderr.includes('observacion desactivada'), false);
+  });
+
+  test('C7: si la lista de procesos no se entiende, el turno sigue sin cerrar nada y lo dice una vez por turno', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const basura = path.join(env.raiz, 'procesos-basura.mjs');
+    fs.writeFileSync(basura, "process.stdout.write('esto no es json\\n');\n", 'utf8');
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: basura });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.procesosCerrados, []);
+    const lineas = res.stderr.split(/\r?\n/).filter((l) => l.includes('no se pudo obtener la lista de procesos'));
+    for (const turno of ['r0-implementador', 'r0-verificador', 'r0-prueba']) {
+      assert.equal(lineas.filter((l) => l.includes(turno)).length, 1, turno);
+    }
+  });
+
+  test('C7: si el comando que lista procesos no arranca, el ciclo tampoco falla', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const inexistente = path.join(env.raiz, 'no-existe-procesos.mjs');
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: inexistente });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.procesosCerrados, []);
+    assert.ok(res.stderr.includes('CICLO_PROCESOS_CMD apunta a un archivo inexistente'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cupo de NaN: configuracion, periodo, key, consulta, par y --presupuesto
+// ---------------------------------------------------------------------------
+
+const CUPO_NAN = {
+  diaRenovacion: 6,
+  margen: 0.05,
+  modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
+};
+const KEY_NAN_PRUEBA = 'sk-prueba-NO-DEBE-SALIR-123';
+const AHORA_NAN = Date.UTC(2026, 11, 7, 12, 0, 0);
+
+function restanteNan(usados, limite) {
+  return 1 - usados / limite;
+}
+
+function escribirCupoNan(raiz, contenido, nombre = 'cupo-nan.json') {
+  const ruta = path.join(raiz, nombre);
+  fs.writeFileSync(ruta, typeof contenido === 'string' ? contenido : JSON.stringify(contenido), 'utf8');
+  return ruta;
+}
+
+function archivoCupoTemporal(t, contenido) {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'cupo-nan-'));
+  t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+  const ruta = path.join(raiz, 'cupo-nan.json');
+  if (contenido !== undefined) {
+    fs.writeFileSync(ruta, typeof contenido === 'string' ? contenido : JSON.stringify(contenido), 'utf8');
+  }
+  return ruta;
+}
+
+function conRutaCupo(ruta, fn) {
+  const previo = process.env.CICLO_CUPO_NAN;
+  process.env.CICLO_CUPO_NAN = ruta;
+  try {
+    return fn();
+  } finally {
+    if (previo === undefined) delete process.env.CICLO_CUPO_NAN;
+    else process.env.CICLO_CUPO_NAN = previo;
+  }
+}
+
+function respuestaUsoNan(porModelo, data = []) {
+  return {
+    object: 'usage.report',
+    start_date: '2026-12-06',
+    end_date: '2026-12-07',
+    data,
+    totals: {
+      total_tokens: porModelo.reduce((acc, item) => acc + item.total_tokens, 0),
+      by_model: porModelo,
+    },
+    has_more: false,
+    next_cursor: null,
+  };
+}
+
+function responderJsonNan(respuesta, datos, codigo = 200) {
+  respuesta.writeHead(codigo, { 'Content-Type': 'application/json' });
+  respuesta.end(JSON.stringify(datos));
+}
+
+function crearServidorCupo(t, responder) {
+  const peticiones = [];
+  const servidor = http.createServer((req, res) => {
+    const peticion = { metodo: req.method, url: req.url, authorization: req.headers.authorization };
+    peticiones.push(peticion);
+    responder(req, res, peticiones.length, peticion);
+  });
+  return new Promise((resolve, reject) => {
+    servidor.once('error', reject);
+    servidor.listen(0, '127.0.0.1', () => {
+      const url = `http://127.0.0.1:${servidor.address().port}`;
+      let cerrado = false;
+      const cerrar = () =>
+        new Promise((listo) => {
+          if (cerrado) {
+            listo();
+            return;
+          }
+          cerrado = true;
+          servidor.close(() => listo());
+          servidor.closeAllConnections?.();
+        });
+      t.after(cerrar);
+      resolve({ url, peticiones, cerrar });
+    });
+  });
+}
+
+function servirUsoNan(porModelo, codigo = 200) {
+  return (req, res) => responderJsonNan(res, respuestaUsoNan(porModelo), codigo);
+}
+
+function ejecutarCicloAsyncConCupo(bloqueDir, escenarioPath, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [RUTA_CICLO, bloqueDir], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        CICLO_AGY: RUTA_AGY_FALSO,
+        AGY_FALSO_ESCENARIO: escenarioPath,
+        CICLO_ESTADO_CUOTA: rutaEstadoPrueba(path.dirname(escenarioPath)),
+        CICLO_PROCESOS_CMD: 'ninguno',
+        CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
+        ...extraEnv,
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status) => {
+      const resultadoPath = path.join(bloqueDir, 'resultado.json');
+      const resultado = fs.existsSync(resultadoPath)
+        ? JSON.parse(fs.readFileSync(resultadoPath, 'utf8'))
+        : null;
+      const llamadasPath = `${escenarioPath}.llamadas.jsonl`;
+      const llamadas = fs.existsSync(llamadasPath)
+        ? fs
+            .readFileSync(llamadasPath, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map((linea) => JSON.parse(linea))
+        : [];
+      resolve({ status, stdout, stderr, resultado, llamadas });
+    });
+  });
+}
+
+async function correrConCupo(env, { cupo = CUPO_NAN, url, key = KEY_NAN_PRUEBA, opencode, claude, extraEnv = {} } = {}) {
+  const escenarioOpencode = path.join(env.raiz, 'opencode.json');
+  if (opencode !== undefined) fs.writeFileSync(escenarioOpencode, JSON.stringify(opencode, null, 2), 'utf8');
+  const escenarioClaude = path.join(env.raiz, 'claude-opencode.json');
+  if (claude !== undefined) fs.writeFileSync(escenarioClaude, JSON.stringify(claude, null, 2), 'utf8');
+  const rutaCupo = cupo === null ? path.join(env.raiz, 'sin-cupo-nan.json') : escribirCupoNan(env.raiz, cupo);
+  const res = await ejecutarCicloAsyncConCupo(env.bloque, env.escenario, {
+    CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
+    OPENCODE_FALSO_ESCENARIO: escenarioOpencode,
+    ...(claude !== undefined
+      ? { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenarioClaude }
+      : {}),
+    CICLO_CUPO_NAN: rutaCupo,
+    CICLO_AHORA_MS: String(AHORA_NAN),
+    NAN_API_KEY: key === null ? '' : key,
+    ...(url ? { CICLO_NAN_URL: url } : {}),
+    ...extraEnv,
+  });
+  return {
+    ...res,
+    llamadasOpencode: leerJsonl(`${escenarioOpencode}.llamadas.jsonl`),
+    llamadasClaude: leerJsonl(`${escenarioClaude}.llamadas.jsonl`),
+    llamadasUsage: leerJsonl(`${env.escenario}.usage.jsonl`),
+  };
+}
+
+function leerTextoArchivos(directorio) {
+  if (!fs.existsSync(directorio)) return [];
+  const textos = [];
+  const recorrer = (dir) => {
+    for (const entrada of fs.readdirSync(dir, { withFileTypes: true })) {
+      const completo = path.join(dir, entrada.name);
+      if (entrada.isDirectory()) recorrer(completo);
+      else if (entrada.isFile()) textos.push(fs.readFileSync(completo, 'utf8'));
+    }
+  };
+  recorrer(directorio);
+  return textos;
+}
+
+function afirmarSinKey(res, env, claves) {
+  const fuentes = [
+    res.stdout,
+    res.stderr,
+    JSON.stringify(res.resultado),
+    ...leerTextoArchivos(path.join(env.bloque, 'logs')),
+  ];
+  for (const clave of claves) {
+    for (const fuente of fuentes) {
+      assert.equal(fuente.includes(clave), false, `la key ${clave} aparecio en una salida`);
+    }
+  }
+}
+
+async function correrPresupuestoNan(t, { cupo = CUPO_NAN, url, key = KEY_NAN_PRUEBA, args = [], ahoraMs = AHORA_NAN, usage } = {}) {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'cupo-presupuesto-'));
+  t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+  const usagePath = path.join(raiz, 'usage.json');
+  fs.writeFileSync(
+    usagePath,
+    JSON.stringify(usage ?? [bucketsUsage({ semanal: 0.55, cinco: 1, resetSemanal: RESET })]),
+    'utf8',
+  );
+  const rutaCupo = cupo === null ? path.join(raiz, 'sin-cupo-nan.json') : escribirCupoNan(raiz, cupo);
+  const res = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [RUTA_CICLO, '--presupuesto', ...args], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        CICLO_AGY: RUTA_AGY_FALSO,
+        AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario.json'),
+        AGY_FALSO_USAGE: usagePath,
+        CICLO_ESTADO_CUOTA: rutaEstadoPrueba(raiz),
+        CICLO_CUPO_NAN: rutaCupo,
+        CICLO_AHORA_MS: String(ahoraMs),
+        NAN_API_KEY: key === null ? '' : key,
+        ...(url ? { CICLO_NAN_URL: url } : {}),
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+  return {
+    status: res.status,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    salida: res.stdout.trim() ? JSON.parse(res.stdout) : null,
+    rutaCupo,
+  };
+}
+
+describe('cupo NaN: configuracion y periodo', () => {
+  test('C1: sin archivo, sin JSON o con un campo invalido el cupo queda sin leer con el motivo exacto', (t) => {
+    const faltante = archivoCupoTemporal(t);
+    assert.deepEqual(conRutaCupo(faltante, () => leerConfiguracionCupoNan()), {
+      ok: false,
+      motivo: `cupo NaN: no existe ${faltante}`,
+    });
+
+    const roto = archivoCupoTemporal(t, '{roto');
+    assert.deepEqual(conRutaCupo(roto, () => leerConfiguracionCupoNan()), {
+      ok: false,
+      motivo: `cupo NaN: ${roto} no es JSON valido`,
+    });
+
+    const casos = [
+      [{}, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: undefined }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: 0 }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: 32 }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, diaRenovacion: 6.5 }, 'diaRenovacion'],
+      [{ ...CUPO_NAN, margen: 0 }, 'margen'],
+      [{ ...CUPO_NAN, margen: 1 }, 'margen'],
+      [{ ...CUPO_NAN, margen: -0.1 }, 'margen'],
+      [{ ...CUPO_NAN, margen: '0.05' }, 'margen'],
+      [{ ...CUPO_NAN, modelos: undefined }, 'modelos'],
+      [{ ...CUPO_NAN, modelos: {} }, 'modelos'],
+      [{ ...CUPO_NAN, modelos: [] }, 'modelos'],
+      [{ ...CUPO_NAN, modelos: { 'deepseek-v4-flash': 0 } }, 'modelos.deepseek-v4-flash'],
+      [{ ...CUPO_NAN, modelos: { 'deepseek-v4-flash': 1.5 } }, 'modelos.deepseek-v4-flash'],
+      [{ ...CUPO_NAN, modelos: { 'deepseek-v4-flash': '1000' } }, 'modelos.deepseek-v4-flash'],
+    ];
+    const raizCasos = fs.mkdtempSync(path.join(os.tmpdir(), 'cupo-casos-'));
+    t.after(() => fs.rmSync(raizCasos, { recursive: true, force: true }));
+    for (const [config, campo] of casos) {
+      const ruta = escribirCupoNan(fs.mkdtempSync(path.join(raizCasos, 'c-')), config);
+      assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), {
+        ok: false,
+        motivo: `cupo NaN: configuracion invalida (${campo})`,
+      });
+    }
+  });
+
+  test('C1: la configuracion valida aplica el margen 0.05 por defecto y conserva los limites', (t) => {
+    const ruta = archivoCupoTemporal(t, {
+      diaRenovacion: 6,
+      modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
+    });
+    assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), {
+      ok: true,
+      ruta,
+      config: {
+        diaRenovacion: 6,
+        margen: 0.05,
+        modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 },
+      },
+      horaRenovacionUtc: '00:00',
+    });
+
+    const conMargen = archivoCupoTemporal(t, { ...CUPO_NAN, margen: 0.2 });
+    assert.equal(conRutaCupo(conMargen, () => leerConfiguracionCupoNan()).config.margen, 0.2);
+  });
+
+  test('C2: inicioPeriodoNan devuelve la renovacion mas reciente en UTC, con el dia 31 recortado', () => {
+    const dia = (anio, mes, d, hora = 12) => Date.UTC(anio, mes - 1, d, hora);
+    assert.equal(inicioPeriodoNan(dia(2026, 12, 6), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(dia(2026, 12, 7), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(dia(2026, 12, 5), 6), '2026-11-06');
+    assert.equal(inicioPeriodoNan(dia(2027, 1, 5), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(dia(2027, 1, 6), 6), '2027-01-06');
+    assert.equal(inicioPeriodoNan(dia(2027, 1, 1), 31), '2026-12-31');
+    assert.equal(inicioPeriodoNan(dia(2027, 2, 28), 31), '2027-02-28');
+    assert.equal(inicioPeriodoNan(dia(2027, 3, 1), 31), '2027-02-28');
+    assert.equal(inicioPeriodoNan(dia(2028, 3, 1), 31), '2028-02-29');
+  });
+
+  test('C1: con horaRenovacionUtc el periodo cambia en el instante exacto de la renovacion', () => {
+    const ahora = (texto) => Date.parse(texto);
+    assert.equal(inicioPeriodoNan(ahora('2027-01-06T19:32:59Z'), 6, '19:33'), '2026-12-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-06T19:32:59Z'), 6, '19:33'), '2027-01-06');
+    assert.equal(inicioPeriodoNan(ahora('2027-01-06T19:33:00Z'), 6, '19:33'), '2027-01-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-06T19:33:00Z'), 6, '19:33'), '2027-02-06');
+  });
+
+  test('C2: sin horaRenovacionUtc el cambio de periodo sigue a medianoche UTC', () => {
+    const ahora = (texto) => Date.parse(texto);
+    assert.equal(inicioPeriodoNan(ahora('2027-01-05T23:59:59Z'), 6), '2026-12-06');
+    assert.equal(inicioPeriodoNan(ahora('2027-01-06T00:00:00Z'), 6), '2027-01-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-05T23:59:59Z'), 6), '2027-01-06');
+    assert.equal(proximaRenovacionNan(ahora('2027-01-06T00:00:00Z'), 6), '2027-02-06');
+  });
+
+  test('C3: el cambio de año con hora usa la renovacion del mes anterior', () => {
+    assert.equal(inicioPeriodoNan(Date.parse('2027-01-06T10:00:00Z'), 6, '19:33'), '2026-12-06');
+    assert.equal(proximaRenovacionNan(Date.parse('2027-01-06T10:00:00Z'), 6, '19:33'), '2027-01-06');
+  });
+
+  test('C4: el recorte del dia 31 funciona con hora', () => {
+    assert.equal(inicioPeriodoNan(Date.parse('2027-02-28T09:59:59Z'), 31, '10:00'), '2027-01-31');
+    assert.equal(inicioPeriodoNan(Date.parse('2027-02-28T10:00:00Z'), 31, '10:00'), '2027-02-28');
+    assert.equal(proximaRenovacionNan(Date.parse('2027-01-31T10:00:00Z'), 31, '10:00'), '2027-02-28');
+    assert.equal(proximaRenovacionNan(Date.parse('2027-03-31T10:00:00Z'), 31, '10:00'), '2027-04-30');
+  });
+
+  test('C5: horaRenovacionUtc invalida falla con el motivo exacto y los limites validos se aceptan', (t) => {
+    for (const valor of ['24:00', '7:05', '19:60', '19:3', 1933, '', null]) {
+      const ruta = archivoCupoTemporal(t, { ...CUPO_NAN, horaRenovacionUtc: valor });
+      assert.deepEqual(conRutaCupo(ruta, () => leerConfiguracionCupoNan()), {
+        ok: false,
+        motivo: 'cupo NaN: configuracion invalida (horaRenovacionUtc)',
+      });
+    }
+    for (const valor of ['00:00', '23:59']) {
+      const ruta = archivoCupoTemporal(t, { ...CUPO_NAN, horaRenovacionUtc: valor });
+      assert.equal(conRutaCupo(ruta, () => leerConfiguracionCupoNan()).horaRenovacionUtc, valor);
+    }
+  });
+});
+
+describe('cupo NaN: key y consulta', () => {
+  test('C3: toma NAN_API_KEY y consulta la ruta y el header exactos', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 100000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(servidor.peticiones, [
+      {
+        metodo: 'GET',
+        url: '/v1/usage?start_date=2026-12-06',
+        authorization: `Bearer ${KEY_NAN_PRUEBA}`,
+      },
+    ]);
+    assert.equal(res.resultado.cupoNan.periodoDesde, '2026-12-06');
+    assert.equal(res.resultado.parUsado, 'principal');
+  });
+
+  test('C3: la key sale de auth export --standalone, buscando dentro de nan', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const auth = JSON.stringify({ nan: { type: 'api', key: 'sk-auth-nan-456' } });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      key: null,
+      extraEnv: { OPENCODE_FALSO_AUTH: auth },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(servidor.peticiones[0].authorization, 'Bearer sk-auth-nan-456');
+    const authLog = leerJsonl(path.join(env.raiz, 'opencode.json.auth.jsonl'));
+    assert.equal(authLog.length, 1);
+    assert.deepEqual(authLog[0].argv, ['auth', 'export', '--standalone']);
+    assert.equal(authLog[0].cwd, process.cwd());
+  });
+
+  test('C1: la key sale solo de la credencial de nan de la lista, priorizando la activa', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const auth = JSON.stringify([
+      { integrationID: 'openai', value: { type: 'key', key: 'sk-openai-NO' } },
+      { integrationID: 'nan', active: false, value: { type: 'key', key: 'sk-nan-inactiva-NO' } },
+      { integrationID: 'nan', active: true, value: { type: 'key', key: 'sk-nan-SI' } },
+    ]);
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      key: null,
+      extraEnv: { OPENCODE_FALSO_AUTH: auth },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(
+      servidor.peticiones.map((peticion) => peticion.authorization),
+      ['Bearer sk-nan-SI'],
+    );
+    afirmarSinKey(res, env, ['sk-openai-NO', 'sk-nan-inactiva-NO']);
+  });
+
+  test('C2: sin credencial de nan no consulta el servidor, usa el respaldo y NAN_API_KEY tiene prioridad', async (t) => {
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const casos = [
+      [JSON.stringify([{ integrationID: 'openai', value: { type: 'key', key: 'sk-openai-NO' } }]), 'sk-openai-NO'],
+      [JSON.stringify({ proveedor: { key: 'sk-otro-NO' } }), 'sk-otro-NO'],
+    ];
+    for (const [auth, clave] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+      const res = await correrConCupo(env, {
+        url: servidor.url,
+        key: null,
+        extraEnv: { OPENCODE_FALSO_AUTH: auth },
+        claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(res.resultado.cupoNan, {
+        error: 'cupo NaN: opencode auth export no trae una credencial de nan',
+        usarRespaldo: true,
+      });
+      assert.equal(res.resultado.parUsado, 'respaldo');
+      afirmarSinKey(res, env, [clave]);
+    }
+    assert.equal(servidor.peticiones.length, 0);
+
+    const envPrioridad = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidorPrioridad = await crearServidorCupo(t, servirUsoNan([]));
+    const authDistinta = JSON.stringify({ nan: { key: 'sk-auth-no-gana' } });
+    const resPrioridad = await correrConCupo(envPrioridad, {
+      url: servidorPrioridad.url,
+      extraEnv: { OPENCODE_FALSO_AUTH: authDistinta },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resPrioridad.status, 0, resPrioridad.stderr);
+    assert.equal(servidorPrioridad.peticiones[0].authorization, `Bearer ${KEY_NAN_PRUEBA}`);
+    assert.equal(fs.existsSync(path.join(envPrioridad.raiz, 'opencode.json.auth.jsonl')), false);
+  });
+
+  test('C3: auth export que falla, no es JSON o no trae key deja el cupo sin leer sin su salida', async (t) => {
+    const previoAuth = process.env.OPENCODE_FALSO_AUTH;
+    delete process.env.OPENCODE_FALSO_AUTH;
+    t.after(() => {
+      if (previoAuth !== undefined) process.env.OPENCODE_FALSO_AUTH = previoAuth;
+    });
+    const casos = [
+      [undefined, 'cupo NaN: opencode auth export termino con codigo 1'],
+      ['esto no es JSON', 'cupo NaN: opencode auth export no devolvio JSON valido'],
+      [JSON.stringify({ nan: { key: 'pk-no-sirve' } }), 'cupo NaN: opencode auth export no trae una key sk-'],
+      [
+        JSON.stringify([{ integrationID: 'nan', value: { type: 'key', key: 'pk-no-sirve' } }]),
+        'cupo NaN: opencode auth export no trae una key sk-',
+      ],
+    ];
+    for (const [auth, motivo] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+      const res = await correrConCupo(env, {
+        key: null,
+        extraEnv: auth === undefined ? {} : { OPENCODE_FALSO_AUTH: auth },
+        opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(res.resultado.cupoNan, { error: motivo, usarRespaldo: false });
+      assert.equal(res.resultado.parUsado, 'principal');
+      assert.ok(res.stderr.includes('sin respaldo: no se pudo leer el cupo NaN'));
+      if (auth !== undefined) {
+        assert.equal(res.stdout.includes(auth), false);
+        assert.equal(res.stderr.includes(auth), false);
+      }
+    }
+  });
+
+  test('C4: HTTP distinto de 200, respuesta no JSON, error de red y timeout dejan el cupo sin leer', async (t) => {
+    const env500 = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor500 = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(`error con ${KEY_NAN_PRUEBA}`);
+    });
+    const res500 = await correrConCupo(env500, {
+      url: servidor500.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res500.resultado.cupoNan.error, 'cupo NaN: la consulta respondio HTTP 500');
+    assert.equal(res500.status, 0, res500.stderr);
+
+    const envNoJson = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidorNoJson = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('no soy json');
+    });
+    const resNoJson = await correrConCupo(envNoJson, {
+      url: servidorNoJson.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resNoJson.resultado.cupoNan.error, 'cupo NaN: la respuesta no es JSON valido');
+
+    const servidorCerrado = await crearServidorCupo(t, servirUsoNan([]));
+    const urlCerrada = servidorCerrado.url;
+    await servidorCerrado.cerrar();
+    const envRed = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const resRed = await correrConCupo(envRed, {
+      url: urlCerrada,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.ok(resRed.resultado.cupoNan.error.startsWith('cupo NaN: error de red ('));
+
+    const envTimeout = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidorLento = await crearServidorCupo(t, () => {});
+    const resTimeout = await correrConCupo(envTimeout, {
+      url: servidorLento.url,
+      extraEnv: { CICLO_TIMEOUT_CUPO_NAN_MS: '50' },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resTimeout.resultado.cupoNan.error, 'cupo NaN: la consulta supero 0.05 s');
+  });
+});
+
+describe('cupo NaN: hora de renovacion', () => {
+  test('C5: con horaRenovacionUtc invalida y respaldo, el bloque usa el respaldo con el motivo exacto', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const res = await correrConCupo(env, {
+      cupo: { ...CUPO_NAN, horaRenovacionUtc: '24:00' },
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res.resultado.cupoNan, {
+      error: 'cupo NaN: configuracion invalida (horaRenovacionUtc)',
+      usarRespaldo: true,
+    });
+    assert.ok(res.stderr.includes('cupo NaN: configuracion invalida (horaRenovacionUtc)'));
+  });
+
+  test('C6: la consulta de punta a punta usa la fecha del periodo segun el instante de renovacion', async (t) => {
+    const casos = [
+      ['2027-01-06T19:32:59Z', '2026-12-06'],
+      ['2027-01-06T19:33:00Z', '2027-01-06'],
+    ];
+    for (const [instante, esperado] of casos) {
+      const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+      const servidor = await crearServidorCupo(
+        t,
+        servirUsoNan([
+          { model: 'deepseek-v4-flash', total_tokens: 0 },
+          { model: 'glm5.3-flash', total_tokens: 0 },
+        ]),
+      );
+      const res = await correrConCupo(env, {
+        cupo: { ...CUPO_NAN, horaRenovacionUtc: '19:33' },
+        url: servidor.url,
+        extraEnv: { CICLO_AHORA_MS: String(Date.parse(instante)) },
+        opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(
+        servidor.peticiones.map((peticion) => peticion.url),
+        [`/v1/usage?start_date=${esperado}`],
+      );
+      assert.equal(res.resultado.cupoNan.periodoDesde, esperado);
+    }
+  });
+});
+
+describe('cupo NaN: evaluarCupoNan', () => {
+  const config = { margen: 0.05, modelos: { 'deepseek-v4-flash': 1000, 'glm5.3-flash': 500 } };
+  const modelos = ['deepseek-v4-flash', 'glm5.3-flash'];
+
+  test('C5: usa totals.by_model, calcula restante y no usa respaldo si queda el margen exacto', () => {
+    const respuesta = {
+      totals: {
+        by_model: [
+          { model: 'deepseek-v4-flash', total_tokens: 950 },
+          { model: 'glm5.3-flash', total_tokens: 100 },
+        ],
+      },
+    };
+    const r = evaluarCupoNan({ respuesta, config, modelos });
+    assert.deepEqual(r, {
+      margen: 0.05,
+      modelos: {
+        'deepseek-v4-flash': { usados: 950, limite: 1000, restante: restanteNan(950, 1000) },
+        'glm5.3-flash': { usados: 100, limite: 500, restante: restanteNan(100, 500) },
+      },
+      usarRespaldo: false,
+      motivo: '',
+    });
+  });
+
+  test('C5: solo el segundo modelo bajo el margen usa respaldo con su motivo', () => {
+    const respuesta = {
+      totals: {
+        by_model: [
+          { model: 'deepseek-v4-flash', total_tokens: 0 },
+          { model: 'glm5.3-flash', total_tokens: 480 },
+        ],
+      },
+    };
+    const r = evaluarCupoNan({ respuesta, config, modelos });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %)');
+    assert.equal(r.modelos['glm5.3-flash'].restante, restanteNan(480, 500));
+  });
+
+  test('C5: justo debajo del margen usa respaldo y un modelo ausente tiene usados 0', () => {
+    const r = evaluarCupoNan({
+      respuesta: { totals: { by_model: [{ model: 'deepseek-v4-flash', total_tokens: 951 }] } },
+      config,
+      modelos,
+    });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: deepseek-v4-flash con 4.9 % restante (margen 5 %)');
+    assert.deepEqual(r.modelos['glm5.3-flash'], { usados: 0, limite: 500, restante: 1 });
+  });
+
+  test('C5: sin totals.by_model suma total_tokens de data por modelo', () => {
+    const respuesta = {
+      data: [
+        { model: 'deepseek-v4-flash', total_tokens: 400 },
+        { model: 'deepseek-v4-flash', total_tokens: 300 },
+        { model: 'glm5.3-flash', total_tokens: 50 },
+        { model: 'otro-modelo', total_tokens: 999 },
+      ],
+    };
+    const r = evaluarCupoNan({ respuesta, config, modelos });
+    assert.equal(r.modelos['deepseek-v4-flash'].usados, 700);
+    assert.equal(r.modelos['glm5.3-flash'].usados, 50);
+    assert.equal(r.usarRespaldo, false);
+  });
+
+  test('C5: un modelo sin limite en la configuracion usa respaldo con el motivo exacto', () => {
+    const r = evaluarCupoNan({
+      respuesta: { totals: { by_model: [] } },
+      config: { margen: 0.05, modelos: { 'deepseek-v4-flash': 1000 } },
+      modelos,
+    });
+    assert.equal(r.usarRespaldo, true);
+    assert.equal(r.motivo, 'cupo NaN: sin limite para glm5.3-flash');
+    assert.deepEqual(Object.keys(r.modelos), ['deepseek-v4-flash']);
+  });
+
+  test('C5: acepta ids pelados, modelos nan/... con variante y el objeto de roles', () => {
+    const respuesta = { totals: { by_model: [] } };
+    const esperados = ['deepseek-v4-flash', 'glm5.3-flash'];
+    assert.deepEqual(
+      Object.keys(evaluarCupoNan({ respuesta, config, modelos: ['nan/deepseek-v4-flash#high', 'glm5.3-flash'] }).modelos),
+      esperados,
+    );
+    assert.deepEqual(
+      Object.keys(
+        evaluarCupoNan({
+          respuesta,
+          config,
+          modelos: {
+            implementador: { modelo: 'nan/deepseek-v4-flash#high' },
+            verificador: { modelo: 'nan/glm5.3-flash#high' },
+          },
+        }).modelos,
+      ),
+      esperados,
+    );
+  });
+});
+
+describe('cupo NaN: par del ciclo y resultado', () => {
+  test('C11a/C7: con cupo suficiente corre el par principal y guarda cupoNan completo', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 100000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(servidor.peticiones.length, 1);
+    assert.deepEqual(res.resultado.cupoNan, {
+      periodoDesde: '2026-12-06',
+      margen: 0.05,
+      modelos: {
+        'deepseek-v4-flash': { usados: 100000000, limite: 1000000000, restante: restanteNan(100000000, 1000000000) },
+        'glm5.3-flash': { usados: 100000000, limite: 500000000, restante: restanteNan(100000000, 500000000) },
+      },
+      usarRespaldo: false,
+      motivo: '',
+    });
+  });
+
+  test('C11b: solo a GLM, el segundo modelo, le queda menos que el margen y se usa el respaldo', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
+    assert.equal(res.llamadasOpencode.length, 0);
+    assert.deepEqual(
+      res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')),
+      ['opus', 'sonnet'],
+    );
+    assert.equal(res.resultado.cupoNan.usarRespaldo, true);
+    assert.equal(res.resultado.cupoNan.motivo, 'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %)');
+    assert.ok(res.stderr.includes('uso el par de respaldo: cupo NaN: glm5.3-flash con 4 % restante'));
+  });
+
+  test('C11c: sin configuracion, con HTTP 500 o sin key se usa el respaldo', async (t) => {
+    const previoAuth = process.env.OPENCODE_FALSO_AUTH;
+    delete process.env.OPENCODE_FALSO_AUTH;
+    t.after(() => {
+      if (previoAuth !== undefined) process.env.OPENCODE_FALSO_AUTH = previoAuth;
+    });
+    const sinConfig = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorSinConfig = await crearServidorCupo(t, servirUsoNan([]));
+    const resSinConfig = await correrConCupo(sinConfig, {
+      cupo: null,
+      url: servidorSinConfig.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(resSinConfig.status, 0, resSinConfig.stderr);
+    assert.equal(resSinConfig.resultado.parUsado, 'respaldo');
+    assert.deepEqual(Object.keys(resSinConfig.resultado.cupoNan), ['error', 'usarRespaldo']);
+    assert.equal(resSinConfig.resultado.cupoNan.usarRespaldo, true);
+    assert.equal(servidorSinConfig.peticiones.length, 0);
+    assert.equal(fs.existsSync(path.join(sinConfig.raiz, 'opencode.json.auth.jsonl')), false);
+
+    const env500 = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor500 = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('fallo');
+    });
+    const res500 = await correrConCupo(env500, {
+      url: servidor500.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res500.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res500.resultado.cupoNan, {
+      error: 'cupo NaN: la consulta respondio HTTP 500',
+      usarRespaldo: true,
+    });
+
+    const envSinKey = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidorSinKey = await crearServidorCupo(t, servirUsoNan([]));
+    const resSinKey = await correrConCupo(envSinKey, {
+      url: servidorSinKey.url,
+      key: null,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(resSinKey.resultado.parUsado, 'respaldo');
+    assert.deepEqual(resSinKey.resultado.cupoNan, {
+      error: 'cupo NaN: opencode auth export termino con codigo 1',
+      usarRespaldo: true,
+    });
+    assert.equal(leerJsonl(path.join(envSinKey.raiz, 'opencode.json.auth.jsonl')).length, 1);
+    assert.equal(servidorSinKey.peticiones.length, 0);
+  });
+
+  test('C11d: sin respaldo y sin cupo legible se usa el par principal y el log lo dice', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = await correrConCupo(env, {
+      cupo: null,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(Object.keys(res.resultado.cupoNan), ['error', 'usarRespaldo']);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.ok(res.stderr.includes('sin respaldo: no se pudo leer el cupo NaN'));
+  });
+
+  test('C11e: un par sin modelos nan no consulta el servidor ni llama a auth export', async (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const rutaCupo = escribirCupoNan(env.raiz, CUPO_NAN);
+    const res = correrOpencode(env, {
+      opencode: [],
+      extraEnv: {
+        CICLO_CUPO_NAN: rutaCupo,
+        CICLO_NAN_URL: servidor.url,
+        CICLO_AHORA_MS: String(AHORA_NAN),
+        NAN_API_KEY: KEY_NAN_PRUEBA,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.resultado.cupoNan, null);
+    assert.equal(servidor.peticiones.length, 0);
+    assert.equal(fs.existsSync(path.join(env.raiz, 'opencode.json.auth.jsonl')), false);
+  });
+
+  test('C11f: con restante igual al margen se usa el par principal', async (t) => {
+    const margen = restanteNan(950000000, 1000000000);
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 950000000 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      cupo: { ...CUPO_NAN, margen },
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(res.resultado.cupoNan.margen, margen);
+    assert.equal(res.resultado.cupoNan.modelos['deepseek-v4-flash'].restante, margen);
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('C7: cupoNan es null cuando no se evaluo, tambien en los ERROR', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.resultado.cupoNan, null);
+
+    const envError = crearEntorno(t, { ciclo: { repo: '' }, pasos: [] });
+    const error = ejecutarCiclo(envError.bloque, envError.escenario);
+    assert.equal(error.status, 2);
+    assert.equal(error.resultado.cupoNan, null);
+
+    const sinArg = spawnSync(process.execPath, [RUTA_CICLO], { encoding: 'utf8', windowsHide: true });
+    assert.equal(JSON.parse(sinArg.stdout).cupoNan, null);
+  });
+});
+
+describe('cupo NaN: C8 la key nunca sale', () => {
+  test('la key de NAN_API_KEY no aparece aunque el servidor la repita en un error', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(`el servidor repite ${KEY_NAN_PRUEBA}`);
+    });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    afirmarSinKey(res, env, [KEY_NAN_PRUEBA]);
+  });
+
+  test('la key de auth export y cualquier otro sk- de su salida tampoco aparecen', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const servidor = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(`repite ${KEY_NAN_PRUEBA}`);
+    });
+    const auth = JSON.stringify({
+      nan: { key: KEY_NAN_PRUEBA, otra: 'sk-otra-NO-DEBE-SALIR-456' },
+    });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      key: null,
+      extraEnv: { OPENCODE_FALSO_AUTH: auth },
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    afirmarSinKey(res, env, [KEY_NAN_PRUEBA, 'sk-otra-NO-DEBE-SALIR-456']);
+    assert.equal(fs.readFileSync(path.join(env.raiz, 'opencode.json.auth.jsonl'), 'utf8').includes(KEY_NAN_PRUEBA), false);
+  });
+});
+
+describe('cupo NaN: C9 --presupuesto', () => {
+  test('agrega cupoNan con todos los modelos, el periodo y la proxima renovacion', async (t) => {
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 500000000 },
+        { model: 'modelo-fuera-de-config', total_tokens: 1 },
+      ]),
+    );
+    const res = await correrPresupuestoNan(t, { url: servidor.url });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.salida.cupoNan, {
+      periodoDesde: '2026-12-06',
+      renueva: '2027-01-06',
+      horaRenovacionUtc: '00:00',
+      margen: 0.05,
+      modelos: {
+        'deepseek-v4-flash': { usados: 100000000, limite: 1000000000, restante: restanteNan(100000000, 1000000000) },
+        'glm5.3-flash': { usados: 500000000, limite: 500000000, restante: restanteNan(500000000, 500000000) },
+      },
+    });
+    assert.equal(servidor.peticiones[0].authorization, `Bearer ${KEY_NAN_PRUEBA}`);
+  });
+
+  test('C7: --presupuesto muestra horaRenovacionUtc dentro de cupoNan y conserva sus claves', async (t) => {
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ]),
+    );
+    const res = await correrPresupuestoNan(t, {
+      cupo: { ...CUPO_NAN, horaRenovacionUtc: '19:33' },
+      url: servidor.url,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(Object.keys(res.salida.cupoNan), [
+      'periodoDesde',
+      'renueva',
+      'horaRenovacionUtc',
+      'margen',
+      'modelos',
+    ]);
+    assert.equal(res.salida.cupoNan.horaRenovacionUtc, '19:33');
+    assert.equal(res.salida.cupoNan.periodoDesde, '2026-12-06');
+    assert.equal(res.salida.cupoNan.renueva, '2027-01-06');
+  });
+
+  test('sin configuracion el cupoNan trae solo el error y el resto de la salida sigue igual', async (t) => {
+    const res = await correrPresupuestoNan(t, { cupo: null });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.salida.cupoNan, { error: `cupo NaN: no existe ${res.rutaCupo}` });
+    assert.equal(typeof res.salida.motivo, 'string');
+  });
+
+  test('si agy usage falla igual trae cupoNan junto al error y conserva el codigo 1', async (t) => {
+    const servidor = await crearServidorCupo(t, servirUsoNan([]));
+    const res = await correrPresupuestoNan(t, {
+      url: servidor.url,
+      usage: [{ fallar: true }],
+    });
+    assert.equal(res.status, 1);
+    assert.deepEqual(Object.keys(res.salida), ['error', 'cupoNan']);
+    assert.equal(res.salida.error, 'agy usage termino con codigo 1');
+    assert.equal(res.salida.cupoNan.periodoDesde, '2026-12-06');
+    assert.equal(res.salida.cupoNan.renueva, '2027-01-06');
+  });
+});
+
+describe('cupo NaN: C10 opencode-falso auth export', () => {
+  function correrAuthFalso(escenario, auth) {
+    const env = { ...process.env, OPENCODE_FALSO_ESCENARIO: escenario };
+    if (auth !== undefined) env.OPENCODE_FALSO_AUTH = auth;
+    else delete env.OPENCODE_FALSO_AUTH;
+    const res = spawnSync(process.execPath, [RUTA_OPENCODE_FALSO, 'auth', 'export', '--standalone'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env,
+    });
+    return {
+      status: res.status,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      log: leerJsonl(`${escenario}.auth.jsonl`),
+    };
+  }
+
+  test('imprime OPENCODE_FALSO_AUTH, sale con 0, no consume pasos y registra cada llamada', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-falso-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const escenario = path.join(raiz, 'escenario.json');
+    fs.writeFileSync(escenario, JSON.stringify([{ salida: { status: 'SUCCESS' } }]), 'utf8');
+    const contenido = JSON.stringify({ nan: { key: 'sk-falsa-123' } });
+    const res = correrAuthFalso(escenario, contenido);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, contenido);
+    assert.equal(fs.existsSync(`${escenario}.n`), false);
+    assert.equal(res.log.length, 1);
+    assert.deepEqual(res.log[0].argv, ['auth', 'export', '--standalone']);
+
+    const segunda = correrAuthFalso(escenario, contenido);
+    assert.equal(segunda.status, 0);
+    assert.equal(segunda.log.length, 2);
+  });
+
+  test('sin OPENCODE_FALSO_AUTH termina con 1 y no imprime nada', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-falso-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const escenario = path.join(raiz, 'escenario.json');
+    fs.writeFileSync(escenario, '[]', 'utf8');
+    const res = correrAuthFalso(escenario, undefined);
+    assert.equal(res.status, 1);
+    assert.equal(res.stdout, '');
+    assert.equal(res.log.length, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Revision del PR #4: cuota, auditoria, par con variantes y log del par mixto
+// ---------------------------------------------------------------------------
+
+const TIMESTAMP_CON_429 = 1765139429000;
+
+function errorOpencode(error, extras = {}) {
+  return { type: 'error', timestamp: TIMESTAMP_CON_429, sessionID: 'ses-q', error, ...extras };
+}
+
+describe('PR4: cuota agotada de OpenCode', () => {
+  const decidir = ({ errores = [], texto = null, stderr = '', exitCode = 1 }) =>
+    sinCuotaOpencode({ errores, texto, stderr, exitCode });
+
+  test('C1: sinCuotaOpencode no confunde errores ajenos ni los metadatos del evento', () => {
+    const casos = [
+      errorOpencode({ message: 'connection reset' }),
+      errorOpencode({ message: 'maximum context length exceeded' }),
+      errorOpencode({ message: 'Headers Timeout Exceeded' }),
+      errorOpencode({ message: 'insufficient permissions' }),
+      errorOpencode({ message: 'socket hang up' }, { sessionID: 'ses-429x' }),
+    ];
+    for (const evento of casos) {
+      assert.equal(decidir({ errores: [evento] }), false, JSON.stringify(evento));
+    }
+    assert.equal(decidir({ stderr: 'connect ECONNREFUSED 127.0.0.1:54291' }), false);
+  });
+
+  test('C2: sinCuotaOpencode reconoce cada forma de cuota agotada', () => {
+    const casos = [
+      errorOpencode({ message: '429 Too Many Requests' }),
+      errorOpencode({ message: 'Rate limit exceeded' }),
+      errorOpencode({ message: 'You exceeded your current quota' }),
+      errorOpencode({ type: 'insufficient_quota' }),
+      errorOpencode({ message: 'insufficient balance' }),
+      errorOpencode({ message: 'usage limit reached' }),
+      errorOpencode('quota exceeded'),
+      eventoError('ses-q', 'quota exceeded'),
+    ];
+    for (const evento of casos) {
+      assert.equal(decidir({ errores: [evento] }), true, JSON.stringify(evento));
+    }
+    assert.equal(decidir({ stderr: 'HTTP 429' }), true);
+    assert.equal(decidir({ errores: [errorOpencode({ message: 'otro' }), casos[0]] }), true);
+  });
+
+  test('C2: sin evento de error, el stderr solo cuenta con codigo distinto de 0 y sin texto', () => {
+    assert.equal(decidir({ stderr: 'HTTP 429', exitCode: 0 }), false);
+    assert.equal(decidir({ stderr: 'HTTP 429', texto: 'listo' }), false);
+  });
+
+  test('C1 E2E: un error ajeno con timestamp que contiene 429 no termina en SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        {
+          escribir: { 'src/app.js': 'ok\n' },
+          salida: [errorOpencode({ type: 'unknown', message: 'connection reset' })],
+          codigoSalida: 1,
+        },
+        pasoOpencodeVerif(hacerVeredicto('APROBADO')),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('C2 E2E: un 429 en el error del evento escala SIN_CUOTA con el motivo exacto', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [{ salida: [errorOpencode({ message: '429 Too Many Requests' })], codigoSalida: 1 }],
+    });
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA', res.stderr);
+    assert.equal(res.resultado.motivo, 'cuota de NaN/OpenCode agotada en turno del implementador (r0)');
+    assert.equal(res.llamadasOpencode.length, 1);
+  });
+});
+
+describe('PR4: auditoria de comandos de OpenCode', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/3-bloque';
+  const detalles = (input) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', input)], { repo: REPO, bloqueDir: BLOQUE }).map(
+      (a) => a.detalle,
+    );
+
+  test('C3: un workdir fuera registra el acceso aunque el comando no nombre rutas', () => {
+    assert.deepEqual(detalles({ command: 'cat secreto.txt', workdir: 'C:/otra' }), ['cat secreto.txt']);
+    assert.deepEqual(detalles({ command: 'git status', workdir: '..' }), ['git status']);
+    for (const workdir of [REPO, `${REPO}/a`, 'a', BLOQUE]) {
+      assert.deepEqual(detalles({ command: 'git status', workdir }), [], workdir);
+    }
+  });
+
+  test('C4: las rutas relativas del comando se resuelven contra el workdir', () => {
+    for (const workdir of [`${REPO}/a`, 'a']) {
+      assert.deepEqual(detalles({ command: 'cat ../x.txt', workdir }), [], workdir);
+      assert.deepEqual(detalles({ command: 'cat ../../x.txt', workdir }), ['cat ../../x.txt'], workdir);
+    }
+  });
+
+  for (const command of [
+    'git --git-dir="C:/otro/.git" log',
+    'git --work-tree="../otro" status',
+    "git --work-tree='../otro' status",
+    'cd ..; cat secreto.txt',
+    'cd .. && ls',
+    'cd ..||ls',
+    'ls|cat ../x',
+    'ls &cat ../x',
+    'cat <../secreto.txt',
+    'echo x >C:/otra/a.txt',
+    'echo x >>../a.txt',
+    'echo x 2>../err.txt',
+    'echo x 2>>../err.txt',
+    'echo x &>../err.txt',
+    'git -C../otro status',
+    'cat ".."/secreto.txt',
+  ]) {
+    test(`C5: registra ${command}`, () => {
+      assert.deepEqual(detalles({ command }), [command]);
+    });
+  }
+
+  for (const command of [
+    'npm test -- --reporter=dot',
+    'node --test "ciclo-verificado/scripts/*.test.mjs"',
+    'git log --oneline -n 20',
+    'echo a>b.txt',
+    'cd sub && ls',
+    'cat ./a/../b.txt',
+    'git -C sub status',
+    'npm test 2>/dev/null',
+    'git log --format="%h|/%an"',
+    'git --git-dir="C:/trabajo/repo/.git" log',
+  ]) {
+    test(`C6: no registra ${command}`, () => {
+      assert.deepEqual(detalles({ command }), []);
+    });
+  }
+
+  test('C8: sin seguimiento, el cd no quita la base de siempre: las rutas que salen de ella se marcan', () => {
+    const registrados = [
+      'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+      'pushd sub && cat ../x.txt',
+      'cd sub; cat ../x.txt',
+      'cd sub && cat ../../x.txt',
+      'cd ../otro && ls',
+      'cd && cat ../x.txt',
+    ];
+    for (const command of registrados) {
+      assert.deepEqual(detalles({ command }), [command], command);
+    }
+  });
+
+  test('C9: las opciones de Windows con // no son rutas, pero una ruta de red si', () => {
+    assert.deepEqual(detalles({ command: 'tasklist //FI "IMAGENAME eq node.exe"' }), []);
+    assert.deepEqual(detalles({ command: 'taskkill //PID 123 //T //F' }), []);
+    assert.deepEqual(detalles({ command: 'cat //servidor/compartido/x.txt' }), [
+      'cat //servidor/compartido/x.txt',
+    ]);
+  });
+});
+
+describe('o8: el seguimiento de cd en la auditoria no esconde salidas', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/o8-auditoria-cd';
+  const detalles = (comando) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', { command: comando })], {
+      repo: REPO,
+      bloqueDir: BLOQUE,
+    }).map((acceso) => acceso.detalle);
+
+  // C1, C2, C3 y C5: cada comando se registra con su detalle exacto.
+  const registrados = [
+    'cd sub\ncat ../../secreto.txt',
+    'cd sub > ../../fuera.txt',
+    'cd . > C:/otra/a.txt',
+    'cd sub 2>&1 > ../fuera.txt',
+    'cd noexiste || cat ../secreto.txt',
+    'cd sub | cat ../secreto.txt',
+    'cd sub & cat ../secreto.txt',
+    '(true && cd sub) ; cat ../secreto.txt',
+    'pushd a/b && popd && cat ../secreto.txt',
+    '(cd ..)',
+    '(../script.sh)',
+    '(C:/otra/script.exe)',
+    'echo $(../script.sh)',
+    'echo `../script.sh`',
+    'cd && cat .ssh/id_rsa',
+    'cd',
+    'cd -- && ls',
+    'cd ~ && ls',
+    'cd sub && cat ../../x.txt',
+    'cd ../otro && ls',
+    'cd sub && cd ../.. && cat x',
+    'cat //servidor/compartido/x.txt',
+    'cat "../secreto.txt"',
+    'git -C../otro status',
+    'cd "dir con espacios" && cat ../../x.txt',
+    'cd sub; cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'pushd sub && cat ../x.txt',
+    'cd "dir con espacios" && cat ../x.txt',
+  ];
+  for (const comando of registrados) {
+    test(`registra ${JSON.stringify(comando)}`, () => {
+      assert.deepEqual(detalles(comando), [comando]);
+    });
+  }
+
+  // C4 y C6: cada comando no registra ningun acceso.
+  const sinRegistrar = [
+    'tasklist //FI "IMAGENAME eq node.exe"',
+    'taskkill //PID 123 //T //F',
+  ];
+  for (const comando of sinRegistrar) {
+    test(`no registra ${JSON.stringify(comando)}`, () => {
+      assert.deepEqual(detalles(comando), []);
+    });
+  }
+});
+
+describe('o9: la auditoria de cd ya no da seguimiento', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/o9-cd-patron';
+  const detalles = (input) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', input)], {
+      repo: REPO,
+      bloqueDir: BLOQUE,
+    }).map((acceso) => acceso.detalle);
+
+  // C1: sin seguimiento, el patron comun tambien registra cuando una ruta sale
+  // de la base de siempre.
+  const sinRegistrar = [
+    { command: 'cd sub && cat ../x.txt', workdir: `${REPO}/a` },
+    { command: 'tasklist //FI "IMAGENAME eq node.exe"' },
+  ];
+  for (const input of sinRegistrar) {
+    test(`C1: no registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [], JSON.stringify(input));
+    });
+  }
+
+  for (const input of [
+    { command: 'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1' },
+    { command: 'cd "dir con espacios" && cat ../x.txt' },
+    { command: 'pushd sub && cat ../x.txt' },
+    { command: 'cd sub && npm test | tail -5 && cat ../x.txt' },
+  ]) {
+    test(`C1: registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [input.command], JSON.stringify(input));
+    });
+  }
+
+  // C2, C3 y C4: cada comando se registra con su detalle exacto.
+  const registrados = [
+    // C2: variables, `cd -`, `pushd`, `builtin`/`command`/`\cd`, `|` o `||`.
+    'cd ../$VAR',
+    'cd C:/otra/$VAR',
+    'cd ~/$VAR',
+    'cd sub && cd - && cat ../secreto.txt',
+    'cd sub && cd $OLDPWD && cat ../secreto.txt',
+    'pushd -n sub && cat ../secreto.txt',
+    'pushd a/b && pushd +1 && cat ../secreto.txt',
+    'cd sub && builtin cd .. && cat ../secreto.txt',
+    'cd sub && command cd .. && cat ../secreto.txt',
+    'cd sub && \\cd .. && cat ../secreto.txt',
+    'echo ok | cd sub && cat ../secreto.txt',
+    'true || cd sub && cat ../secreto.txt',
+    // C3: redirecciones en el cd, comentario, comilla escapada, continuacion
+    // de linea, here-doc, `||` con un solo `..` y `$HOME`.
+    'cd 2>/dev/null',
+    'cd > salida.log',
+    'cd 2>/dev/null && cat ../secreto.txt',
+    'cd - 2>/dev/null ; cat ../secreto.txt',
+    "cd sub\n# it's\ncd ..\ncat ../secreto.txt",
+    "cd sub && echo don\\'t && cd .. && cat ../secreto.txt",
+    'cd sub \\\n> ../fuera.txt',
+    'cat <<EOF\ncd sub\nEOF\ncat ../secreto.txt',
+    'cd noexiste || cd .. && ls',
+    'cd $HOME && cat ../secreto.txt',
+    // C4: fuera de la cadena de `&&`, segundo `cd`, salida desde la carpeta
+    // del `cd`, `cd` sin carpeta y los casos de la ronda 2.
+    'cd sub; cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && a || cat ../x.txt',
+    'cd sub && a & cat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
+    'cd sub && cat ../../x.txt',
+    'cd ../otro && ls',
+    'cd && cat .ssh/id_rsa',
+    'cd -- && ls',
+    'cd sub\ncat ../../secreto.txt',
+    'cd sub > ../../fuera.txt',
+    'cd noexiste || cat ../secreto.txt',
+    'cd sub | cat ../secreto.txt',
+    '(true && cd sub) ; cat ../secreto.txt',
+    'pushd a/b && popd && cat ../secreto.txt',
+    '(../script.sh)',
+    'echo $(../script.sh)',
+  ];
+  for (const command of registrados) {
+    test(`C2 a C4: registra ${JSON.stringify(command)}`, () => {
+      assert.deepEqual(detalles({ command }), [command], command);
+    });
+  }
+});
+
+describe('o10: la auditoria de comandos no sigue el cd', () => {
+  const REPO = 'C:/trabajo/repo';
+  const BLOQUE = 'C:/trabajo/bloques/b';
+  const detalles = (input) =>
+    auditarAccesosOpencode([eventoHerramienta('s', 'bash', input)], {
+      repo: REPO,
+      bloqueDir: BLOQUE,
+    }).map((acceso) => acceso.detalle);
+  const registra = (etiqueta, input) => {
+    test(`${etiqueta}: registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [input.command], JSON.stringify(input));
+    });
+  };
+  const noRegistra = (etiqueta, input) => {
+    test(`${etiqueta}: no registra ${JSON.stringify(input)}`, () => {
+      assert.deepEqual(detalles(input), [], JSON.stringify(input));
+    });
+  };
+  const comando = (command) => ({ command });
+
+  // C1: casos de la ronda 4. Una ruta escondida por barras, comillas, `;`,
+  // `||`, llaves, tilde o asignaciones se registra igual.
+  for (const command of [
+    'cd sub\\&& cat ../secreto.txt',
+    'cd .\\. && cat secreto.txt',
+    'cd a\\b && cat ../../secreto.txt',
+    'cd sub && cat .\\./.\\./secreto.txt',
+    'cd sub && c\\d .. && cat ../secreto.txt',
+    "cd sub && c'd' .. && cat ../secreto.txt",
+    'pushd sub && p"o"pd && cat ../secreto.txt',
+    'cd C:/trabajo/bloques/b && true; cat ../repo/secreto.txt',
+    'cd sub && true; cat ../../trabajo/repo/secreto.txt',
+    'cd sub && cat ../{..,sub}/secreto.txt',
+    'cat {..,x}/secreto.txt',
+    'cd sub && cat ~-/../secreto.txt',
+    'pushd sub && cat ~1/../secreto.txt',
+    'cat ~usuario/x',
+    'export CDPATH=.. && cd sub && cat x.txt',
+    'CDPATH=.. cd sub',
+  ]) {
+    registra('C1', comando(command));
+  }
+  for (const command of ['cd .. && true; cat ../a/secreto.txt', 'cd .. && false || cat ../a/secreto.txt']) {
+    registra('C1', { command, workdir: `${REPO}/a` });
+  }
+
+  // C2: antes no se marcaban por el seguimiento; ahora la base de siempre sigue
+  // valiendo y la ruta relativa sale.
+  for (const command of [
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'cd sub && cat ../x.txt',
+    'pushd sub && cat ../x.txt',
+    'cd "dir con espacios" && cat ../x.txt',
+  ]) {
+    registra('C2', comando(command));
+  }
+
+  // C3: lo que queda dentro de una base no se registra.
+  for (const command of [
+    'cd sub && cat x.txt',
+    'cd sub && npm test',
+    'cd - && ls',
+    'git log HEAD~1',
+    'node --test a.test.mjs > ../bloques/b/salidas/v.log 2>&1',
+    'tasklist //FI "IMAGENAME eq node.exe"',
+  ]) {
+    noRegistra('C3', comando(command));
+  }
+  noRegistra('C3', { command: 'cat ../x.txt', workdir: `${REPO}/a` });
+  noRegistra('C3', { command: 'cd sub && cat ../x.txt', workdir: `${REPO}/a` });
+
+  // C4: el limite exacto de bases y de variantes con llaves.
+  noRegistra('C4', comando('cd a; cd b; cd c; cd d; ls'));
+  registra('C4', comando('cd a; cd b; cd c; cd d; cd e; ls'));
+  noRegistra('C4', comando('cd .; cd .; cd .; cd .; cd .; ls'));
+  noRegistra('C4', comando('echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}'));
+  registra('C4', comando('echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}'));
+
+  // C5: un cd o pushd sin carpeta va a la carpeta personal; `cd -` no.
+  for (const command of [
+    'cd',
+    'cd 2>/dev/null',
+    'cd > salida.log',
+    "c'd'",
+    'builtin cd',
+    'command cd && ls',
+    'cd -- && ls',
+  ]) {
+    registra('C5', comando(command));
+  }
+  noRegistra('C5', comando('cd -'));
+
+  // Un cd o pushd a una carpeta con variable o acento grave va a un destino
+  // que no se puede saber.
+  for (const command of [
+    'cd $HOME && cat .ssh/id_rsa',
+    'cd "$HOME"; cat .ssh/id_rsa',
+    'cd ${D}',
+    'cd $(dirname x); ls',
+    'pushd `pwd`; ls',
+  ]) {
+    registra('C5', comando(command));
+  }
+  noRegistra('C5', comando('cd sub && echo $PATH'));
+
+  // Detalles de la revision: -C con rutas de Windows, cd dentro de un
+  // subshell o grupo, carpeta de Windows entre comillas y //X en un valor.
+  for (const command of [
+    "git -C '\\otra' status",
+    'git -C C:.. status',
+    'git -C D:otro status',
+    '(cd && cat .ssh/id_rsa)',
+    '{ cd; cat .ssh/id_rsa; }',
+    '$(cd; cat .ssh/id_rsa)',
+    '(cd C:/trabajo/bloques/b && true; cat ../repo/secreto.txt)',
+    'cd "C:\\trabajo\\bloques\\b" && true; cat ../repo/secreto.txt',
+    'X=//servidor/compartido/x node a.js',
+  ]) {
+    registra('detalles r5', comando(command));
+  }
+  for (const command of [
+    'git -C sub status',
+    'cd "C:\\trabajo\\repo\\sub" && cat x.txt',
+    'MSYS2_ARG_CONV_EXCL=//FI node a.js',
+    '(cd sub && npm test)',
+    'echo {a,b}',
+  ]) {
+    noRegistra('detalles r5', comando(command));
+  }
+
+  // C6: lo que se marcaba leyendo todas las rutas desde la base de siempre
+  // sigue marcandose con las bases acumuladas.
+  test('C6: los comandos marcados en rondas anteriores siguen marcados', () => {
+    const anteriores = [
+      'cd sub\\&& cat ../secreto.txt',
+      "cd sub && c'd' .. && cat ../secreto.txt",
+      'cat {..,x}/secreto.txt',
+      'cat ~usuario/x',
+      'CDPATH=.. cd sub',
+      'cd sub && cat ../../secreto.txt',
+      'cd ../otro && ls',
+      'cd && cat .ssh/id_rsa',
+      'cd sub; cat ../x.txt',
+      'cd sub && cd . && cat ../x.txt',
+      'git -C../otro status',
+      'cat //servidor/compartido/x.txt',
+      'echo x >C:/otra/a.txt',
+      'echo x 2>>../err.txt',
+      'cat ".."/secreto.txt',
+      'ls|cat ../x',
+    ];
+    for (const command of anteriores) {
+      assert.deepEqual(detalles(comando(command)), [command], command);
+    }
+  });
+});
+
+describe('PR4: par de opencode con variantes', () => {
+  test('C7: el mismo modelo con otra variante, sin variante o en otras mayusculas se rechaza', (t) => {
+    for (const modelo of ['nan/deepseek-v4-flash#medium', 'nan/deepseek-v4-flash', 'NAN/DeepSeek-V4-Flash#high']) {
+      const env = crearEntorno(t, {
+        ciclo: cicloOpencode({ verificador: { motor: 'opencode', modelo } }),
+        pasos: [],
+      });
+      const res = correrOpencode(env, { opencode: [] });
+      assert.equal(res.status, 2, modelo);
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, MOTIVO_MISMO_MODELO);
+      assert.equal(res.llamadasOpencode.length, 0);
+    }
+  });
+});
+
+describe('PR4: log del par mixto con respaldo elegido por NaN', () => {
+  const SIN_RESPALDO_GEMINI = 'sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini';
+
+  test('C8: con respaldo elegido por el cupo de NaN no dice que el bloque no tiene respaldo', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: ROL_OPENCODE_IMPL, respaldo: RESPALDO },
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(t, servirUsoNan([{ model: 'deepseek-v4-flash', total_tokens: 1000000000 }]));
+    const res = await correrConCupo(env, { url: servidor.url, claude: [pasoClaudeImpl(), pasoClaudeVerif()] });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.ok(res.stderr.includes('uso el par de respaldo: '), res.stderr);
+    assert.equal(res.stderr.includes(SIN_RESPALDO_GEMINI), false, res.stderr);
   });
 });

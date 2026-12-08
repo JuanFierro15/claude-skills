@@ -1,12 +1,15 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MARCADOR_BORRADO = '<borrado>';
 const REGEX_CUOTA = /quota|cuota|RESOURCE_EXHAUSTED|rate.?limit/i;
 const REGEX_CUOTA_CLAUDE = /usage limit|hit your limit|limit reached|rate.?limit|quota/i;
+const REGEX_CUOTA_OPENCODE =
+  /\b429\b|too many requests|rate.?limit|usage.?limit|quota|insufficient[_ -]?(balance|credits?|funds)/i;
 const REGEX_CRITERIO_ID = /^\s*-\s+(C\d+):/;
 const EFFORTS_CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CUOTA_MINIMA_DEFECTO = 0.1;
@@ -23,12 +26,19 @@ const CANDADO_EXPIRA_MS = 10000;
 const CANDADO_ESPERA_MAX_MS = 30000;
 const TEXTO_MODO_EJECUTOR_CLAUDE =
   'Modo ejecutor: te lanzo el script del ciclo verificado. Haz solo la tarea del mensaje. No delegues: no lances agy, subagentes, workflows ni otras sesiones. Git solo para leer: nada de commit, push, merge, rebase, reset, checkout, switch, stash ni worktree. No preguntes ni esperes respuesta. Modifica solo los archivos que la tarea permite y cierra todo servidor que levantes. Las reglas de delegacion y orquestacion de tus instrucciones globales no aplican aqui.';
+export const TEXTO_TERMINAL_OPENCODE =
+  'En la terminal no uses cd ni pushd: para correr un comando en otra carpeta, pasa esa carpeta en el parametro workdir de la herramienta de terminal. Las rutas del comando se leen desde esa carpeta.';
 
 const RUTA_SCRIPT = fileURLToPath(import.meta.url);
 const RAIZ_SKILL = path.resolve(path.dirname(RUTA_SCRIPT), '..');
 const RUTA_PLANTILLA_VERIFICADOR = path.join(RAIZ_SKILL, 'plantillas', 'verificador.md');
 const RUTA_ESQUEMA_VEREDICTO = path.join(RAIZ_SKILL, 'esquemas', 'veredicto.json');
 const RUTA_ESTADO_CUOTA_DEFECTO = path.join(RAIZ_SKILL, 'estado', 'cuota-gemini.json');
+const RUTA_CUPO_NAN_DEFECTO = path.join(RAIZ_SKILL, 'estado', 'cupo-nan.json');
+const MARGEN_NAN_DEFECTO = 0.05;
+const URL_NAN_DEFECTO = 'https://api.nan.builders';
+const LIMITE_CONSULTA_NAN_MS = 15000;
+const LIMITE_AUTH_NAN_MS = 60000;
 
 function esObjetoPlano(valor) {
   return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
@@ -170,6 +180,210 @@ export function diferenciaInstantaneas(antes, despues) {
   }
   cambiadas.sort();
   return cambiadas;
+}
+
+const POLL_PROCESOS_MS_DEFECTO = 3000;
+const REGLA_DESCENDIENTE = 'descendiente';
+const REGLA_HUERFANO = 'huerfano';
+const NOMBRES_NAVEGADOR_HEADLESS = new Set(['chrome', 'msedge', 'chromium', 'headless_shell']);
+let contadorObservadores = 0;
+
+/**
+ * Resuelve cada cuantos milisegundos se observan los procesos del equipo.
+ * Un valor ausente, no numerico, 0 o negativo usa 3000 por defecto.
+ */
+export function resolverPollProcesosMs(valor = process.env.CICLO_POLL_PROCESOS_MS) {
+  if (valor === undefined || valor === null || valor === '') return POLL_PROCESOS_MS_DEFECTO;
+  const numero = Number(valor);
+  if (!Number.isFinite(numero) || numero <= 0) return POLL_PROCESOS_MS_DEFECTO;
+  const entero = Math.floor(numero);
+  return entero > 0 ? entero : POLL_PROCESOS_MS_DEFECTO;
+}
+
+function procesoValido(proceso) {
+  return (
+    esObjetoPlano(proceso) &&
+    Number.isInteger(proceso.pid) &&
+    proceso.pid >= 0 &&
+    Number.isInteger(proceso.ppid) &&
+    proceso.ppid >= 0 &&
+    typeof proceso.nombre === 'string' &&
+    typeof proceso.comando === 'string' &&
+    typeof proceso.inicioMs === 'number' &&
+    Number.isFinite(proceso.inicioMs) &&
+    proceso.inicioMs >= 0
+  );
+}
+
+/**
+ * Parsea una lista de procesos como la escribe el observador: un JSON con un
+ * arreglo (o un objeto si trae uno solo). Devuelve null si no se entiende.
+ */
+export function parsearListaProcesos(salida) {
+  const texto = typeof salida === 'string' ? salida.trim() : '';
+  if (!texto) return null;
+  let valor;
+  try {
+    valor = JSON.parse(texto);
+  } catch {
+    return null;
+  }
+  if (valor === null || valor === undefined) return null;
+  const lista = Array.isArray(valor) ? valor : [valor];
+  if (lista.length === 0) return [];
+  const procesos = [];
+  for (const proceso of lista) {
+    if (!procesoValido(proceso)) return null;
+    procesos.push({
+      pid: proceso.pid,
+      ppid: proceso.ppid,
+      nombre: proceso.nombre,
+      comando: proceso.comando,
+      inicioMs: proceso.inicioMs,
+    });
+  }
+  return procesos;
+}
+
+function normalizarComparacion(texto) {
+  return String(texto ?? '')
+    .replace(/\\/g, '/')
+    .toLowerCase();
+}
+
+function nombreSinExtension(nombre) {
+  return String(nombre ?? '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase();
+}
+
+function esNavegadorHeadless(proceso) {
+  if (!NOMBRES_NAVEGADOR_HEADLESS.has(nombreSinExtension(proceso.nombre))) return false;
+  return String(proceso.comando ?? '').toLowerCase().includes('--headless');
+}
+
+function indiceInstancias(procesos) {
+  const mapa = new Map();
+  for (const proceso of procesos) {
+    if (!procesoValido(proceso)) continue;
+    let instancias = mapa.get(proceso.pid);
+    if (!instancias) {
+      instancias = [];
+      mapa.set(proceso.pid, instancias);
+    }
+    if (!instancias.some((p) => p.inicioMs === proceso.inicioMs)) {
+      instancias.push(proceso);
+    }
+  }
+  return mapa;
+}
+
+// Instancia de `pid` que pudo haber sido el padre de un proceso nacido en `inicioMax`.
+function buscarInstancia(mapa, pid, inicioMax) {
+  const instancias = mapa.get(pid);
+  if (!instancias) return null;
+  let mejor = null;
+  for (const proceso of instancias) {
+    if (proceso.inicioMs > inicioMax) continue;
+    if (!mejor || proceso.inicioMs > mejor.inicioMs) mejor = proceso;
+  }
+  return mejor;
+}
+
+function pidAncestros(mapa) {
+  const ancestros = new Set([process.pid]);
+  if (Number.isInteger(process.ppid) && process.ppid > 0) ancestros.add(process.ppid);
+  let actual = buscarInstancia(mapa, process.pid, Number.POSITIVE_INFINITY);
+  for (let vueltas = 0; actual && actual.ppid > 0 && vueltas < 1000; vueltas += 1) {
+    if (ancestros.has(actual.ppid)) break;
+    ancestros.add(actual.ppid);
+    actual = buscarInstancia(mapa, actual.ppid, actual.inicioMs);
+  }
+  return ancestros;
+}
+
+function esDescendienteDe(proceso, raizPid, mapa, desdeMs) {
+  if (proceso.pid === raizPid) return false;
+  let actual = proceso;
+  const visitados = new Set([`${proceso.pid}:${proceso.inicioMs}`]);
+  for (let vueltas = 0; vueltas < 1000; vueltas += 1) {
+    if (actual.ppid === raizPid) return true;
+    const padre = buscarInstancia(mapa, actual.ppid, actual.inicioMs);
+    if (!padre) return false;
+    if (padre.inicioMs < desdeMs) return false;
+    const clave = `${padre.pid}:${padre.inicioMs}`;
+    if (visitados.has(clave)) return false;
+    visitados.add(clave);
+    actual = padre;
+  }
+  return false;
+}
+
+function padreSigueVivo(proceso, finales) {
+  const padre = finales.find((p) => p.pid === proceso.ppid);
+  return padre !== undefined && padre.inicioMs <= proceso.inicioMs;
+}
+
+// Despues de la ruta del repo solo puede venir un separador de ruta, una comilla,
+// un espacio o el final del texto. Asi `convite` no coincide con `convite-worktrees`
+// ni con `convite2`, aunque sean worktrees hermanos del mismo repo.
+const LIMITES_RUTA_REPO = new Set(['', '/', '"', "'", ' ']);
+
+function comandoNombraRutaDeRepo(comando, repoNormalizado) {
+  if (!repoNormalizado) return false;
+  const texto = normalizarComparacion(comando);
+  let desde = 0;
+  for (;;) {
+    const indice = texto.indexOf(repoNormalizado, desde);
+    if (indice === -1) return false;
+    const siguiente = texto[indice + repoNormalizado.length] ?? '';
+    if (LIMITES_RUTA_REPO.has(siguiente)) return true;
+    desde = indice + 1;
+  }
+}
+
+function esHuerfanoDeEsteRepo(proceso, finales, repoNormalizado) {
+  if (padreSigueVivo(proceso, finales)) return false;
+  if (comandoNombraRutaDeRepo(proceso.comando, repoNormalizado)) {
+    return true;
+  }
+  return esNavegadorHeadless(proceso);
+}
+
+/**
+ * Elige, entre los procesos vivos al terminar un turno, los que nacieron desde
+ * `desdeMs` y son descendientes de `raizPid` o huerfanos de este repositorio.
+ * Nunca devuelve el proceso del script ni sus ancestros.
+ */
+export function elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo }) {
+  const listaVistos = Array.isArray(vistos) ? vistos : [];
+  const listaFinales = Array.isArray(finales) ? finales.filter(procesoValido) : [];
+  const mapa = indiceInstancias([...listaVistos.filter(procesoValido), ...listaFinales]);
+  const ancestros = pidAncestros(mapa);
+  const desde = typeof desdeMs === 'number' && Number.isFinite(desdeMs) ? desdeMs : 0;
+  const raiz = Number.isInteger(raizPid) && raizPid > 0 ? raizPid : null;
+  const repoNormalizado = normalizarComparacion(repo).replace(/\/+$/, '');
+  const elegidos = [];
+  const yaElegidos = new Set();
+
+  for (const proceso of listaFinales) {
+    if (proceso.pid <= 0 || yaElegidos.has(proceso.pid)) continue;
+    if (proceso.inicioMs < desde) continue;
+    if (ancestros.has(proceso.pid)) continue;
+
+    let regla = null;
+    if (raiz !== null && esDescendienteDe(proceso, raiz, mapa, desde)) {
+      regla = REGLA_DESCENDIENTE;
+    } else if (esHuerfanoDeEsteRepo(proceso, listaFinales, repoNormalizado)) {
+      regla = REGLA_HUERFANO;
+    }
+    if (regla !== null) {
+      elegidos.push({ ...proceso, regla });
+      yaElegidos.add(proceso.pid);
+    }
+  }
+  return elegidos;
 }
 
 function encontrarFinObjetoJson(texto, inicio) {
@@ -539,8 +753,8 @@ function parsearRol(valor, campo) {
     return { ok: false, motivo: `configuracion: falta el campo ${campo}` };
   }
   const motor = valor.motor === undefined ? 'agy' : valor.motor;
-  if (motor !== 'agy' && motor !== 'claude') {
-    return { ok: false, motivo: `configuracion: motor de ${campo} debe ser agy o claude` };
+  if (motor !== 'agy' && motor !== 'claude' && motor !== 'opencode') {
+    return { ok: false, motivo: `configuracion: motor de ${campo} debe ser agy, claude u opencode` };
   }
   if (typeof valor.modelo !== 'string' || valor.modelo.trim().length === 0) {
     return { ok: false, motivo: `configuracion: modelo de ${campo} debe ser un texto no vacio` };
@@ -564,7 +778,7 @@ function parsearRol(valor, campo) {
 function etiquetaRol(rol) {
   return rol.motor === 'claude'
     ? `claude:${rol.modelo}${rol.effort ? `@${rol.effort}` : ''}`
-    : `agy:${rol.modelo}`;
+    : `${rol.motor}:${rol.modelo}`;
 }
 
 function etiquetasPar(par) {
@@ -574,10 +788,16 @@ function etiquetasPar(par) {
   };
 }
 
+// En opencode lo que va desde el `#` es la variante: el modelo es el mismo.
+function modeloComparable({ motor, modelo }) {
+  const enMinusculas = modelo.toLowerCase();
+  return motor === 'opencode' ? enMinusculas.split('#')[0] : enMinusculas;
+}
+
 function mismoModelo({ implementador, verificador }) {
   return (
     implementador.motor === verificador.motor &&
-    implementador.modelo.toLowerCase() === verificador.modelo.toLowerCase()
+    modeloComparable(implementador) === modeloComparable(verificador)
   );
 }
 
@@ -965,6 +1185,410 @@ function resolverComandoClaude(argsClaude) {
   return resolverComando('CICLO_CLAUDE', 'claude', argsClaude);
 }
 
+function rutaOpencodePorDefecto() {
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    const exe = path.join(
+      process.env.APPDATA,
+      'npm',
+      'node_modules',
+      '@opencode',
+      'cli',
+      'bin',
+      'opencode.exe',
+    );
+    if (fs.existsSync(exe)) return exe;
+  }
+  return 'opencode';
+}
+
+function resolverComandoOpencode(argsOpencode) {
+  if (process.env.CICLO_OPENCODE) return resolverComando('CICLO_OPENCODE', 'opencode', argsOpencode);
+  return { ok: true, cmd: rutaOpencodePorDefecto(), args: argsOpencode };
+}
+
+// ---------------------------------------------------------------------------
+// Cupo de NaN: configuracion, periodo, key, consulta y evaluacion
+// ---------------------------------------------------------------------------
+
+function resolverRutaCupoNan() {
+  return process.env.CICLO_CUPO_NAN || RUTA_CUPO_NAN_DEFECTO;
+}
+
+function motivoCupoInvalido(campo) {
+  return `cupo NaN: configuracion invalida (${campo})`;
+}
+
+const HORA_RENOVACION_NAN_DEFECTO = '00:00';
+
+function esHoraUtcValida(valor) {
+  return typeof valor === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(valor);
+}
+
+/**
+ * Lee y valida el archivo de cupo de NaN (CICLO_CUPO_NAN o estado/cupo-nan.json).
+ */
+export function leerConfiguracionCupoNan() {
+  const ruta = resolverRutaCupoNan();
+  let esArchivo = false;
+  try {
+    esArchivo = fs.statSync(ruta).isFile();
+  } catch {
+    esArchivo = false;
+  }
+  if (!esArchivo) return { ok: false, motivo: `cupo NaN: no existe ${ruta}` };
+
+  let datos;
+  try {
+    datos = JSON.parse(quitarBom(fs.readFileSync(ruta, 'utf8')));
+  } catch {
+    return { ok: false, motivo: `cupo NaN: ${ruta} no es JSON valido` };
+  }
+
+  if (
+    !esObjetoPlano(datos) ||
+    !Number.isInteger(datos.diaRenovacion) ||
+    datos.diaRenovacion < 1 ||
+    datos.diaRenovacion > 31
+  ) {
+    return { ok: false, motivo: motivoCupoInvalido('diaRenovacion') };
+  }
+
+  let margen = MARGEN_NAN_DEFECTO;
+  if (datos.margen !== undefined) {
+    if (!esFraccionValida(datos.margen)) return { ok: false, motivo: motivoCupoInvalido('margen') };
+    margen = datos.margen;
+  }
+
+  let horaRenovacionUtc = HORA_RENOVACION_NAN_DEFECTO;
+  if (datos.horaRenovacionUtc !== undefined) {
+    if (!esHoraUtcValida(datos.horaRenovacionUtc)) {
+      return { ok: false, motivo: motivoCupoInvalido('horaRenovacionUtc') };
+    }
+    horaRenovacionUtc = datos.horaRenovacionUtc;
+  }
+
+  if (!esObjetoPlano(datos.modelos) || Object.keys(datos.modelos).length === 0) {
+    return { ok: false, motivo: motivoCupoInvalido('modelos') };
+  }
+
+  const modelos = {};
+  for (const [id, limite] of Object.entries(datos.modelos)) {
+    if (!Number.isInteger(limite) || limite <= 0) {
+      return { ok: false, motivo: motivoCupoInvalido(`modelos.${id}`) };
+    }
+    modelos[id] = limite;
+  }
+
+  return {
+    ok: true,
+    ruta,
+    config: { diaRenovacion: datos.diaRenovacion, margen, modelos },
+    horaRenovacionUtc,
+  };
+}
+
+function formatearFechaUtc(anio, mes, dia) {
+  const dos = (n) => String(n).padStart(2, '0');
+  return `${anio}-${dos(mes)}-${dos(dia)}`;
+}
+
+function diasEnMesUtc(anio, mes) {
+  return new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+}
+
+function diaRenovacionEnMes(anio, mes, diaRenovacion) {
+  return Math.min(diaRenovacion, diasEnMesUtc(anio, mes));
+}
+
+// Instante (ms) de la renovacion de un mes: el dia recortado al ultimo del mes,
+// a la hora configurada, en UTC.
+function instanteRenovacionUtc(anio, mes, diaRenovacion, horaRenovacionUtc) {
+  const [horas, minutos] = horaRenovacionUtc.split(':').map(Number);
+  return Date.UTC(anio, mes - 1, diaRenovacionEnMes(anio, mes, diaRenovacion), horas, minutos, 0, 0);
+}
+
+/**
+ * Devuelve en AAAA-MM-DD (UTC) la renovacion del cupo de NaN mas reciente que
+ * no es posterior a ahora. Un dia 31 se recorta al ultimo dia de cada mes. La
+ * renovacion ocurre a la hora indicada (por defecto, medianoche UTC).
+ */
+export function inicioPeriodoNan(ahoraMs, diaRenovacion, horaRenovacionUtc = HORA_RENOVACION_NAN_DEFECTO) {
+  const fecha = new Date(ahoraMs);
+  let anio = fecha.getUTCFullYear();
+  let mes = fecha.getUTCMonth() + 1;
+  if (ahoraMs >= instanteRenovacionUtc(anio, mes, diaRenovacion, horaRenovacionUtc)) {
+    return formatearFechaUtc(anio, mes, diaRenovacionEnMes(anio, mes, diaRenovacion));
+  }
+  mes -= 1;
+  if (mes === 0) {
+    mes = 12;
+    anio -= 1;
+  }
+  return formatearFechaUtc(anio, mes, diaRenovacionEnMes(anio, mes, diaRenovacion));
+}
+
+export function proximaRenovacionNan(ahoraMs, diaRenovacion, horaRenovacionUtc = HORA_RENOVACION_NAN_DEFECTO) {
+  const fecha = new Date(ahoraMs);
+  let anio = fecha.getUTCFullYear();
+  let mes = fecha.getUTCMonth() + 1;
+  if (ahoraMs >= instanteRenovacionUtc(anio, mes, diaRenovacion, horaRenovacionUtc)) {
+    mes += 1;
+    if (mes === 13) {
+      mes = 1;
+      anio += 1;
+    }
+  }
+  return formatearFechaUtc(anio, mes, diaRenovacionEnMes(anio, mes, diaRenovacion));
+}
+
+// El primer texto que empieza con sk- en el arbol JSON, en orden de aparicion.
+function buscarKeyNan(valor) {
+  if (typeof valor === 'string') return valor.startsWith('sk-') ? valor : null;
+  if (Array.isArray(valor)) {
+    for (const item of valor) {
+      const key = buscarKeyNan(item);
+      if (key) return key;
+    }
+    return null;
+  }
+  if (esObjetoPlano(valor)) {
+    for (const item of Object.values(valor)) {
+      const key = buscarKeyNan(item);
+      if (key) return key;
+    }
+  }
+  return null;
+}
+
+// Credenciales de NaN de la lista de auth export, primero las activas y en el orden recibido.
+function credencialesNanDeLista(datos) {
+  const deNan = datos.filter((item) => esObjetoPlano(item) && item.integrationID === 'nan');
+  if (deNan.length === 0) return null;
+  return [...deNan.filter((item) => item.active === true), ...deNan.filter((item) => item.active !== true)];
+}
+
+async function leerKeyNan() {
+  const envKey = process.env.NAN_API_KEY;
+  if (typeof envKey === 'string' && envKey.trim() !== '') {
+    return { ok: true, key: envKey.trim() };
+  }
+
+  const resuelto = resolverComandoOpencode(['auth', 'export', '--standalone']);
+  if (!resuelto.ok) {
+    return { ok: false, motivo: `cupo NaN: no se pudo leer la key de NaN (${resuelto.motivo})` };
+  }
+  const proc = await ejecutarProcesoConLimite({
+    cmd: resuelto.cmd,
+    args: resuelto.args,
+    shell: false,
+    cwd: process.cwd(),
+    limiteMs: LIMITE_AUTH_NAN_MS,
+  });
+  if (proc.spawnError) {
+    return { ok: false, motivo: `cupo NaN: no se pudo leer la key de NaN (${proc.spawnError})` };
+  }
+  if (proc.timedOut) return { ok: false, motivo: 'cupo NaN: opencode auth export no respondio a tiempo' };
+  if (proc.exitCode !== 0) {
+    return { ok: false, motivo: `cupo NaN: opencode auth export termino con codigo ${proc.exitCode}` };
+  }
+
+  let datos;
+  try {
+    datos = JSON.parse(quitarBom(proc.stdout).trim());
+  } catch {
+    return { ok: false, motivo: 'cupo NaN: opencode auth export no devolvio JSON valido' };
+  }
+  let credenciales;
+  if (Array.isArray(datos)) {
+    credenciales = credencialesNanDeLista(datos);
+    if (!credenciales) {
+      return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una credencial de nan' };
+    }
+  } else if (esObjetoPlano(datos) && Object.hasOwn(datos, 'nan')) {
+    credenciales = [datos.nan];
+  } else {
+    return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una credencial de nan' };
+  }
+  for (const credencial of credenciales) {
+    const key = buscarKeyNan(credencial);
+    if (key) return { ok: true, key };
+  }
+  return { ok: false, motivo: 'cupo NaN: opencode auth export no trae una key sk-' };
+}
+
+function urlBaseNan() {
+  const valor = process.env.CICLO_NAN_URL;
+  const base = typeof valor === 'string' && valor.trim() !== '' ? valor.trim() : URL_NAN_DEFECTO;
+  return base.replace(/\/+$/, '');
+}
+
+function limiteConsultaNanMs() {
+  const crudo = process.env.CICLO_TIMEOUT_CUPO_NAN_MS;
+  if (crudo !== undefined && crudo !== '') {
+    const ms = Number(crudo);
+    if (Number.isFinite(ms) && ms > 0) return Math.min(Math.floor(ms), LIMITE_CONSULTA_NAN_MS);
+  }
+  return LIMITE_CONSULTA_NAN_MS;
+}
+
+async function consultarUsoNan(key, periodoDesde) {
+  const url = `${urlBaseNan()}/v1/usage?start_date=${encodeURIComponent(periodoDesde)}`;
+  const limiteMs = limiteConsultaNanMs();
+  const controlador = new AbortController();
+  const temporizador = setTimeout(() => controlador.abort(), limiteMs);
+  try {
+    const respuesta = await fetch(url, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: controlador.signal,
+    });
+    if (respuesta.status !== 200) {
+      return { ok: false, motivo: `cupo NaN: la consulta respondio HTTP ${respuesta.status}` };
+    }
+    let datos;
+    try {
+      datos = await respuesta.json();
+    } catch {
+      return { ok: false, motivo: 'cupo NaN: la respuesta no es JSON valido' };
+    }
+    if (!esObjetoPlano(datos)) {
+      return { ok: false, motivo: 'cupo NaN: la respuesta no es un objeto JSON' };
+    }
+    return { ok: true, respuesta: datos };
+  } catch (err) {
+    if (controlador.signal.aborted) {
+      return { ok: false, motivo: `cupo NaN: la consulta supero ${limiteMs / 1000} s` };
+    }
+    return { ok: false, motivo: `cupo NaN: error de red (${err?.name ?? 'Error'})` };
+  } finally {
+    clearTimeout(temporizador);
+  }
+}
+
+function tokensUsadosNan(respuesta, id) {
+  const porModelo = respuesta?.totals?.by_model;
+  if (Array.isArray(porModelo)) {
+    let total = 0;
+    for (const item of porModelo) {
+      if (item?.model === id && Number.isFinite(item.total_tokens)) total += item.total_tokens;
+    }
+    return total;
+  }
+  const datos = Array.isArray(respuesta?.data) ? respuesta.data : [];
+  let total = 0;
+  for (const item of datos) {
+    if (item?.model === id && Number.isFinite(item.total_tokens)) total += item.total_tokens;
+  }
+  return total;
+}
+
+function idNanDesdeValor(valor) {
+  if (typeof valor === 'string') {
+    const id = valor.replace(/^nan\//, '').split('#')[0];
+    return id || null;
+  }
+  if (esObjetoPlano(valor) && typeof valor.modelo === 'string') return idNanDesdeValor(valor.modelo);
+  return null;
+}
+
+function idsNanParaEvaluar(modelos) {
+  const crudos = Array.isArray(modelos)
+    ? modelos
+    : esObjetoPlano(modelos)
+      ? [modelos.implementador, modelos.verificador]
+      : [];
+  const ids = [];
+  for (const crudo of crudos) {
+    const id = idNanDesdeValor(crudo);
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Evalua el cupo de los modelos `nan/<id>` del par contra el uso que informa NaN.
+ * Usa respaldo si a algun modelo le queda menos que el margen, o si falta su limite.
+ */
+export function evaluarCupoNan({ respuesta = null, config, modelos }) {
+  const margen = config?.margen ?? MARGEN_NAN_DEFECTO;
+  const ids = idsNanParaEvaluar(modelos);
+  const porModelo = {};
+  const bajos = [];
+
+  for (const id of ids) {
+    const limite = config?.modelos?.[id];
+    if (!Number.isInteger(limite) || limite <= 0) {
+      return {
+        margen,
+        modelos: porModelo,
+        usarRespaldo: true,
+        motivo: `cupo NaN: sin limite para ${id}`,
+      };
+    }
+    const usados = tokensUsadosNan(respuesta, id);
+    const restante = 1 - usados / limite;
+    porModelo[id] = { usados, limite, restante };
+    if (restante < margen) bajos.push({ id, restante });
+  }
+
+  const motivo =
+    bajos.length > 0
+      ? `cupo NaN: ${bajos[0].id} con ${porcentaje(bajos[0].restante)} restante (margen ${porcentaje(margen)})`
+      : '';
+  return { margen, modelos: porModelo, usarRespaldo: bajos.length > 0, motivo };
+}
+
+function modelosNanDelPar(par) {
+  const ids = [];
+  for (const campo of ['implementador', 'verificador']) {
+    const rol = par?.[campo];
+    if (rol?.motor !== 'opencode' || typeof rol.modelo !== 'string' || !rol.modelo.startsWith('nan/')) {
+      continue;
+    }
+    const id = rol.modelo.slice('nan/'.length).split('#')[0];
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+async function leerCupoNan(modelos) {
+  const conf = leerConfiguracionCupoNan();
+  if (!conf.ok) return { ok: false, motivo: conf.motivo };
+
+  const ahoraMs = resolverAhoraMs();
+  const periodoDesde = inicioPeriodoNan(
+    ahoraMs,
+    conf.config.diaRenovacion,
+    conf.horaRenovacionUtc,
+  );
+  const key = await leerKeyNan();
+  if (!key.ok) return { ok: false, motivo: key.motivo };
+
+  const uso = await consultarUsoNan(key.key, periodoDesde);
+  if (!uso.ok) return { ok: false, motivo: uso.motivo };
+
+  const ids = modelos === null ? Object.keys(conf.config.modelos) : modelos;
+  const evaluacion = evaluarCupoNan({ respuesta: uso.respuesta, config: conf.config, modelos: ids });
+  return { ok: true, periodoDesde, horaRenovacionUtc: conf.horaRenovacionUtc, config: conf.config, evaluacion };
+}
+
+
+/**
+ * Arma el JSON de OPENCODE_CONFIG_CONTENT: niega todo acceso externo y solo
+ * deja leer la carpeta del bloque, y niega la web. Se suma a la configuracion
+ * global (la ultima regla que coincide gana).
+ */
+export function contenidoConfigOpencode(bloqueDir) {
+  const carpeta = normalizarRuta(bloqueDir).replace(/\/+$/, '');
+  return JSON.stringify({
+    permissions: [
+      { action: 'external_directory', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: `${carpeta}/*`, effect: 'allow' },
+      { action: 'webfetch', resource: '*', effect: 'deny' },
+      { action: 'websearch', resource: '*', effect: 'deny' },
+    ],
+  });
+}
+
 function resolverLimiteMs(nombreEnv, minutos) {
   const crudo = process.env[nombreEnv];
   if (crudo !== undefined && crudo !== '') {
@@ -976,20 +1600,335 @@ function resolverLimiteMs(nombreEnv, minutos) {
   return Math.min(minutos * 60 * 1000, 2147483647);
 }
 
-function matarArbolProceso(child) {
-  if (!child || child.pid === undefined) return;
+function matarArbolPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
   } else {
     try {
-      child.kill('SIGKILL');
+      process.kill(pid, 'SIGKILL');
     } catch {
       // Ignorar si ya termino
     }
   }
 }
 
-function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
+function matarArbolProceso(child) {
+  if (!child || child.pid === undefined) return;
+  matarArbolPid(child.pid);
+}
+
+function escaparComillasSimplesPowerShell(texto) {
+  return String(texto).replace(/'/g, "''");
+}
+
+function cuerpoListaPowerShell() {
+  return [
+    'function ListaProcesos {',
+    '  $lista = @(Get-CimInstance Win32_Process | ForEach-Object {',
+    '    [pscustomobject]@{',
+    '      pid = [int]$_.ProcessId;',
+    '      ppid = [int]$_.ParentProcessId;',
+    '      nombre = [string]$_.Name;',
+    '      comando = if ($_.CommandLine) { [string]$_.CommandLine } else { "" };',
+    '      inicioMs = if ($_.CreationDate) { [long]([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }',
+    '    }',
+    '  })',
+    '  return (ConvertTo-Json -InputObject $lista -Compress -Depth 3)',
+    '}',
+  ].join('\n');
+}
+
+function scriptObservadorPowerShell(pollMs, rutaDisparo) {
+  const disparo = escaparComillasSimplesPowerShell(rutaDisparo);
+  return `${cuerpoListaPowerShell()}
+$trigger = '${disparo}'
+$ErrorActionPreference = 'Stop'
+while ($true) {
+  $fin = [DateTimeOffset]::Now.AddMilliseconds(${pollMs})
+  while ([DateTimeOffset]::Now -lt $fin) {
+    if (Test-Path -LiteralPath $trigger) {
+      [Console]::Out.WriteLine("FINAL " + (ListaProcesos))
+      [Console]::Out.Flush()
+      exit 0
+    }
+    Start-Sleep -Milliseconds 25
+  }
+  [Console]::Out.WriteLine((ListaProcesos))
+  [Console]::Out.Flush()
+}`;
+}
+
+function scriptObservadorUnix() {
+  return String.raw`const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const trigger = process.argv[1];
+const pollMs = Number(process.argv[2]);
+function lista() {
+  let salida = '';
+  try {
+    salida = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args=,etimes='], {
+      encoding: 'utf8',
+      windowsHide: true,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+  const ahora = Date.now();
+  const procesos = [];
+  for (const linea of salida.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*?)\s+(\d+)\s*$/.exec(linea);
+    if (!m) continue;
+    procesos.push({
+      pid: Number(m[1]),
+      ppid: Number(m[2]),
+      nombre: m[3],
+      comando: m[4],
+      inicioMs: ahora - Number(m[5]) * 1000,
+    });
+  }
+  return procesos;
+}
+function escribir(procesos) {
+  if (procesos === null) return;
+  process.stdout.write(JSON.stringify(procesos) + '\n');
+}
+while (true) {
+  const fin = Date.now() + pollMs;
+  let terminar = false;
+  while (Date.now() < fin) {
+    if (fs.existsSync(trigger)) {
+      terminar = true;
+      break;
+    }
+    const pausa = Math.max(5, Math.min(25, fin - Date.now()));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pausa);
+  }
+  if (terminar) {
+    const finales = lista();
+    if (finales !== null) process.stdout.write('FINAL ' + JSON.stringify(finales) + '\n');
+    process.exit(0);
+  }
+  escribir(lista());
+}`;
+}
+
+// CICLO_PROCESOS_CMD permite sustituir el observador en las pruebas: un .mjs se
+// ejecuta con node y cualquier otro valor se usa tal cual, siempre con la ruta
+// de disparo y el intervalo como argumentos. El valor `ninguno` apaga el
+// observador: no se arranca ningun proceso y no se cierra nada.
+function observacionProcesosDesactivada() {
+  return process.env.CICLO_PROCESOS_CMD === 'ninguno';
+}
+
+function resolverComandoObservadorProcesos(pollMs, rutaDisparo) {
+  const override = process.env.CICLO_PROCESOS_CMD;
+  if (override !== undefined && override !== '') {
+    if (/\.(mjs|js|cjs)$/i.test(override)) {
+      if (!fs.existsSync(override)) {
+        return { ok: false, motivo: `CICLO_PROCESOS_CMD apunta a un archivo inexistente: ${override}` };
+      }
+      return { ok: true, cmd: process.execPath, args: [override, rutaDisparo, String(pollMs)] };
+    }
+    return { ok: true, cmd: override, args: [rutaDisparo, String(pollMs)] };
+  }
+  if (process.platform === 'win32') {
+    return {
+      ok: true,
+      cmd: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-Command', scriptObservadorPowerShell(pollMs, rutaDisparo)],
+    };
+  }
+  return { ok: true, cmd: process.execPath, args: ['-e', scriptObservadorUnix(), rutaDisparo, String(pollMs)] };
+}
+
+function esperarConLimite(promesa, limiteMs) {
+  return new Promise((resolve) => {
+    let resuelto = false;
+    const timer = setTimeout(() => {
+      if (resuelto) return;
+      resuelto = true;
+      resolve(null);
+    }, limiteMs);
+    promesa.then((valor) => {
+      if (resuelto) return;
+      resuelto = true;
+      clearTimeout(timer);
+      resolve(valor);
+    });
+  });
+}
+
+/**
+ * Arranca el observador de procesos: un solo proceso que repite la consulta y
+ * escribe una linea JSON por vuelta. `finalizar` le pide la ultima foto y lo cierra.
+ */
+function iniciarObservadorProcesos(pollMs) {
+  if (observacionProcesosDesactivada()) {
+    return {
+      ok: true,
+      desactivado: true,
+      motivo: () => '',
+      vistos: [],
+      finalizar: async () => null,
+      detener: async () => {},
+    };
+  }
+
+  contadorObservadores += 1;
+  const rutaDisparo = path.join(
+    os.tmpdir(),
+    `ciclo-procesos-${process.pid}-${Date.now()}-${contadorObservadores}.trigger`,
+  );
+  try {
+    fs.rmSync(rutaDisparo, { force: true });
+  } catch {
+    // No existia
+  }
+
+  const resuelto = resolverComandoObservadorProcesos(pollMs, rutaDisparo);
+  if (!resuelto.ok) {
+    return {
+      ok: false,
+      motivo: () => resuelto.motivo,
+      vistos: [],
+      finalizar: async () => null,
+      detener: async () => {},
+    };
+  }
+
+  let child;
+  try {
+    child = spawn(resuelto.cmd, resuelto.args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      motivo: () => err.message,
+      vistos: [],
+      finalizar: async () => null,
+      detener: async () => {},
+    };
+  }
+
+  const vistos = [];
+  const clavesVistas = new Set();
+  const agregarLista = (lista) => {
+    for (const proceso of lista) {
+      const clave = `${proceso.pid}:${proceso.inicioMs}`;
+      if (clavesVistas.has(clave)) continue;
+      clavesVistas.add(clave);
+      vistos.push(proceso);
+    }
+  };
+
+  let buffer = '';
+  let stderr = '';
+  let motivoFallo = null;
+  let finales = null;
+  let finalRecibido = false;
+  let cerrado = false;
+  let resolverFinal = null;
+  let resolverCierre = null;
+  const promesaFinal = new Promise((resolve) => {
+    resolverFinal = resolve;
+  });
+  const promesaCierre = new Promise((resolve) => {
+    resolverCierre = resolve;
+  });
+
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk) => {
+    buffer += chunk;
+    let corte;
+    while ((corte = buffer.indexOf('\n')) !== -1) {
+      const linea = buffer.slice(0, corte).replace(/\r$/, '');
+      buffer = buffer.slice(corte + 1);
+      if (!linea.trim()) continue;
+      if (linea.startsWith('FINAL ')) {
+        const lista = parsearListaProcesos(linea.slice(6));
+        if (lista === null) {
+          if (!motivoFallo) motivoFallo = 'la lista final de procesos no se entiende';
+        } else {
+          finales = lista;
+          finalRecibido = true;
+          if (resolverFinal) resolverFinal(finales);
+        }
+        continue;
+      }
+      const lista = parsearListaProcesos(linea);
+      if (lista === null) {
+        if (!motivoFallo) motivoFallo = 'la lista de procesos no se entiende';
+        continue;
+      }
+      agregarLista(lista);
+    }
+  });
+
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', (chunk) => {
+    stderr += chunk;
+    if (stderr.length > 4000) stderr = stderr.slice(-4000);
+  });
+
+  child.on('error', (err) => {
+    if (!motivoFallo) motivoFallo = err.message;
+  });
+
+  child.on('close', () => {
+    cerrado = true;
+    if (!finalRecibido && resolverFinal) {
+      finalRecibido = true;
+      resolverFinal(null);
+    }
+    if (resolverCierre) resolverCierre();
+  });
+
+  const motivo = () => {
+    if (motivoFallo) return motivoFallo;
+    const ultima = stderr.trim().split(/\r?\n/).filter(Boolean).at(-1);
+    return ultima ?? '';
+  };
+
+  const detener = async () => {
+    try {
+      fs.rmSync(rutaDisparo, { force: true });
+    } catch {
+      // Se borra al salir
+    }
+    if (!cerrado && child.pid) matarArbolPid(child.pid);
+    await esperarConLimite(promesaCierre, 2500);
+  };
+
+  const finalizar = async () => {
+    if (cerrado) {
+      await detener();
+      return finalRecibido ? finales : null;
+    }
+    try {
+      fs.writeFileSync(rutaDisparo, 'fin', 'utf8');
+    } catch (err) {
+      if (!motivoFallo) motivoFallo = err.message;
+      await detener();
+      return null;
+    }
+    const limite = Math.max(10000, pollMs * 2 + 5000);
+    const recibido = await esperarConLimite(promesaFinal, limite);
+    await detener();
+    if (recibido === null) {
+      if (!motivoFallo) motivoFallo = 'el observador no respondio';
+      return null;
+    }
+    return recibido;
+  };
+
+  return { ok: true, vistos, finalizar, detener, motivo };
+}
+
+function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs, env }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -1010,6 +1949,7 @@ function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
     let child;
     try {
       const opciones = { shell, cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+      if (env !== undefined) opciones.env = env;
       child = args ? spawn(cmd, args, opciones) : spawn(cmd, opciones);
     } catch (err) {
       finalizar({
@@ -1019,6 +1959,7 @@ function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
         stdout: '',
         stderr: '',
         combinada: '',
+        pid: null,
       });
       return;
     }
@@ -1032,7 +1973,15 @@ function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
       forceTimer = setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
-        finalizar({ spawnError: null, timedOut: true, exitCode: null, stdout, stderr, combinada });
+        finalizar({
+          spawnError: null,
+          timedOut: true,
+          exitCode: null,
+          stdout,
+          stderr,
+          combinada,
+          pid: child.pid ?? null,
+        });
       }, 500);
       forceTimer.unref();
     }, limiteMs);
@@ -1054,6 +2003,7 @@ function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
         stdout,
         stderr,
         combinada,
+        pid: child.pid ?? null,
       });
     });
 
@@ -1065,13 +2015,19 @@ function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs }) {
         stdout,
         stderr,
         combinada,
+        pid: child.pid ?? null,
       });
     });
   });
 }
 
-function ejecutarMotor({ motor, args, cwd, timeoutMinutos }) {
-  const resuelto = motor === 'claude' ? resolverComandoClaude(args) : resolverComandoAgy(args);
+function ejecutarMotor({ motor, args, cwd, timeoutMinutos, env }) {
+  const resuelto =
+    motor === 'claude'
+      ? resolverComandoClaude(args)
+      : motor === 'opencode'
+        ? resolverComandoOpencode(args)
+        : resolverComandoAgy(args);
   if (!resuelto.ok) {
     return Promise.resolve({
       spawnError: resuelto.motivo,
@@ -1086,6 +2042,7 @@ function ejecutarMotor({ motor, args, cwd, timeoutMinutos }) {
     args: resuelto.args,
     shell: false,
     cwd,
+    env,
     limiteMs: resolverLimiteMs('CICLO_TIMEOUT_AGY_MS', timeoutMinutos + 10),
   });
 }
@@ -1120,13 +2077,557 @@ export function normalizarSalidaClaude(crudo) {
   return normalizada;
 }
 
-function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, duracionMs, costosPorSesion }) {
+// Una linea JSON valida por evento; las lineas vacias, las que no son JSON y la
+// ultima linea cortada a la mitad se ignoran.
+function parsearEventosOpencode(stdout) {
+  if (typeof stdout !== 'string' || stdout.length === 0) return [];
+  const eventos = [];
+  for (const linea of stdout.split(/\r?\n/)) {
+    const limpia = linea.trim();
+    if (!limpia) continue;
+    try {
+      const evento = JSON.parse(limpia);
+      if (esObjetoPlano(evento)) eventos.push(evento);
+    } catch {
+      // Linea no JSON o ultima linea cortada: se ignora
+    }
+  }
+  return eventos;
+}
+
+function sumarTokensOpencode(tokens, entrada) {
+  const sumar = (clave, valor) => {
+    if (typeof valor === 'number' && Number.isFinite(valor)) tokens[clave] += valor;
+  };
+  sumar('input', entrada?.input);
+  sumar('output', entrada?.output);
+  sumar('reasoning', entrada?.reasoning);
+  sumar('cacheRead', entrada?.cache?.read);
+}
+
+function resumirEventosOpencode(eventos) {
+  let sessionID = null;
+  let texto = null;
+  const tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0 };
+  const errores = [];
+  for (const evento of eventos) {
+    const sesion =
+      typeof evento.sessionID === 'string'
+        ? evento.sessionID
+        : typeof evento.part?.sessionID === 'string'
+          ? evento.part.sessionID
+          : null;
+    if (sessionID === null && sesion) sessionID = sesion;
+    if (evento.type === 'text' && typeof evento.part?.text === 'string') texto = evento.part.text;
+    if (evento.type === 'step_finish') sumarTokensOpencode(tokens, evento.part?.tokens);
+    if (evento.type === 'error') errores.push(evento);
+  }
+  return { sessionID, texto, tokens, errores };
+}
+
+/**
+ * Parsea el JSONL de `opencode run --format json`: sesion, ultimo texto, tokens
+ * sumados de los step_finish y eventos de error.
+ */
+export function parsearSalidaOpencode(stdout) {
+  return resumirEventosOpencode(parsearEventosOpencode(stdout));
+}
+
+/**
+ * Decide si un turno de opencode se corto por cuota. Solo mira el contenido de
+ * cada error y el stderr: los metadatos del evento (timestamp, sessionID) traen
+ * numeros que se confunden con un 429.
+ */
+export function sinCuotaOpencode({ errores, texto, stderr, exitCode }) {
+  if (errores.length === 0 && !(exitCode !== 0 && !texto)) return false;
+  const contenidos = errores
+    .flatMap((evento) => [evento.error, evento.part?.error])
+    .filter((valor) => valor !== undefined && valor !== null)
+    .map((valor) => (typeof valor === 'string' ? valor : JSON.stringify(valor)));
+  return REGEX_CUOTA_OPENCODE.test([...contenidos, stderr ?? ''].join('\n'));
+}
+
+function normalizarSalidaOpencode(resumen, proc) {
+  return {
+    status: proc.exitCode === 0 && resumen.errores.length === 0 ? 'SUCCESS' : 'ERROR',
+    conversation_id: resumen.sessionID ?? undefined,
+    response: resumen.texto ?? undefined,
+  };
+}
+
+function normalizarParaContener(ruta) {
+  return String(ruta).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function rutaDentroDe(ruta, carpeta) {
+  if (!carpeta) return false;
+  const rutaNorm = normalizarParaContener(ruta);
+  const carpetaNorm = normalizarParaContener(carpeta);
+  if (!rutaNorm || !carpetaNorm) return false;
+  return rutaNorm === carpetaNorm || rutaNorm.startsWith(`${carpetaNorm}/`);
+}
+
+function rutaPermitida(ruta, alcance) {
+  return rutaDentroDe(ruta, alcance.repo) || rutaDentroDe(ruta, alcance.bloqueDir);
+}
+
+function pareceRutaAbsoluta(token) {
+  return (
+    /^[a-zA-Z]:[\\/]/.test(token) ||
+    /^[a-zA-Z]:$/.test(token) ||
+    token.startsWith('/') ||
+    token.startsWith('\\\\') ||
+    token === '~' ||
+    token.startsWith('~/') ||
+    token.startsWith('~\\')
+  );
+}
+
+function tieneSegmentoPadre(token) {
+  return /(^|[\\/])\.\.([\\/]|$)/.test(token);
+}
+
+// Resuelve los `..` de una ruta absoluta ya normalizada a la forma de la
+// plataforma, sin cambiar de unidad ni de raiz.
+function resolverRutaAbsoluta(ruta) {
+  if (/^[a-zA-Z]:[\\/]/.test(ruta) || /^[a-zA-Z]:$/.test(ruta) || ruta.startsWith('\\\\')) {
+    return path.win32.normalize(ruta);
+  }
+  return path.resolve(ruta);
+}
+
+// Convierte un token a ruta absoluta (o la deja absoluta) tomando `base` como cwd.
+function rutaDesdeToken(token, base) {
+  let limpio = token.replace(/^["']+|["']+$/g, '');
+  if (!limpio) return null;
+  if (limpio === '~' || limpio.startsWith('~/') || limpio.startsWith('~\\')) {
+    return path.join(os.homedir(), limpio.slice(1));
+  }
+  const unidad = /^\/([a-zA-Z])(?:\/|$)/.exec(limpio);
+  if (unidad) {
+    return resolverRutaAbsoluta(`${unidad[1].toUpperCase()}:${limpio.slice(2) || '/'}`);
+  }
+  if (pareceRutaAbsoluta(limpio)) return resolverRutaAbsoluta(limpio);
+  return path.resolve(base, limpio);
+}
+
+function rutaDeInputFuera(valor, alcance) {
+  if (typeof valor !== 'string' || valor.trim().length === 0) return false;
+  const absoluta = rutaDesdeToken(valor, alcance.repo);
+  if (absoluta === null) return false;
+  return !rutaPermitida(absoluta, alcance);
+}
+
+function quitarComillasExtremas(texto) {
+  return texto.replace(/^["']+|["']+$/g, '');
+}
+
+// Palabras de un comando: se separan en espacios, `;`, `&`, `|`, redirecciones,
+// parentesis y acentos graves, salvo dentro de comillas, y pierden las comillas.
+function tokensDeComando(comando) {
+  return (comando.match(/(?:"[^"]*"|'[^']*'|[^\s;&|<>"'()\u0060]+)+/g) ?? [])
+    .map((palabra) =>
+      quitarComillasExtremas(palabra.replace(/"([^"]*)"|'([^']*)'/g, (_, dobles, simples) => dobles ?? simples)),
+    )
+    .filter((token) => token.length > 0);
+}
+
+// Parte un comando compuesto en segmentos fuera de comillas por `;`, `&&`,
+// `||`, `|`, `&` y el salto de linea. Cada segmento lleva el separador que lo
+// sigue (null en el ultimo). `2>&1` y `>&2` redirigen, no separan.
+function segmentosDeComando(comando) {
+  const segmentos = [];
+  let actual = '';
+  let comilla = null;
+  const cortar = (separador) => {
+    segmentos.push({ texto: actual, separador });
+    actual = '';
+  };
+  for (let i = 0; i < comando.length; i += 1) {
+    const caracter = comando[i];
+    if (comilla) {
+      actual += caracter;
+      if (caracter === comilla) comilla = null;
+      continue;
+    }
+    if (caracter === '"' || caracter === "'") {
+      comilla = caracter;
+      actual += caracter;
+      continue;
+    }
+    if (caracter === '\r') {
+      if (comando[i + 1] === '\n') continue;
+      cortar('\n');
+      continue;
+    }
+    if (caracter === '\n') {
+      cortar('\n');
+      continue;
+    }
+    if (caracter === ';') {
+      cortar(';');
+      continue;
+    }
+    if (caracter === '&') {
+      if (comando[i + 1] === '&') {
+        cortar('&&');
+        i += 1;
+        continue;
+      }
+      if (actual.endsWith('>')) {
+        actual += caracter;
+        continue;
+      }
+      cortar('&');
+      continue;
+    }
+    if (caracter === '|') {
+      if (comando[i + 1] === '|') {
+        cortar('||');
+        i += 1;
+        continue;
+      }
+      cortar('|');
+      continue;
+    }
+    actual += caracter;
+  }
+  segmentos.push({ texto: actual, separador: null });
+  return segmentos;
+}
+
+// Una opcion de Windows escrita con `//` (tasklist //FI, taskkill //PID) no es
+// una ruta; `//servidor/compartido/x` si lo es.
+function esOpcionWindowsConDobleBarra(token) {
+  return /^\/\/[A-Za-z]+$/.test(token);
+}
+
+// Palabras de un segmento sin sus redirecciones ni sus destinos. Solo sirve
+// para saber si un `cd`/`pushd` trae carpeta: `cd 2>/dev/null` y
+// `cd > salida.log` quedan como `cd`.
+function palabrasSinRedirecciones(texto) {
+  const palabras = [];
+  let actual = '';
+  let comilla = null;
+  let i = 0;
+  const cerrar = () => {
+    if (actual.length > 0) {
+      palabras.push(quitarComillasExtremas(actual));
+      actual = '';
+    }
+  };
+  while (i < texto.length) {
+    const caracter = texto[i];
+    if (comilla) {
+      actual += caracter;
+      if (caracter === comilla) comilla = null;
+      i += 1;
+      continue;
+    }
+    if (caracter === '"' || caracter === "'") {
+      comilla = caracter;
+      actual += caracter;
+      i += 1;
+      continue;
+    }
+    // Redireccion con descriptor opcional: `>`, `>>`, `<`, `2>`, `&>`, `>&2`.
+    let j = i;
+    while (j < texto.length && texto[j] >= '0' && texto[j] <= '9') j += 1;
+    const operador = texto[j];
+    if (operador === '>' || operador === '<') {
+      cerrar();
+      let k = j + 1;
+      if (texto[k] === operador) k += 1;
+      if (texto[k] === '&') {
+        k += 1;
+        while (k < texto.length && /[0-9-]/.test(texto[k])) k += 1;
+      } else {
+        while (texto[k] === ' ' || texto[k] === '\t') k += 1;
+        let finComilla = null;
+        while (k < texto.length) {
+          const destino = texto[k];
+          if (finComilla) {
+            if (destino === finComilla) finComilla = null;
+            k += 1;
+            continue;
+          }
+          if (destino === '"' || destino === "'") {
+            finComilla = destino;
+            k += 1;
+            continue;
+          }
+          if (destino === ' ' || destino === '\t') break;
+          k += 1;
+        }
+      }
+      i = k;
+      continue;
+    }
+    if (caracter === ' ' || caracter === '\t') {
+      cerrar();
+      i += 1;
+      continue;
+    }
+    actual += caracter;
+    i += 1;
+  }
+  cerrar();
+  return palabras;
+}
+
+// Bases de un comando y variantes bash de cada palabra. Sin seguimiento de
+// `cd`, la base de siempre nunca deja de valer y los cambios de carpeta solo
+// suman bases: un `cd` puede agregar marcas, nunca quitarlas.
+const MAX_BASES_COMANDO = 16;
+const MAX_VARIANTES_LLAVES = 64;
+
+// Un `\X` de bash es `X`: se quitan las barras de escape.
+function sinBarrasDeEscape(texto) {
+  return texto.replace(/\\([\s\S])/g, '$1');
+}
+
+// `c'd'`, `"cd"` y `c\d` leidos como bash son `cd`: se quitan las comillas y
+// las barras de escape.
+function limpiarPalabraDeComando(texto) {
+  return sinBarrasDeEscape(texto).replace(/["']/g, '');
+}
+
+// Expande las llaves con coma sin anidar (`{..,sub}/x`). Devuelve null cuando
+// pasaria de `limite` variantes; una llave sin coma queda literal.
+function expandirLlaves(palabra, limite) {
+  const grupo = /\{([^{}]*,[^{}]*)\}/.exec(palabra);
+  if (!grupo) return [palabra];
+  const alternativas = grupo[1].split(',');
+  const prefijo = palabra.slice(0, grupo.index);
+  const sufijo = palabra.slice(grupo.index + grupo[0].length);
+  const variantes = [];
+  for (const alternativa of alternativas) {
+    const resto = expandirLlaves(`${prefijo}${alternativa}${sufijo}`, limite);
+    if (resto === null) return null;
+    for (const variante of resto) {
+      variantes.push(variante);
+      if (variantes.length > limite) return null;
+    }
+  }
+  return variantes;
+}
+
+// Lecturas de una palabra: la de hoy y la de bash sin barras de escape, cada
+// una con sus llaves expandidas. Null si hay demasiadas variantes.
+function variantesDePalabra(palabra) {
+  const variantes = new Set();
+  for (const forma of [palabra, sinBarrasDeEscape(palabra)]) {
+    const expandidas = expandirLlaves(forma, MAX_VARIANTES_LLAVES);
+    if (expandidas === null) return null;
+    for (const variante of expandidas) variantes.add(variante);
+  }
+  return [...variantes];
+}
+
+// Un `~` seguido de algo distinto de `/` o `\` (`~-`, `~+`, `~1`, `~usuario`)
+// apunta a una carpeta que no se puede saber.
+function esTildeOpaca(palabra) {
+  return /^~[^\\/]/.test(palabra);
+}
+
+const RE_ASIGNACION = /^[A-Za-z_][A-Za-z0-9_]*=(.*)$/;
+
+// Si el segmento es un cambio de carpeta, devuelve la carpeta; `sin-carpeta`
+// y `opaca` marcan, `ninguno` es `cd -`.
+function cambioDeCarpeta(texto) {
+  // `crudas` guarda las barras: `cd "C:\a\b"` es una ruta de Windows.
+  const crudas = palabrasSinRedirecciones(texto).map((palabra) => palabra.replace(/["']/g, ''));
+  const palabras = crudas.map(limpiarPalabraDeComando);
+  // `(cd ..`, `{ cd ..` y `$(cd ..` siguen siendo un `cd`.
+  const apertura = /^(?:\$\(|[({\u0060])+/;
+  let i = 0;
+  while (i < palabras.length && palabras[i].replace(apertura, '') === '') i += 1;
+  if (i < palabras.length) {
+    palabras[i] = palabras[i].replace(apertura, '');
+    crudas[i] = crudas[i].replace(apertura, '');
+  }
+  while (
+    i < palabras.length &&
+    (palabras[i] === 'builtin' || palabras[i] === 'command' || RE_ASIGNACION.test(palabras[i]))
+  ) {
+    i += 1;
+  }
+  const orden = palabras[i];
+  if (orden !== 'cd' && orden !== 'pushd') return null;
+  const argumentos = palabras.slice(i + 1);
+  const indice = argumentos.findIndex((palabra) => !palabra.startsWith('-'));
+  if (indice === -1) {
+    // `cd` sin carpeta (o `cd --`) va a la carpeta personal, fuera del
+    // repositorio. `cd -` no se marca por si solo y no agrega base.
+    return argumentos.includes('-') ? { tipo: 'ninguno' } : { tipo: 'sin-carpeta' };
+  }
+  // Con `$` o acento grave (`cd $HOME`, `cd $(pwd)`) el destino no se
+  // puede saber.
+  const carpeta = argumentos[indice];
+  const cruda = crudas[i + 1 + indice];
+  if (/[$\u0060]/.test(carpeta) || /[$\u0060]/.test(cruda)) return { tipo: 'opaca' };
+  // Las dos lecturas de la carpeta: la de bash y la de Windows.
+  return { tipo: 'carpeta', carpetas: [...new Set([carpeta, cruda])] };
+}
+
+// Cada base es una carpeta donde puede correr el segmento. Las rutas se leen
+// desde todas: la de siempre y las que agregaron los cambios de carpeta.
+function comandoSaleDelRepo(comando, alcance, base) {
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  const segmentos = segmentosDeComando(comando);
+  const fuera = (ruta, baseUsada) => {
+    // El dispositivo nulo no es un acceso (`2>/dev/null`).
+    if (ruta === '/dev/null') return false;
+    const absoluta = rutaDesdeToken(ruta, baseUsada);
+    return absoluta !== null && !rutaPermitida(absoluta, alcance);
+  };
+  const palabraFuera = (palabra, baseUsada) => {
+    if (esOpcionWindowsConDobleBarra(palabra)) return false;
+    const variantes = variantesDePalabra(palabra);
+    if (variantes === null) return true;
+    const revisar = (candidata) => {
+      if (!candidata || candidata === '/dev/null') return false;
+      if (esOpcionWindowsConDobleBarra(candidata)) return false;
+      if (esTildeOpaca(candidata)) return true;
+      if (!pareceRutaAbsoluta(candidata) && !tieneSegmentoPadre(candidata)) return false;
+      return fuera(candidata, baseUsada);
+    };
+    for (const variante of variantes) {
+      if (revisar(variante)) return true;
+    }
+    // En `NOMBRE=valor`, sola o tras `export`, el valor se lee como ruta.
+    const asignacion = RE_ASIGNACION.exec(palabra);
+    if (asignacion) {
+      const valor = asignacion[1];
+      if (!valor) return false;
+      const variantesValor = variantesDePalabra(valor);
+      if (variantesValor === null) return true;
+      for (const variante of variantesValor) {
+        if (revisar(variante)) return true;
+      }
+    }
+    return false;
+  };
+  const tokensSalenDelRepo = (tokens, basesUsadas) => {
+    const enAlgunaBase = (palabra) =>
+      basesUsadas.some((baseUsada) => palabraFuera(palabra, baseUsada));
+    for (let i = 0; i < tokens.length; i += 1) {
+      let token = tokens[i];
+      if (esOpcionWindowsConDobleBarra(token)) continue;
+      if (i > 0 && tokens[i - 1] === '-C') {
+        // Lo que sigue a `-C` siempre es una carpeta: se revisa aunque no
+        // parezca ruta (`\otra`, `D:otro`).
+        if (basesUsadas.some((baseUsada) => fuera(token, baseUsada))) return true;
+        if (enAlgunaBase(token)) return true;
+        continue;
+      }
+      if (token.startsWith('-')) {
+        // `-C<ruta>` pegado vale como `-C <ruta>`.
+        if (token.startsWith('-C') && enAlgunaBase(token.slice(2))) return true;
+        const igual = token.indexOf('=');
+        if (igual === -1) continue;
+        token = quitarComillasExtremas(token.slice(igual + 1));
+        if (esOpcionWindowsConDobleBarra(token)) continue;
+        if (enAlgunaBase(token)) return true;
+        continue;
+      }
+      if (enAlgunaBase(token)) return true;
+    }
+    return false;
+  };
+
+  const bases = [base];
+  const agregarBase = (nueva) => {
+    const normal = normalizarParaContener(nueva);
+    if (!bases.some((existente) => normalizarParaContener(existente) === normal)) {
+      bases.push(nueva);
+    }
+  };
+
+  for (const { texto } of segmentos) {
+    const tokens = tokensDeComando(texto);
+    if (tokens.length === 0) continue;
+    if (tokensSalenDelRepo(tokens, bases)) return true;
+    const cambio = cambioDeCarpeta(texto);
+    if (cambio === null || cambio.tipo === 'ninguno') continue;
+    if (cambio.tipo === 'sin-carpeta' || cambio.tipo === 'opaca') return true;
+    const nuevas = [];
+    for (const baseActual of bases) {
+      for (const carpeta of cambio.carpetas) {
+        const absoluta = rutaDesdeToken(carpeta, baseActual);
+        if (absoluta === null || !rutaPermitida(absoluta, alcance)) return true;
+        nuevas.push(absoluta);
+      }
+    }
+    for (const nueva of nuevas) agregarBase(nueva);
+    if (bases.length > MAX_BASES_COMANDO) return true;
+  }
+  return false;
+}
+
+function detalleOpencode(input) {
+  const candidatos = [input?.command, input?.filePath, input?.path, input?.url, input?.query, input?.pattern];
+  const elegido = candidatos.find((valor) => typeof valor === 'string' && valor.length > 0);
+  const texto = elegido ?? (esObjetoPlano(input) && Object.keys(input).length > 0 ? JSON.stringify(input) : '');
+  return texto.slice(0, 200);
+}
+
+/**
+ * Audita los tool_use de la salida de opencode: web, rutas fuera del repo y de
+ * la carpeta del bloque, comandos de terminal que salen y permisos negados.
+ */
+export function auditarAccesosOpencode(eventos, { repo, bloqueDir } = {}) {
+  const accesos = [];
+  if (!Array.isArray(eventos)) return accesos;
+  const alcance = { repo, bloqueDir };
+  for (const evento of eventos) {
+    if (!esObjetoPlano(evento)) continue;
+    const part = esObjetoPlano(evento.part) ? evento.part : null;
+    const esTool = evento.type === 'tool_use' || part?.type === 'tool';
+    if (!esTool || !part) continue;
+    const herramienta = typeof part.tool === 'string' ? part.tool : '';
+    const state = esObjetoPlano(part.state) ? part.state : {};
+    const input = esObjetoPlano(state.input) ? state.input : {};
+    const detalle = detalleOpencode(input);
+    const error = typeof state.error === 'string' ? state.error : '';
+    const negado = /permission denied/i.test(error);
+    const esWeb = herramienta === 'webfetch' || herramienta === 'websearch';
+    const esTerminal = herramienta === 'shell' || herramienta === 'bash';
+    const rutaFuera =
+      rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
+    const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
+    const base = (workdir && rutaDesdeToken(workdir, repo)) || repo;
+    const comandoFuera =
+      esTerminal && (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepo(input.command, alcance, base));
+    if (esWeb || rutaFuera || comandoFuera || negado) {
+      accesos.push({ herramienta, detalle, negado });
+    }
+  }
+  return accesos;
+}
+
+function extraerConsumo({
+  turno,
+  rol,
+  proc,
+  salidaCrudo,
+  salidaNormalizada,
+  duracionMs,
+  costosPorSesion,
+  tokensOpencode,
+}) {
   const esClaude = rol.motor === 'claude';
+  const esOpencode = rol.motor === 'opencode';
   const uso = esObjetoPlano(salidaCrudo?.usage) ? salidaCrudo.usage : {};
   let tokensEntrada;
   let tokensCache;
+  let tokensSalida;
   let costoUsd = null;
-  if (esClaude) {
+  if (esOpencode) {
+    tokensEntrada = tokensOpencode ? tokensOpencode.input : null;
+    tokensCache = tokensOpencode ? tokensOpencode.cacheRead : null;
+    tokensSalida = tokensOpencode ? tokensOpencode.output + tokensOpencode.reasoning : null;
+  } else if (esClaude) {
     const a = numeroOnull(uso.input_tokens);
     const b = numeroOnull(uso.cache_creation_input_tokens);
     tokensEntrada = a === null && b === null ? null : (a ?? 0) + (b ?? 0);
@@ -1147,7 +2648,10 @@ function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, dura
     tokensEntrada = numeroOnull(fuente.input_tokens);
     tokensCache = numeroOnull(fuente.cache_read_tokens);
   }
-  const fuenteSalida = esClaude || Object.keys(uso).length > 0 ? uso : (salidaCrudo ?? {});
+  if (!esOpencode) {
+    const fuenteSalida = esClaude || Object.keys(uso).length > 0 ? uso : (salidaCrudo ?? {});
+    tokensSalida = numeroOnull(fuenteSalida.output_tokens);
+  }
   return {
     turno,
     motor: rol.motor,
@@ -1156,10 +2660,10 @@ function extraerConsumo({ turno, rol, proc, salidaCrudo, salidaNormalizada, dura
     estado: proc.timedOut ? null : (salidaNormalizada?.status ?? null),
     tokensEntrada,
     tokensCache,
-    tokensSalida: numeroOnull(fuenteSalida.output_tokens),
+    tokensSalida,
     costoUsd,
     duracionSegundos: Math.round(duracionMs / 100) / 10,
-    accionesNegadas: esClaude ? null : copiarAccionesNegadas(salidaCrudo),
+    accionesNegadas: esClaude || esOpencode ? null : copiarAccionesNegadas(salidaCrudo),
   };
 }
 
@@ -1600,8 +3104,21 @@ async function mostrarPresupuesto(args) {
     }
   }
 
-  const lectura = await leerCuotaAgy('gemini');
-  if (!lectura.ok) return responder({ error: lectura.motivo }, 1);
+  const [lectura, cupoLectura] = await Promise.all([leerCuotaAgy('gemini'), leerCupoNan(null)]);
+  const cupoNan = cupoLectura.ok
+    ? {
+        periodoDesde: cupoLectura.periodoDesde,
+        renueva: proximaRenovacionNan(
+          resolverAhoraMs(),
+          cupoLectura.config.diaRenovacion,
+          cupoLectura.horaRenovacionUtc,
+        ),
+        horaRenovacionUtc: cupoLectura.horaRenovacionUtc,
+        margen: cupoLectura.config.margen,
+        modelos: cupoLectura.evaluacion.modelos,
+      }
+    : { error: cupoLectura.motivo };
+  if (!lectura.ok) return responder({ error: lectura.motivo, cupoNan }, 1);
 
   const { evaluacion, bloquesEnCurso, avisos } = await evaluarPresupuestoConEstado({
     lectura,
@@ -1625,6 +3142,7 @@ async function mostrarPresupuesto(args) {
       disponible: evaluacion.disponible,
       usarRespaldo: evaluacion.usarRespaldo,
       motivo: evaluacion.motivo,
+      cupoNan,
     },
     0,
   );
@@ -1643,12 +3161,14 @@ async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
       codigo: res.timedOut ? null : 1,
       salida: `${res.combinada}${res.spawnError}\n`,
       timedOut: res.timedOut,
+      pid: res.pid ?? null,
     };
   }
   return {
     codigo: res.timedOut ? null : res.exitCode,
     salida: res.combinada,
     timedOut: res.timedOut,
+    pid: res.pid ?? null,
   };
 }
 
@@ -1704,6 +3224,9 @@ export async function main() {
       parUsado: null,
       presupuestoGemini: null,
       permisosAgy: null,
+      accesosFuera: [],
+      procesosCerrados: [],
+      cupoNan: null,
     };
     process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
     escribirYFinalizar({ bloqueDir: null, resultado: res, exitCode: 2 });
@@ -1713,6 +3236,9 @@ export async function main() {
   const bloqueDir = path.resolve(argBloque);
   const bloqueNombre = path.basename(bloqueDir);
   const log = (msg) => process.stderr.write(`[ciclo ${bloqueNombre}] ${msg}\n`);
+  if (observacionProcesosDesactivada()) {
+    log('procesos: observacion desactivada (CICLO_PROCESOS_CMD=ninguno)');
+  }
 
   const estadoCiclo = {
     correcciones: 0,
@@ -1730,6 +3256,9 @@ export async function main() {
     parUsado: null,
     presupuestoGemini: null,
     permisosAgy: leerRutaPermisosAgy(bloqueDir),
+    accesosFuera: [],
+    procesosCerrados: [],
+    cupoNan: null,
   };
 
   let usaAgy = false;
@@ -1758,6 +3287,9 @@ export async function main() {
     parUsado: estadoCiclo.parUsado,
     presupuestoGemini: estadoCiclo.presupuestoGemini,
     permisosAgy: estadoCiclo.permisosAgy,
+    accesosFuera: estadoCiclo.accesosFuera,
+    procesosCerrados: estadoCiclo.procesosCerrados,
+    cupoNan: estadoCiclo.cupoNan,
   });
 
   const fraccionesGemini = (lectura) =>
@@ -1806,6 +3338,43 @@ export async function main() {
   estadoCiclo.permisosAgy = cfg.permisosAgy;
   usaAgy = cfg.implementador.motor === 'agy' || cfg.verificador.motor === 'agy';
 
+  const modelosNan = modelosNanDelPar(cfg);
+  if (modelosNan.length > 0) {
+    const lecturaCupo = await leerCupoNan(modelosNan);
+    if (lecturaCupo.ok) {
+      const { evaluacion, periodoDesde, config } = lecturaCupo;
+      const usarRespaldo = Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      estadoCiclo.cupoNan = {
+        periodoDesde,
+        margen: config.margen,
+        modelos: evaluacion.modelos,
+        usarRespaldo,
+        motivo: evaluacion.motivo,
+      };
+      if (usarRespaldo) {
+        Object.assign(cfg, cfg.respaldo);
+        estadoCiclo.modelos = etiquetasPar(cfg);
+        estadoCiclo.parUsado = 'respaldo';
+        log(`uso el par de respaldo: ${evaluacion.motivo}`);
+      } else if (cfg.respaldo) {
+        log('uso el par principal: cupo NaN disponible');
+      } else {
+        log('sin respaldo: este bloque no tiene respaldo; uso el par principal');
+      }
+    } else {
+      const usarRespaldo = Boolean(cfg.respaldo);
+      estadoCiclo.cupoNan = { error: lecturaCupo.motivo, usarRespaldo };
+      if (usarRespaldo) {
+        Object.assign(cfg, cfg.respaldo);
+        estadoCiclo.modelos = etiquetasPar(cfg);
+        estadoCiclo.parUsado = 'respaldo';
+        log(`uso el par de respaldo: ${lecturaCupo.motivo}`);
+      } else {
+        log(`sin respaldo: no se pudo leer el cupo NaN (${lecturaCupo.motivo}); uso el par principal`);
+      }
+    }
+  }
+
   try {
     let lecturaInicial = null;
     if (usaAgy) {
@@ -1815,7 +3384,7 @@ export async function main() {
     estadoCiclo.cicloIniciado = true;
 
     // El par se elige una sola vez, antes del primer turno.
-    if (cfg.respaldo && usaAgy) {
+    if (cfg.respaldo && usaAgy && estadoCiclo.parUsado !== 'respaldo') {
       if (!lecturaInicial.ok) {
         log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso el par principal`);
       } else {
@@ -1839,7 +3408,7 @@ export async function main() {
           log(`uso el par principal: ${motivo}`);
         }
       }
-    } else if (usaAgy) {
+    } else if (usaAgy && !cfg.respaldo) {
       log('sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini');
     }
 
@@ -1853,6 +3422,8 @@ export async function main() {
     const promptVerificadorR0 = `[MODO EJECUTOR] Lee el archivo ${rutaVerificacion} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`;
 
     const esquemaVeredictoLinea = JSON.stringify(JSON.parse(fs.readFileSync(RUTA_ESQUEMA_VEREDICTO, 'utf8')));
+    const configOpencodeContent = contenidoConfigOpencode(bloqueDir);
+    const instruccionVeredictoOpencode = `\n\nResponde solo con un objeto JSON valido, sin texto antes ni despues, que cumpla este esquema JSON:\n${esquemaVeredictoLinea}`;
     const pollCuotaMs = (() => {
       const crudo = Number(process.env.CICLO_POLL_CUOTA_MS);
       return Number.isFinite(crudo) && crudo > 0 ? crudo : 10 * 60 * 1000;
@@ -1911,12 +3482,49 @@ export async function main() {
     let lecturaPendiente = lecturaInicial;
     const costosPorSesion = new Map();
 
+    const cerrarProcesosDeTurno = async ({ observador, raizPid, desdeMs, turno }) => {
+      if (observador?.desactivado) return;
+      let finales = null;
+      let motivo = observador?.motivo?.() ?? '';
+      try {
+        finales = observador ? await observador.finalizar() : null;
+      } catch (err) {
+        motivo = err instanceof Error ? err.message : String(err);
+      }
+      if (!Array.isArray(finales)) {
+        const detalle = motivo || 'no se pudo leer la lista de procesos';
+        log(`${turno}: no se pudo obtener la lista de procesos (${detalle}); sigo sin cerrar procesos`);
+        return;
+      }
+
+      const seleccion = elegirProcesosACerrar({
+        vistos: observador?.vistos ?? [],
+        finales,
+        raizPid: Number.isInteger(raizPid) ? raizPid : null,
+        desdeMs,
+        repo: cfg.repo,
+      });
+      for (const proceso of seleccion) {
+        matarArbolPid(proceso.pid);
+        const registro = {
+          turno,
+          pid: proceso.pid,
+          nombre: proceso.nombre,
+          comando: String(proceso.comando ?? '').slice(0, 200),
+          regla: proceso.regla,
+        };
+        estadoCiclo.procesosCerrados.push(registro);
+        log(`procesos: ${turno} cerre PID ${proceso.pid} (${proceso.nombre}) con regla ${proceso.regla}`);
+      }
+    };
+
     const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
+      const esOpencode = motorCfg.motor === 'opencode';
       log(`r${ronda} ${rol}: inicio`);
 
-      if (!esClaude) {
+      if (motorCfg.motor === 'agy') {
         const previa = lecturaPendiente && !/^(claude-|gpt-)/i.test(motorCfg.modelo) ? lecturaPendiente : null;
         lecturaPendiente = null;
         const sinCuota = await revisarCuotaAgy(motorCfg.modelo, rol, ronda, previa);
@@ -1931,10 +3539,19 @@ export async function main() {
       const headAntes = leerHead(cfg.repo);
       const snapAntes = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
 
+      const promptTurno = esOpencode
+        ? esVerificador
+          ? `${prompt}\n\n${TEXTO_TERMINAL_OPENCODE}${instruccionVeredictoOpencode}`
+          : `${prompt}\n\n${TEXTO_TERMINAL_OPENCODE}`
+        : prompt;
+
       let args;
       if (esClaude) {
-        args = ['-p', prompt, '--model', motorCfg.modelo];
+        args = ['-p', promptTurno, '--model', motorCfg.modelo];
         if (motorCfg.effort) args.push('--effort', motorCfg.effort);
+        // Sin --mcp-config, --strict-mcp-config evita que Claude Code arranque
+        // los servidores MCP del usuario, que el turno no necesita.
+        args.push('--strict-mcp-config');
         args.push(
           '--permission-mode',
           'auto',
@@ -1945,10 +3562,25 @@ export async function main() {
         );
         if (conversacionId) args.push('--resume', conversacionId);
         if (esVerificador) args.push('--json-schema', esquemaVeredictoLinea);
+      } else if (esOpencode) {
+        args = [
+          'run',
+          '--standalone',
+          '--archived',
+          '--auto',
+          '--format',
+          'json',
+          '-m',
+          motorCfg.modelo,
+          '--title',
+          `${bloqueNombre} r${ronda} ${rol}`,
+        ];
+        if (conversacionId) args.push('--session', conversacionId);
+        args.push(promptTurno);
       } else {
         args = [
           '-p',
-          prompt,
+          promptTurno,
           '--model',
           motorCfg.modelo,
           '--mode',
@@ -1969,25 +3601,85 @@ export async function main() {
         }
       }
 
+      const envTurno = esOpencode
+        ? {
+            ...process.env,
+            OPENCODE_DISABLE_CLAUDE_CODE: '1',
+            OPENCODE_CONFIG_CONTENT: configOpencodeContent,
+          }
+        : undefined;
+
       const inicioTurno = Date.now();
-      const proc = await ejecutarMotor({
-        motor: motorCfg.motor,
-        args,
-        cwd: cfg.repo,
-        timeoutMinutos: cfg.timeoutMinutos,
-      });
+      const observador = iniciarObservadorProcesos(resolverPollProcesosMs());
+      let proc;
+      try {
+        proc = await ejecutarMotor({
+          motor: motorCfg.motor,
+          args,
+          cwd: cfg.repo,
+          timeoutMinutos: cfg.timeoutMinutos,
+          env: envTurno,
+        });
+      } finally {
+        await cerrarProcesosDeTurno({
+          observador,
+          raizPid: proc?.pid ?? null,
+          desdeMs: inicioTurno,
+          turno: logBase,
+        });
+      }
 
       if (proc.spawnError) {
         log(`r${ronda} ${rol}: error al arrancar ${motorCfg.motor} (${proc.spawnError})`);
-        return esClaude
-          ? { escalado: { codigo: 'CLAUDE_NO_DISPONIBLE', motivo: `no se pudo ejecutar claude: ${proc.spawnError}` } }
-          : { escalado: { codigo: 'AGY_NO_DISPONIBLE', motivo: `no se pudo ejecutar agy: ${proc.spawnError}` } };
+        if (esClaude) {
+          return {
+            escalado: {
+              codigo: 'CLAUDE_NO_DISPONIBLE',
+              motivo: `no se pudo ejecutar claude: ${proc.spawnError}`,
+            },
+          };
+        }
+        if (esOpencode) {
+          return {
+            escalado: {
+              codigo: 'OPENCODE_NO_DISPONIBLE',
+              motivo: `no se pudo ejecutar opencode: ${proc.spawnError}`,
+            },
+          };
+        }
+        return {
+          escalado: {
+            codigo: 'AGY_NO_DISPONIBLE',
+            motivo: `no se pudo ejecutar agy: ${proc.spawnError}`,
+          },
+        };
       }
 
       guardarLogsTurno(logsDir, logBase, proc.stdout, proc.stderr);
 
-      const salidaCrudo = parsearSalidaAgy(proc.stdout);
-      const salidaJson = esClaude ? normalizarSalidaClaude(salidaCrudo) : salidaCrudo;
+      let salidaCrudo = null;
+      let salidaJson = null;
+      let resumenOpencode = null;
+      if (esOpencode) {
+        const eventos = parsearEventosOpencode(proc.stdout);
+        resumenOpencode = resumirEventosOpencode(eventos);
+        salidaJson = normalizarSalidaOpencode(resumenOpencode, proc);
+        const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir });
+        for (const acceso of accesos) {
+          estadoCiclo.accesosFuera.push({ turno: logBase, ...acceso });
+        }
+        if (accesos.length > 0) {
+          log(
+            `r${ronda} ${rol}: ${accesos.length} acceso(s) fuera de la carpeta (${accesos
+              .map((a) => a.herramienta)
+              .join(', ')})`,
+          );
+        }
+      } else {
+        salidaCrudo = parsearSalidaAgy(proc.stdout);
+        salidaJson = esClaude ? normalizarSalidaClaude(salidaCrudo) : salidaCrudo;
+      }
+
       const consumoTurno = extraerConsumo({
         turno: logBase,
         rol: motorCfg,
@@ -1996,9 +3688,10 @@ export async function main() {
         salidaNormalizada: salidaJson,
         duracionMs: Date.now() - inicioTurno,
         costosPorSesion,
+        tokensOpencode: esOpencode ? resumenOpencode.tokens : null,
       });
       estadoCiclo.consumo.push(consumoTurno);
-      const negadas = consumoTurno.accionesNegadas ?? [];
+      const negadas = motorCfg.motor === 'agy' ? (consumoTurno.accionesNegadas ?? []) : [];
       if (negadas.length > 0) {
         log(`r${ronda} ${rol}: acciones negadas por agy: ${resumenAccionesNegadas(negadas)}`);
       }
@@ -2027,6 +3720,13 @@ export async function main() {
         sinCuotaMotor =
           (esError && (salidaCrudo.api_error_status === 429 || REGEX_CUOTA_CLAUDE.test(textoClaude))) ||
           (falloSinJson && REGEX_CUOTA_CLAUDE.test(textoClaude));
+      } else if (esOpencode) {
+        sinCuotaMotor = sinCuotaOpencode({
+          errores: resumenOpencode.errores,
+          texto: resumenOpencode.texto,
+          stderr: proc.stderr,
+          exitCode: proc.exitCode,
+        });
       } else {
         sinCuotaMotor =
           status !== 'SUCCESS' &&
@@ -2035,7 +3735,10 @@ export async function main() {
       }
       if (sinCuotaMotor) {
         log(`r${ronda} ${rol}: sin cuota`);
-        return { escalado: { codigo: 'SIN_CUOTA', motivo: `cuota agotada en turno del ${rol} (r${ronda})` } };
+        const motivo = esOpencode
+          ? `cuota de NaN/OpenCode agotada en turno del ${rol} (r${ronda})`
+          : `cuota agotada en turno del ${rol} (r${ronda})`;
+        return { escalado: { codigo: 'SIN_CUOTA', motivo } };
       }
 
       if (!esVerificador && status !== 'SUCCESS') {
@@ -2081,7 +3784,7 @@ export async function main() {
         }
       }
 
-      if (!esClaude && negadas.length > 0) {
+      if (motorCfg.motor === 'agy' && negadas.length > 0) {
         const motivo = `acciones negadas por agy en el turno del ${rol} (r${ronda}): ${resumenAccionesNegadas(negadas)}`;
         log(`ESCALADO PERMISO_NEGADO: ${motivo}`);
         return { escalado: { codigo: 'PERMISO_NEGADO', motivo } };
@@ -2238,7 +3941,19 @@ export async function main() {
 
       if (decision === 'APROBADO') {
         log(`r${k} prueba: ejecutando ${cfg.comandoPrueba}`);
-        const resPrueba = await ejecutarComandoPrueba(cfg.comandoPrueba, cfg.repo, cfg.timeoutMinutos);
+        const inicioPrueba = Date.now();
+        const observadorPrueba = iniciarObservadorProcesos(resolverPollProcesosMs());
+        let resPrueba;
+        try {
+          resPrueba = await ejecutarComandoPrueba(cfg.comandoPrueba, cfg.repo, cfg.timeoutMinutos);
+        } finally {
+          await cerrarProcesosDeTurno({
+            observador: observadorPrueba,
+            raizPid: resPrueba?.pid ?? null,
+            desdeMs: inicioPrueba,
+            turno: `r${k}-prueba`,
+          });
+        }
         fs.mkdirSync(logsDir, { recursive: true });
         const logRel = `logs/r${k}-prueba.log`;
         fs.writeFileSync(path.join(bloqueDir, logRel), resPrueba.salida, 'utf8');

@@ -138,6 +138,7 @@ function correr(env, { agy = [], claude = [], usos, extraEnv = {} }) {
       CICLO_ESTADO_CUOTA: env.estado,
       CICLO_AHORA_MS: String(AHORA),
       CICLO_POLL_CUOTA_MS: '50',
+      CICLO_PROCESOS_CMD: 'ninguno',
       ...(usos ? { AGY_FALSO_USAGE: usoPath } : {}),
       ...extraEnv,
     },
@@ -306,7 +307,14 @@ describe('V-C5/C7 flujo con respaldo', () => {
     assert.deepEqual(r.resultado.modelos, { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@high' });
     assert.ok(r.stderr.includes('uso el par de respaldo: cuota semanal de Gemini en 10 %, dentro de la reserva de 15 % para revisar PR'));
     const claves = Object.keys(r.resultado);
-    assert.deepEqual(claves.slice(-4), ['modelos', 'parUsado', 'presupuestoGemini', 'permisosAgy']);
+    assert.deepEqual(claves.slice(-6), [
+      'parUsado',
+      'presupuestoGemini',
+      'permisosAgy',
+      'accesosFuera',
+      'procesosCerrados',
+      'cupoNan',
+    ]);
     assert.equal(r.resultado.presupuestoGemini.disponible < 0, true);
     // estado guardado en carpeta anidada creada por el script
     assert.ok(fs.existsSync(env.estado));
@@ -383,7 +391,7 @@ describe('V-C4/C8 modo --presupuesto', () => {
     fs.cpSync(path.join(RAIZ_SKILL, 'plantillas'), path.join(copia, 'plantillas'), { recursive: true });
     const usoPath = path.join(copia, 'usage.json');
     fs.writeFileSync(usoPath, JSON.stringify([usage({ semanal: 0.55 })]));
-    const envProc = { ...process.env, CICLO_AGY: RUTA_AGY_FALSO, AGY_FALSO_USAGE: usoPath, CICLO_AHORA_MS: String(AHORA) };
+    const envProc = { ...process.env, CICLO_AGY: RUTA_AGY_FALSO, AGY_FALSO_USAGE: usoPath, CICLO_AHORA_MS: String(AHORA), CICLO_CUPO_NAN: path.join(copia, 'estado', 'cupo-nan.json') };
     delete envProc.CICLO_ESTADO_CUOTA;
     const leerEstadoReal = () => { const r = path.join(RAIZ_SKILL, 'estado', 'cuota-gemini.json'); return fs.existsSync(r) ? fs.readFileSync(r, 'utf8') : null; };
     const estadoRealAntes = leerEstadoReal();
@@ -415,7 +423,7 @@ describe('V-C4/C8 modo --presupuesto', () => {
     const res = spawnSync(process.execPath, [RUTA_CICLO, '--presupuesto'], {
       encoding: 'utf8',
       windowsHide: true,
-      env: { ...process.env, CICLO_AGY: RUTA_AGY_FALSO, AGY_FALSO_USAGE: usoPath, CICLO_ESTADO_CUOTA: ruta, CICLO_AHORA_MS: String(AHORA) },
+      env: { ...process.env, CICLO_AGY: RUTA_AGY_FALSO, AGY_FALSO_USAGE: usoPath, CICLO_ESTADO_CUOTA: ruta, CICLO_AHORA_MS: String(AHORA), CICLO_CUPO_NAN: path.join(tmp, 'sin-cupo-nan.json') },
     });
     assert.equal(res.status, 0, res.stderr);
     const salida = JSON.parse(res.stdout);
@@ -432,6 +440,7 @@ describe('V-C4/C8 modo --presupuesto', () => {
       'disponible',
       'usarRespaldo',
       'motivo',
+      'cupoNan',
     ]);
     assert.equal(salida.cincoHoras, 0.5);
     assert.equal(salida.motivo, 'presupuesto diario de Gemini: gastado hoy 0 %, reservado 0 % y este bloque 2 % de 10 %');
@@ -444,12 +453,13 @@ describe('V-C4/C8 modo --presupuesto', () => {
     const res = spawnSync(process.execPath, [RUTA_CICLO, '--presupuesto'], {
       encoding: 'utf8',
       windowsHide: true,
-      env: { ...process.env, CICLO_AGY: path.join(tmp, 'no-existe.mjs'), CICLO_ESTADO_CUOTA: path.join(tmp, 'e.json') },
+      env: { ...process.env, CICLO_AGY: path.join(tmp, 'no-existe.mjs'), CICLO_ESTADO_CUOTA: path.join(tmp, 'e.json'), CICLO_CUPO_NAN: path.join(tmp, 'sin-cupo-nan.json') },
     });
     assert.equal(res.status, 1, res.stdout + res.stderr);
     const salida = JSON.parse(res.stdout);
-    assert.deepEqual(Object.keys(salida), ['error']);
+    assert.deepEqual(Object.keys(salida), ['error', 'cupoNan']);
     assert.equal(typeof salida.error, 'string');
+    assert.deepEqual(Object.keys(salida.cupoNan), ['error']);
     assert.equal(fs.existsSync(path.join(tmp, 'e.json')), false);
   });
 });
