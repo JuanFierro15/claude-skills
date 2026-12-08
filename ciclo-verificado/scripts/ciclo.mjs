@@ -2435,8 +2435,17 @@ const RE_ASIGNACION = /^[A-Za-z_][A-Za-z0-9_]*=(.*)$/;
 // Si el segmento es un cambio de carpeta, devuelve la carpeta; `sin-carpeta`
 // y `opaca` marcan, `ninguno` es `cd -`.
 function cambioDeCarpeta(texto) {
-  const palabras = palabrasSinRedirecciones(texto).map(limpiarPalabraDeComando);
+  // `crudas` guarda las barras: `cd "C:\a\b"` es una ruta de Windows.
+  const crudas = palabrasSinRedirecciones(texto).map((palabra) => palabra.replace(/["']/g, ''));
+  const palabras = crudas.map(limpiarPalabraDeComando);
+  // `(cd ..`, `{ cd ..` y `$(cd ..` siguen siendo un `cd`.
+  const apertura = /^(?:\$\(|[({\u0060])+/;
   let i = 0;
+  while (i < palabras.length && palabras[i].replace(apertura, '') === '') i += 1;
+  if (i < palabras.length) {
+    palabras[i] = palabras[i].replace(apertura, '');
+    crudas[i] = crudas[i].replace(apertura, '');
+  }
   while (
     i < palabras.length &&
     (palabras[i] === 'builtin' || palabras[i] === 'command' || RE_ASIGNACION.test(palabras[i]))
@@ -2446,16 +2455,19 @@ function cambioDeCarpeta(texto) {
   const orden = palabras[i];
   if (orden !== 'cd' && orden !== 'pushd') return null;
   const argumentos = palabras.slice(i + 1);
-  const carpeta = argumentos.find((palabra) => !palabra.startsWith('-'));
-  if (carpeta === undefined) {
+  const indice = argumentos.findIndex((palabra) => !palabra.startsWith('-'));
+  if (indice === -1) {
     // `cd` sin carpeta (o `cd --`) va a la carpeta personal, fuera del
     // repositorio. `cd -` no se marca por si solo y no agrega base.
     return argumentos.includes('-') ? { tipo: 'ninguno' } : { tipo: 'sin-carpeta' };
   }
   // Con `$` o acento grave (`cd $HOME`, `cd $(pwd)`) el destino no se
   // puede saber.
-  if (/[$\u0060]/.test(carpeta)) return { tipo: 'opaca' };
-  return { tipo: 'carpeta', carpeta };
+  const carpeta = argumentos[indice];
+  const cruda = crudas[i + 1 + indice];
+  if (/[$\u0060]/.test(carpeta) || /[$\u0060]/.test(cruda)) return { tipo: 'opaca' };
+  // Las dos lecturas de la carpeta: la de bash y la de Windows.
+  return { tipo: 'carpeta', carpetas: [...new Set([carpeta, cruda])] };
 }
 
 // Cada base es una carpeta donde puede correr el segmento. Las rutas se leen
@@ -2475,6 +2487,7 @@ function comandoSaleDelRepo(comando, alcance, base) {
     if (variantes === null) return true;
     const revisar = (candidata) => {
       if (!candidata || candidata === '/dev/null') return false;
+      if (esOpcionWindowsConDobleBarra(candidata)) return false;
       if (esTildeOpaca(candidata)) return true;
       if (!pareceRutaAbsoluta(candidata) && !tieneSegmentoPadre(candidata)) return false;
       return fuera(candidata, baseUsada);
@@ -2502,6 +2515,9 @@ function comandoSaleDelRepo(comando, alcance, base) {
       let token = tokens[i];
       if (esOpcionWindowsConDobleBarra(token)) continue;
       if (i > 0 && tokens[i - 1] === '-C') {
+        // Lo que sigue a `-C` siempre es una carpeta: se revisa aunque no
+        // parezca ruta (`\otra`, `D:otro`).
+        if (basesUsadas.some((baseUsada) => fuera(token, baseUsada))) return true;
         if (enAlgunaBase(token)) return true;
         continue;
       }
@@ -2537,9 +2553,11 @@ function comandoSaleDelRepo(comando, alcance, base) {
     if (cambio.tipo === 'sin-carpeta' || cambio.tipo === 'opaca') return true;
     const nuevas = [];
     for (const baseActual of bases) {
-      const absoluta = rutaDesdeToken(cambio.carpeta, baseActual);
-      if (absoluta === null || !rutaPermitida(absoluta, alcance)) return true;
-      nuevas.push(absoluta);
+      for (const carpeta of cambio.carpetas) {
+        const absoluta = rutaDesdeToken(carpeta, baseActual);
+        if (absoluta === null || !rutaPermitida(absoluta, alcance)) return true;
+        nuevas.push(absoluta);
+      }
     }
     for (const nueva of nuevas) agregarBase(nueva);
     if (bases.length > MAX_BASES_COMANDO) return true;

@@ -158,9 +158,9 @@ describe('verificador o9: rompimientos propios', () => {
     assert.equal(accesos.length, 1);
   });
 
-  // El separador `&&` pegado no separa nada; el `..` que sale de la base de
-  // siempre se marca.
-  test('el && pegado no separa y la salida con ../../ se marca', () => {
+  // El `&&` pegado tambien separa; el `..` de la segunda parte que sale de
+  // la base de siempre se marca.
+  test('con el && pegado, la salida con ../../ de la segunda parte se marca', () => {
     assert.deepEqual(comandos({ command: 'cd sub&&cat x.txt' }), []);
     assert.equal(comandos({ command: 'cd sub&&cat ../../secreto.txt' }).length, 1);
   });

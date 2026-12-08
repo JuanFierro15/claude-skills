@@ -6400,7 +6400,7 @@ describe('PR4: auditoria de comandos de OpenCode', () => {
     });
   }
 
-  test('C8: sin seguimiento, el cd no quita la base de siempre y las rutas se leen desde todas las bases', () => {
+  test('C8: sin seguimiento, el cd no quita la base de siempre: las rutas que salen de ella se marcan', () => {
     const registrados = [
       'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
       'pushd sub && cat ../x.txt',
@@ -6674,6 +6674,31 @@ describe('o10: la auditoria de comandos no sigue el cd', () => {
     registra('C5', comando(command));
   }
   noRegistra('C5', comando('cd sub && echo $PATH'));
+
+  // Detalles de la revision: -C con rutas de Windows, cd dentro de un
+  // subshell o grupo, carpeta de Windows entre comillas y //X en un valor.
+  for (const command of [
+    "git -C '\\otra' status",
+    'git -C C:.. status',
+    'git -C D:otro status',
+    '(cd && cat .ssh/id_rsa)',
+    '{ cd; cat .ssh/id_rsa; }',
+    '$(cd; cat .ssh/id_rsa)',
+    '(cd C:/trabajo/bloques/b && true; cat ../repo/secreto.txt)',
+    'cd "C:\\trabajo\\bloques\\b" && true; cat ../repo/secreto.txt',
+    'X=//servidor/compartido/x node a.js',
+  ]) {
+    registra('detalles r5', comando(command));
+  }
+  for (const command of [
+    'git -C sub status',
+    'cd "C:\\trabajo\\repo\\sub" && cat x.txt',
+    'MSYS2_ARG_CONV_EXCL=//FI node a.js',
+    '(cd sub && npm test)',
+    'echo {a,b}',
+  ]) {
+    noRegistra('detalles r5', comando(command));
+  }
 
   // C6: lo que se marcaba leyendo todas las rutas desde la base de siempre
   // sigue marcandose con las bases acumuladas.

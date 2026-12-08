@@ -382,7 +382,7 @@ describe('o10 verificador: TEXTO_TERMINAL_OPENCODE en los turnos', () => {
     }
   });
 
-  test('agy y Claude Code no llevan el texto', (t) => {
+  test('Claude Code no lleva el texto', (t) => {
     const env = crearEntorno(t);
     fs.writeFileSync(
       path.join(env.bloque, 'ciclo.json'),
