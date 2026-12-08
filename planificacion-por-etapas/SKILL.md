@@ -81,7 +81,7 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    ```
 
    - El script lanza al implementador y al verificador con `[MODO EJECUTOR]` y el modelo fijado: OpenCode con `--auto` (y el `AGENTS.md` de ejecutor), Claude Code con `--permission-mode auto` y agy con `--mode accept-edits`. Nunca `--dangerously-skip-permissions` sin que Juan lo autorice.
-   - Los modelos y el reparto de cuota los fija el `CLAUDE.md` global. `ciclo.json` siempre lleva `respaldo`: el script elige el par según el cupo de NaN (el respaldo, si a un modelo le queda menos del margen).
+   - Los modelos y el reparto de cuota los fija el `CLAUDE.md` global. `ciclo.json` siempre lleva `respaldo`: el script elige el par según el cupo de NaN (el respaldo, si a un modelo le queda menos del margen). Quien no tiene NaN usa el par de agy con Sonnet ("Sin NaN" en la skill `ciclo-verificado`).
    - Si hay que lanzar agy a mano fuera del ciclo (revisar un PR, por ejemplo), el prompt corto va sin tildes ni comillas internas y apunta a un archivo UTF-8. Nunca pasar el contenido con `$(cat ...)` ni `$(Get-Content ... -Raw)`: PowerShell 5.1 parte el argumento en las comillas y daña las tildes.
 
    Ciclos de una misma ola en paralelo según la memoria libre (500 MB por agente; cada ciclo ocupa uno a la vez). Ciclos en paralelo sobre el mismo repositorio van cada uno en su worktree.

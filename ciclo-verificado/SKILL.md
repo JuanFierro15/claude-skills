@@ -86,6 +86,27 @@ Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
   bloques que diga. Si el par no usa modelos de NaN, el script no consulta
   el cupo. La regla global no cambia: aplica a lo que Juan pidió (hoy, esta
   etapa o un proyecto, y entonces va en el `CLAUDE.md` del proyecto).
+- **Sin NaN** (Miguel, o cualquiera que no tenga OpenCode con la key de
+  NaN): quien lanza no tiene NaN si no existe `estado/cupo-nan.json` en
+  esta skill. Su par sigue siendo el de antes del 07-12-2026: agy
+  implementa y Sonnet de Claude Code verifica.
+
+  | Bloque | Implementa (agy) | Verifica (Claude Code) | Respaldo, sin presupuesto de Gemini |
+  |---|---|---|---|
+  | Mecánico | `gemini-4-hydrogen-medium` | Sonnet `medium` | Sonnet `medium` implementa, Opus `medium` verifica |
+  | Normal | `gemini-4-hydrogen-high` | Sonnet `high` | Sonnet `high` implementa, Opus `high` verifica |
+  | Delicado | `gemini-4-neon-high` | Sonnet `high` | Sonnet `high` implementa, Opus `high` verifica |
+
+  - En `ciclo.json`, el implementador va como `{ "motor": "agy",
+    "modelo": "gemini-4-hydrogen-high" }` y el verificador como
+    `{ "motor": "claude", "modelo": "sonnet", "effort": "high" }`.
+  - Con `respaldo`, el script aplica el presupuesto diario de Gemini, no
+    el cupo de NaN (ver "Si un bloque usa agy" en la sección 2).
+  - Si el agy de quien lanza no corre en turbo (`always-proceed`), todo
+    bloque lleva `permisosAgy` (sección 2).
+  - Un bloque armado con OpenCode por error no se rompe: el script no
+    puede leer el cupo de NaN y corre el bloque entero con el respaldo.
+    Pero gasta solo Claude, y nada de Gemini.
 - **Lo que cuesta un bloque en NaN** es casi todo contexto reenviado: cada
   paso del agente vuelve a mandar la conversación, así que el costo es más o
   menos pasos × contexto, y la salida más el razonamiento no llega al 1 %. Por
@@ -117,7 +138,8 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   componentes) lleva además un criterio con el detector de impeccable
   (`~/.claude/skills/impeccable/scripts/impeccable`). No usa modelo: cuesta
   casi nada y atrapa lo que las pruebas no ven (contraste, texto gris sobre
-  color, tamaños). Desde el 07-12-2026.
+  color, tamaños). Desde el 07-12-2026. Si el detector no está instalado
+  (no existe esa ruta), el criterio no se pone.
 
   ```
   - Cn: `impeccable detect --json` sobre los archivos de interfaz que cambió
@@ -349,7 +371,11 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
 
 - En segundo plano, un proceso por bloque, envuelto en `con-limite` (ver
   "Procesos colgados" en el `CLAUDE.md` global): si el ciclo se corta, cierra
-  su árbol completo. Termina con código 0 (`APROBADO`), 1 (`ESCALADO`) o 2
+  su árbol completo. `con-limite` es del repo privado
+  `JuanFierro15/procesos`, clonado en `~/.claude/herramientas/procesos`.
+  Si no está, el ciclo se lanza directo (`node ".../ciclo.mjs"
+  <carpeta-del-bloque>`): el script igual cierra lo que deja cada turno,
+  pero si se corta el ciclo entero, sus hijos pueden quedar vivos. Termina con código 0 (`APROBADO`), 1 (`ESCALADO`) o 2
   (`ERROR` de configuración: no lanzó ningún agente).
 - Implementador y verificador se turnan, así que cada ciclo ocupa la memoria de
   un solo agente: lanzar tantos ciclos como permita la regla de memoria
@@ -503,13 +529,17 @@ bloque y los controles:
     | Implementaba | Siguiente par |
     |---|---|
     | DeepSeek `#high` (par principal) | Sonnet `high` implementa y Opus `high` verifica, en Claude Code |
+    | Hydrogen `medium` (sin NaN) | Hydrogen `high` con Sonnet `high` |
+    | Hydrogen `high` (sin NaN) | Neon `high` con Sonnet `high` |
+    | Neon `high` (sin NaN) | Opus `high` implementa y Sonnet `high` verifica, en Claude Code |
     | Sonnet `medium` (respaldo mecánico) | Sonnet `high` con Opus `high` |
     | Sonnet `high` | Opus `high` implementa y Sonnet `high` verifica, los dos en Claude Code |
     | Opus `high` | Lo toma el orquestador o se consulta a Juan |
 
     El escalón siguiente al de NaN ya es de Claude Code, así que no pasa por
     el cupo de NaN: en `ciclo.json` va como par principal, sin
-    `respaldo`.
+    `respaldo`. Sin NaN, un escalón con agy vuelve a pasar por el
+    presupuesto de Gemini; si no alcanza, el script usa el respaldo.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
     avisar a Juan.
