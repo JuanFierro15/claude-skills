@@ -39,7 +39,8 @@ planificacion/
 │       │       ├── resultado.json           resultado del ciclo
 │       │       ├── logs/                    salida de cada turno y de la prueba final
 │       │       ├── retoma.md                solo si hubo que relanzar
-│       │       └── instruccion-intento1.md  primer intento conservado
+│       │       ├── instruccion-intento1.md  primer intento conservado
+│       │       └── resultado-intento1.json  su resultado, antes de relanzar
 │       └── logs/           salida de gradle, builds y lo que no sea de un bloque
 ├── datos/                  SQL o archivos con datos reales (nunca al repositorio)
 └── herramientas/           scripts de apoyo y su venv
@@ -56,10 +57,12 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    - los bloques, con quién los hace, sus rutas y las olas;
    - la verificación, con los criterios de aceptación de cada bloque (skill
      `ciclo-verificado`, sección 1);
-   - los commits;
+   - los PR en que se parte la etapa, uno por tema y chicos para que la revisión de cada uno salga barata, con los bloques y los commits de cada uno;
    - una sección "Por aprobar".
 
-   **Rama propia:** antes del primer cambio, crear la rama de la etapa desde `main` (`feat/<nombre>` o `fix/<nombre>`) y anotarla en el plan. Nunca se escribe sobre `main`; la fusión la decide Juan. Si Juan pide trabajar directo sobre `main`, aconsejarle que no.
+   **Una rama por PR:** antes del primer cambio, crear la rama de cada PR del plan desde `main` (`feat/<nombre>`, `fix/<nombre>`, `docs/<nombre>` o `chore/<nombre>`). Si un PR depende de otro, su rama sale de la del anterior. Anotarlas en el plan. Nunca se escribe sobre `main`; la fusión la decide Juan. Si Juan pide trabajar directo sobre `main`, aconsejarle que no.
+
+   **Gasto de Claude al empezar:** pedirle a Juan que corra `/usage` y anotar en `PLAN.md` lo que queda en `cachedUsageUtilization` de `~/.claude.json`. Es la única lectura guardada: la siguiente la pisa.
 
    **Verificación que intenta romper el código:** la sección de verificación lista, además del caso feliz, los casos que pueden fallar: valores límite, el segundo y el último elemento (no solo el primero), repetir la acción, fallos de red, datos de otro usuario y otro rol. Las pruebas unitarias, la revisión en la app y las pruebas manuales deben cubrirlos.
 
@@ -89,12 +92,15 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    Ciclos de una misma ola en paralelo según la memoria libre (500 MB por agente; cada ciclo ocupa uno a la vez). Ciclos en paralelo sobre el mismo repositorio van cada uno en su worktree.
 5. **Revisar el resultado del ciclo.** Leer `resultado.json` de cada bloque, no el diff de cada ronda (el script ya controla `HEAD`, los archivos permitidos y la prueba final):
    - `APROBADO`: anotar veredicto y correcciones en `INDICE-BLOQUES.md`; arreglar los `detalles` baratos.
-   - `ESCALADO`: actuar según el `codigo` (skill `ciclo-verificado`, sección 5). Si `HEAD` cambió, parar y avisar.
+   - `ESCALADO`: actuar según el `codigo` (skill `ciclo-verificado`, sección 5). Si `HEAD` cambió, parar y avisar. Antes de relanzar un bloque, guardar su `resultado.json` como `resultado-intento1.json`: el ciclo nuevo lo pisa, y con él el consumo del intento.
 6. **Cerrar.**
    - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado. Las pruebas se lanzan con `con-limite` y la salida a un log, y Haiku lee el log y devuelve solo las fallas (regla "Ejecutar pruebas" del `CLAUDE.md` global).
    - Revisión dirigida (skill `ciclo-verificado`, sección 6): reportes de los ciclos, puntos donde se conectan los bloques, alto riesgo a fondo y lo que ningún criterio cubría. Probar en la app real cuando el cambio es visual.
-   - Hacer los commits como diga el plan, sin trailers, y push.
-   - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar.
+   - Hacer los commits como diga el plan, sin trailers, y push de cada rama, con su PR.
+   - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar. Cierra con una sección "Métricas del ciclo", para comparar etapas y decidir ajustes al flujo:
+     - por bloque: el par usado (`parUsado` y `modelos` de `resultado.json`), sus `correcciones` (aprobó en la ronda `r<correcciones>`) y los tokens de cada turno (`consumo[]`: `tokensEntrada`, `tokensCache`, `tokensSalida` y, en Claude Code, `costoUsd`). Si se relanzó, suma también los de `resultado-intento1.json`. Un bloque que escaló y resolvió el coordinador se anota así, sin ronda de aprobación;
+     - por PR: las rondas de revisión de Carbon y lo que gastó cada una de la semanal y del límite de 5 h de Gemini. `agy usage` solo da el valor del momento, así que en cada ronda se anota antes y después en `revision/carbon-pr<n>-r<k>.txt`. Los PR se revisan cuando Juan lo pide, a veces después de escribir el reporte: esta parte se completa cuando se revisan;
+     - por etapa: el gasto de Claude. Al cerrar, pedirle a Juan que corra `/usage` y anotar `cachedUsageUtilization` junto a la lectura del inicio, en `PLAN.md`. Si falta alguna de las dos, se anota que falta.
    - Cerrar la fila de la etapa en el README.
 7. **Reglas que cambian en la sesión:**
    - Si son del proyecto, se corrigen en su `CLAUDE.md`, `GEMINI.md`, `comun/base.md` y README a la vez, y se anotan en el reporte.
