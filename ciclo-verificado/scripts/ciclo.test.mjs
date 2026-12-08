@@ -29,6 +29,7 @@ import {
   parsearSalidaAgy,
   parsearSalidaOpencode,
   proximaRenovacionNan,
+  resolverComando,
   resolverPollProcesosMs,
   auditarAccesosOpencode,
   sinCuotaOpencode,
@@ -6758,5 +6759,436 @@ describe('PR4: log del par mixto con respaldo elegido por NaN', () => {
     assert.equal(res.resultado.parUsado, 'respaldo');
     assert.ok(res.stderr.includes('uso el par de respaldo: '), res.stderr);
     assert.equal(res.stderr.includes(SIN_RESPALDO_GEMINI), false, res.stderr);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// f3: rutas relativas de los motores y turnos que se caen sin salida
+// ---------------------------------------------------------------------------
+
+function conVariableEntorno(nombre, valor, fn) {
+  const previo = process.env[nombre];
+  if (valor === undefined) delete process.env[nombre];
+  else process.env[nombre] = valor;
+  try {
+    return fn();
+  } finally {
+    if (previo === undefined) delete process.env[nombre];
+    else process.env[nombre] = previo;
+  }
+}
+
+// Deja una copia del agente falso en <raiz>/lanzamiento-<nombre>/herramientas y
+// devuelve la carpeta y la ruta relativa con la que se invoca desde ahi.
+function prepararLanzamiento(env, nombre, rutaFalso) {
+  const carpeta = path.join(env.raiz, `lanzamiento-${nombre}`);
+  const relativa = path.join('herramientas', path.basename(rutaFalso));
+  const destino = path.join(carpeta, relativa);
+  fs.mkdirSync(path.dirname(destino), { recursive: true });
+  fs.copyFileSync(rutaFalso, destino);
+  return { carpeta, relativa };
+}
+
+const rutaLogTurno = (env, logBase, extension = '.err') =>
+  path.join(env.bloque, 'logs', `${logBase}${extension}`);
+
+function motivoSinSalida({ motor, codigo = 1, rol, ronda, linea, rutaLog }) {
+  return `${motor} termino con codigo ${codigo}, sin salida y sin cambios, en el turno del ${rol} (r${ronda}): ${linea}. Log: ${rutaLog}`;
+}
+
+describe('f3: rutas relativas de los motores y turnos que se caen sin salida', () => {
+  test('C1: CICLO_AGY relativo a la carpeta de lanzamiento corre agy desde el repo y aprueba', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl('src/app.js', 'ok\n'), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const { carpeta, relativa } = prepararLanzamiento(env, 'agy', RUTA_AGY_FALSO);
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_AGY: relativa }, { cwd: carpeta });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 2);
+    assert.equal(res.llamadas[0].cwd, env.repo);
+    assert.equal(fs.existsSync(path.join(env.repo, 'herramientas', 'agy-falso.mjs')), false);
+  });
+
+  test('C1: CICLO_CLAUDE relativo a la carpeta de lanzamiento corre el par de Claude Code y aprueba', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const escenarioClaude = path.join(env.raiz, 'claude-c1.json');
+    fs.writeFileSync(
+      escenarioClaude,
+      JSON.stringify([pasoClaudeImpl('ok\n'), pasoClaudeVerif(hacerVeredicto('APROBADO'))], null, 2),
+      'utf8',
+    );
+    const { carpeta, relativa } = prepararLanzamiento(env, 'claude', RUTA_CLAUDE_FALSO);
+    const res = ejecutarCiclo(
+      env.bloque,
+      env.escenario,
+      { CICLO_CLAUDE: relativa, CLAUDE_FALSO_ESCENARIO: escenarioClaude },
+      { cwd: carpeta },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    const llamadas = leerJsonl(`${escenarioClaude}.llamadas.jsonl`);
+    assert.equal(llamadas.length, 2);
+    assert.equal(llamadas[0].cwd, env.repo);
+  });
+
+  test('C1: CICLO_OPENCODE relativo a la carpeta de lanzamiento corre el par de OpenCode y aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const escenarioOpencode = path.join(env.raiz, 'opencode-c1.json');
+    fs.writeFileSync(
+      escenarioOpencode,
+      JSON.stringify([pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))], null, 2),
+      'utf8',
+    );
+    const { carpeta, relativa } = prepararLanzamiento(env, 'opencode', RUTA_OPENCODE_FALSO);
+    const res = ejecutarCiclo(
+      env.bloque,
+      env.escenario,
+      { CICLO_OPENCODE: relativa, OPENCODE_FALSO_ESCENARIO: escenarioOpencode },
+      { cwd: carpeta },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    const llamadas = leerJsonl(`${escenarioOpencode}.llamadas.jsonl`);
+    assert.equal(llamadas.length, 2);
+    assert.equal(llamadas[0].cwd, env.repo);
+  });
+
+  test('C2: una ruta relativa de CICLO_AGY que solo existe dentro del repo escala AGY_NO_DISPONIBLE sin llamar a agy', (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    const relativa = path.join('herramientas', 'agy-falso.mjs');
+    const dentroDelRepo = path.join(env.repo, relativa);
+    fs.mkdirSync(path.dirname(dentroDelRepo), { recursive: true });
+    fs.copyFileSync(RUTA_AGY_FALSO, dentroDelRepo);
+    const carpeta = path.join(env.raiz, 'lanzamiento-sin-agy');
+    fs.mkdirSync(carpeta, { recursive: true });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_AGY: relativa }, { cwd: carpeta });
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      `no se pudo ejecutar agy: CICLO_AGY apunta a un archivo inexistente: ${path.resolve(carpeta, relativa)}`,
+    );
+    assert.equal(res.llamadas.length, 0);
+  });
+
+  test('C3: resolverComando resuelve scripts y rutas contra el cwd y deja igual los nombres sueltos', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-resolver-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+
+    for (const extension of ['mjs', 'js', 'cjs']) {
+      const script = path.join(raiz, `motor.${extension}`);
+      fs.writeFileSync(script, 'console.log("ok");\n', 'utf8');
+      const relativa = path.relative(process.cwd(), script);
+      assert.deepEqual(
+        conVariableEntorno('CICLO_AGY', relativa, () => resolverComando('CICLO_AGY', 'agy', ['-p', 'hola'])),
+        { ok: true, cmd: process.execPath, args: [script, '-p', 'hola'] },
+        extension,
+      );
+    }
+
+    const ejecutable = path.join(raiz, 'motor.exe');
+    fs.writeFileSync(ejecutable, 'binario\n', 'utf8');
+    const relativaExe = path.relative(process.cwd(), ejecutable);
+    assert.deepEqual(conVariableEntorno('CICLO_AGY', relativaExe, () => resolverComando('CICLO_AGY', 'agy', ['-p'])), {
+      ok: true,
+      cmd: ejecutable,
+      args: ['-p'],
+    });
+
+    assert.deepEqual(conVariableEntorno('CICLO_AGY', 'agy', () => resolverComando('CICLO_AGY', 'agy', ['-p'])), {
+      ok: true,
+      cmd: 'agy',
+      args: ['-p'],
+    });
+
+    assert.deepEqual(conVariableEntorno('CICLO_AGY', undefined, () => resolverComando('CICLO_AGY', 'agy', ['-p'])), {
+      ok: true,
+      cmd: 'agy',
+      args: ['-p'],
+    });
+
+    const inexistente = path.join(raiz, 'no-existe.mjs');
+    const relativaInexistente = path.relative(process.cwd(), inexistente);
+    assert.deepEqual(
+      conVariableEntorno('CICLO_AGY', relativaInexistente, () => resolverComando('CICLO_AGY', 'agy', [])),
+      { ok: false, motivo: `CICLO_AGY apunta a un archivo inexistente: ${inexistente}` },
+    );
+  });
+
+  test('C4: agy implementador con codigo 1, sin salida y sin cambios escala AGY_NO_DISPONIBLE sin verificador', (t) => {
+    const env = crearEntorno(t, { pasos: [{ codigoSalida: 1, stderr: "Error: Cannot find module 'X'\n" }] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'implementador',
+        ronda: 0,
+        linea: "Error: Cannot find module 'X'",
+        rutaLog: rutaLogTurno(env, 'r0-implementador'),
+      }),
+    );
+    assert.equal(res.llamadas.length, 1);
+    assert.ok(fs.existsSync(rutaLogTurno(env, 'r0-implementador')));
+  });
+
+  test('C4: claude implementador con codigo 1, sin salida y sin cambios escala CLAUDE_NO_DISPONIBLE sin verificador', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const res = correrMixto(env, { claude: [{ codigoSalida: 1, stderr: "Error: Cannot find module 'X'\n" }] });
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'CLAUDE_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'claude',
+        rol: 'implementador',
+        ronda: 0,
+        linea: "Error: Cannot find module 'X'",
+        rutaLog: rutaLogTurno(env, 'r0-implementador'),
+      }),
+    );
+    assert.equal(res.llamadasClaude.length, 1);
+  });
+
+  test('C4: opencode implementador con codigo 1, sin eventos y sin cambios escala OPENCODE_NO_DISPONIBLE sin verificador', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, { opencode: [{ codigoSalida: 1, stderr: "Error: Cannot find module 'X'\n" }] });
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'OPENCODE_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'opencode',
+        rol: 'implementador',
+        ronda: 0,
+        linea: "Error: Cannot find module 'X'",
+        rutaLog: rutaLogTurno(env, 'r0-implementador'),
+      }),
+    );
+    assert.equal(res.llamadasOpencode.length, 1);
+  });
+
+  test('C5: agy verificador con codigo 1, sin salida y sin cambios escala en ese turno sin reintento', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [pasoImpl('src/app.js', 'ok\n'), { codigoSalida: 1, stderr: 'Error: murio el verificador\n' }],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'verificador',
+        ronda: 0,
+        linea: 'Error: murio el verificador',
+        rutaLog: rutaLogTurno(env, 'r0-verificador'),
+      }),
+    );
+    assert.equal(res.llamadas.length, 2);
+  });
+
+  test('C6: la linea del error es la primera con "error" sin distinguir mayusculas y sin espacios', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [{ codigoSalida: 1, stderr: '  arrancando  \n  Error: fallo de red  \nultima linea\n' }],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'implementador',
+        ronda: 0,
+        linea: 'Error: fallo de red',
+        rutaLog: rutaLogTurno(env, 'r0-implementador'),
+      }),
+    );
+  });
+
+  test('C6: sin linea con "error" toma la ultima linea no vacia del stderr', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [{ codigoSalida: 1, stderr: 'uno\ndos\n\n' }],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'implementador',
+        ronda: 0,
+        linea: 'dos',
+        rutaLog: rutaLogTurno(env, 'r0-implementador'),
+      }),
+    );
+  });
+
+  test('C6: con stderr vacio usa "sin stderr" y apunta al log .json', (t) => {
+    const env = crearEntorno(t, { pasos: [{ codigoSalida: 1 }] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'implementador',
+        ronda: 0,
+        linea: 'sin stderr',
+        rutaLog: rutaLogTurno(env, 'r0-implementador', '.json'),
+      }),
+    );
+    assert.ok(fs.existsSync(rutaLogTurno(env, 'r0-implementador', '.json')));
+    assert.equal(fs.existsSync(rutaLogTurno(env, 'r0-implementador', '.err')), false);
+  });
+
+  test('C6: una linea de 300 caracteres queda entera y una de 301 se corta a los primeros 300', (t) => {
+    const linea300 = `error${'x'.repeat(295)}`;
+    const linea301 = `ERROR: ${'y'.repeat(294)}`;
+    assert.equal(linea300.length, 300);
+    assert.equal(linea301.length, 301);
+
+    const env300 = crearEntorno(t, { pasos: [{ codigoSalida: 1, stderr: `${linea300}\n` }] });
+    const res300 = ejecutarCiclo(env300.bloque, env300.escenario);
+    assert.equal(
+      res300.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'implementador',
+        ronda: 0,
+        linea: linea300,
+        rutaLog: rutaLogTurno(env300, 'r0-implementador'),
+      }),
+    );
+
+    const env301 = crearEntorno(t, { pasos: [{ codigoSalida: 1, stderr: `${linea301}\n` }] });
+    const res301 = ejecutarCiclo(env301.bloque, env301.escenario);
+    assert.equal(
+      res301.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'implementador',
+        ronda: 0,
+        linea: linea301.slice(0, 300),
+        rutaLog: rutaLogTurno(env301, 'r0-implementador'),
+      }),
+    );
+  });
+
+  test('C7: agy implementador con codigo 1, sin salida y con cambios sigue a los controles y aprueba', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { escribir: { 'src/app.js': 'ok\n' }, codigoSalida: 1 },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 2);
+  });
+
+  test('C7: agy implementador con codigo 0, sin salida y sin cambios sigue a los controles y aprueba', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [{ codigoSalida: 0 }, pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 2);
+  });
+
+  test('C7: agy implementador con codigo 1, salida JSON y sin cambios sigue a los controles y aprueba', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        { salida: { conversation_id: 'ci-1', status: 'SUCCESS' }, codigoSalida: 1 },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 2);
+  });
+
+  test('C7: opencode implementador con codigo 1, con eventos JSON y sin cambios sigue a los controles y aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        { salida: [eventoTexto('ses-i0', 'listo'), eventoPaso('ses-i0')], codigoSalida: 1 },
+        pasoOpencodeVerif(hacerVeredicto('APROBADO')),
+      ],
+    });
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('C7: agy implementador con codigo 1, sin salida y stderr de cuota sigue escalando SIN_CUOTA', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [{ codigoSalida: 1, stderr: 'quota exceeded\n' }],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'SIN_CUOTA');
+    assert.equal(res.resultado.motivo, 'cuota agotada en turno del implementador (r0)');
+    assert.equal(res.llamadas.length, 1);
+  });
+
+  test('C8: ronda 0 con CAMBIOS y correccion del implementador sin salida escala en r1 sin reverificar', (t) => {
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const env = crearEntorno(t, {
+      pasos: [
+        pasoImpl('src/app.js', 'v0\n'),
+        pasoVerifAgy(r0),
+        { codigoSalida: 1, stderr: 'Error: se cayo la correccion\n' },
+      ],
+    });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(
+      res.resultado.motivo,
+      motivoSinSalida({
+        motor: 'agy',
+        rol: 'implementador',
+        ronda: 1,
+        linea: 'Error: se cayo la correccion',
+        rutaLog: rutaLogTurno(env, 'r1-implementador'),
+      }),
+    );
+    assert.equal(res.llamadas.length, 3);
   });
 });
