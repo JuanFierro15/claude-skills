@@ -1,4 +1,9 @@
 // Auditoria de accesos de OpenCode.
+// El analisis de `main` va copiado tal cual (segmentos, tokens, cambio de
+// carpeta, rutas y variantes): todo evento que informa `main` se informa
+// tambien aqui. Encima de eso, dos reglas leen el texto crudo del comando: una
+// variable lo informa como `variable` y la marca de escritura dice si la
+// llamada contiene alguna escritura.
 
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +23,11 @@ function rutaDentroDe(ruta, carpeta) {
 }
 
 function rutaPermitida(ruta, alcance) {
-  return rutaDentroDe(ruta, alcance.repo) || rutaDentroDe(ruta, alcance.bloqueDir);
+  return (
+    rutaDentroDe(ruta, alcance.repo) ||
+    rutaDentroDe(ruta, alcance.bloqueDir) ||
+    (alcance.extra ?? []).some((carpeta) => rutaDentroDe(ruta, carpeta))
+  );
 }
 
 function pareceRutaAbsoluta(token) {
@@ -423,14 +432,162 @@ function detalleOpencode(input) {
   return texto.slice(0, 200);
 }
 
+// ---------------------------------------------------------------------------
+// Clasificacion: rutas del evento, regla del temporal, regla de variables y
+// marca de escritura. Todo evento que informa `main` se informa: la regla del
+// temporal solo cambia la clase y la de variables agrega la clase `variable`.
+// ---------------------------------------------------------------------------
+
+// true si el evento sale del alcance por sus rutas (sin contar web ni negado).
+// El llamador protege el caso sin `repo`, donde una ruta relativa no tiene base.
+function saleDelAlcance(herramienta, input, alcance) {
+  const esTerminal = herramienta === 'shell' || herramienta === 'bash';
+  const rutaFuera =
+    rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
+  const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
+  const base = (workdir && rutaDesdeToken(workdir, alcance.repo)) || alcance.repo;
+  const comandoFuera =
+    esTerminal && (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepo(input.command, alcance, base));
+  return Boolean(rutaFuera || comandoFuera);
+}
+
+// Seccion 1: una variable es `$` seguido de una letra, `_`, `{` o `(`;
+// `%NOMBRE%` (`%` + letra o `_` + letras, digitos o `_` + `%`); o un acento
+// grave. Se mira el texto crudo, con comillas y comentarios incluidos.
+const RE_VARIABLE = /\$[A-Za-z_{(]|%[A-Za-z_][A-Za-z0-9_]*%|\u0060/;
+
+function contieneVariable(comando) {
+  return typeof comando === 'string' && RE_VARIABLE.test(comando);
+}
+
+// Seccion 2: ordenes de escritura que cuentan como palabra, sin distinguir
+// mayusculas. Se permite `.exe` pegado al final.
+const NOMBRES_ESCRITURA = [
+  'mkdir',
+  'touch',
+  'rmdir',
+  'rm',
+  'tee',
+  'truncate',
+  'mv',
+  'cp',
+  'ln',
+  'install',
+  'del',
+  'erase',
+  'copy',
+  'move',
+  'xcopy',
+  'robocopy',
+  'md',
+  'rd',
+  'New-Item',
+  'Remove-Item',
+  'Copy-Item',
+  'Move-Item',
+  'Set-Content',
+  'Add-Content',
+  'Out-File',
+];
+
+// Una orden de escritura cuenta como palabra si antes hay un inicio de texto,
+// un espacio, `;`, `&`, `|`, `(`, `{`, un acento grave, una comilla o una
+// barra (`/usr/bin/mv`, `C:\Windows\System32\robocopy.exe`), y despues un fin
+// de texto, un espacio, `;`, `&`, `|`, `)`, un acento grave o una comilla.
+const RE_ORDEN_ESCRITURA = new RegExp(
+  `(?:^|[\\s;&|({\u0060"'/\\\\])(?:${NOMBRES_ESCRITURA.join('|')})(?:\\.exe)?(?=$|[\\s;&|)\u0060"'])`,
+  'i',
+);
+
+// `sed` como palabra; la opcion en sitio (`-i`, `-<letras>i<letras>` o
+// `--in-place`, con o sin sufijo de respaldo: `-i.bak`, `--in-place=.bak`) se
+// busca en la misma orden, antes de un salto de linea, `;`, `&` o `|`.
+const RE_SED = /(?:^|[\s;&|({\u0060"'])sed(?=$|[\s;&|)\u0060"'])/i;
+const RE_OPCION_SED_EN_SITIO =
+  /(?:^|[\s;&|({\u0060"'])(?:--in-place(?:=[^\s;&|)\u0060"']*)?|-[A-Za-z]*i[^\s;&|)\u0060"']*)(?=$|[\s;&|)\u0060"'])/;
+
+function sedEscribeEnSitio(comando) {
+  // Cada `sed` se revisa en su propia orden: una opcion `-i` de otra orden no
+  // cuenta, y un `sed` posterior con `-i` si.
+  const buscar = new RegExp(RE_SED.source, 'gi');
+  let sed = buscar.exec(comando);
+  while (sed !== null) {
+    const resto = comando.slice(sed.index + sed[0].length);
+    const fin = resto.search(/[\n;&|]/);
+    const orden = fin === -1 ? resto : resto.slice(0, fin);
+    if (RE_OPCION_SED_EN_SITIO.test(orden)) return true;
+    sed = buscar.exec(comando);
+  }
+  return false;
+}
+
+// Redireccion de salida `>`, `>>`, `>|`, `&>` o `N>`: no cuenta si forma
+// parte de `=>`, `->` o `<>`, si va seguida de `&` (`2>&1`) o si el destino es
+// `/dev/null` o `nul`.
+const RE_FIN_DESTINO = /[\s;&|]/;
+const DESTINOS_NULOS = new Set(['/dev/null', 'nul']);
+
+function tieneRedireccionDeSalida(comando) {
+  for (let i = 0; i < comando.length; i += 1) {
+    if (comando[i] !== '>') continue;
+    const anterior = i > 0 ? comando[i - 1] : '';
+    if (anterior === '=' || anterior === '-' || anterior === '<') continue;
+    let j = i + 1;
+    if (comando[j] === '>' || comando[j] === '|') j += 1;
+    if (comando[j] === '&') continue;
+    let k = j;
+    while (k < comando.length && (comando[k] === ' ' || comando[k] === '\t')) k += 1;
+    let destino = '';
+    while (k < comando.length && !RE_FIN_DESTINO.test(comando[k])) {
+      destino += comando[k];
+      k += 1;
+    }
+    destino = destino.replace(/^["']+|["']+$/g, '');
+    if (DESTINOS_NULOS.has(destino.toLowerCase())) continue;
+    return true;
+  }
+  return false;
+}
+
+const HERRAMIENTAS_ESCRITURA = new Set(['write', 'edit', 'patch', 'multiedit']);
+
+// Marca de escritura: las herramientas de escritura siempre; la terminal si su
+// texto crudo tiene una orden de escritura, un `sed` en sitio o una
+// redireccion de salida. No depende del alcance ni de los `cd`.
+function esEscritura(herramienta, input) {
+  if (HERRAMIENTAS_ESCRITURA.has(herramienta)) return true;
+  if (herramienta !== 'shell' && herramienta !== 'bash') return false;
+  const comando = input.command;
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  if (RE_ORDEN_ESCRITURA.test(comando)) return true;
+  if (sedEscribeEnSitio(comando)) return true;
+  return tieneRedireccionDeSalida(comando);
+}
+
+// Una carpeta temporal sirve solo si es absoluta y no es la raiz de una unidad.
+function temporalValido(carpeta) {
+  if (typeof carpeta !== 'string' || carpeta.trim().length === 0) return false;
+  const ruta = carpeta.trim().replace(/\\/g, '/');
+  if (!/^[A-Za-z]:[\\/]/.test(ruta) && !ruta.startsWith('/')) return false;
+  const sinBarraFinal = ruta.replace(/\/+$/, '');
+  return sinBarraFinal !== '' && !/^[A-Za-z]:$/.test(sinBarraFinal);
+}
+
 /**
  * Audita los tool_use de la salida de opencode: web, rutas fuera del repo y de
  * la carpeta del bloque, comandos de terminal que salen y permisos negados.
+ * Cada acceso se clasifica como `fuera`, `temporal`, `negado` o `variable`, y
+ * dice si la llamada contiene alguna escritura.
  */
-export function auditarAccesosOpencode(eventos, { repo, bloqueDir } = {}) {
+export function auditarAccesosOpencode(eventos, { repo, bloqueDir, temporales = [] } = {}) {
   const accesos = [];
   if (!Array.isArray(eventos)) return accesos;
+  const extra = (Array.isArray(temporales) ? temporales : []).filter(temporalValido);
   const alcance = { repo, bloqueDir };
+  const alcanceExtra = { repo, bloqueDir, extra };
+  // Sin `repo` de texto no hay base para rutas relativas: la regla del
+  // temporal no se aplica y lo que se informa por rutas sale `fuera`.
+  const tieneRepo = typeof repo === 'string' && repo.trim().length > 0;
   for (const evento of eventos) {
     if (!esObjetoPlano(evento)) continue;
     const part = esObjetoPlano(evento.part) ? evento.part : null;
@@ -444,15 +601,29 @@ export function auditarAccesosOpencode(eventos, { repo, bloqueDir } = {}) {
     const negado = /permission denied/i.test(error);
     const esWeb = herramienta === 'webfetch' || herramienta === 'websearch';
     const esTerminal = herramienta === 'shell' || herramienta === 'bash';
-    const rutaFuera =
-      rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
-    const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
-    const base = (workdir && rutaDesdeToken(workdir, repo)) || repo;
-    const comandoFuera =
-      esTerminal && (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepo(input.command, alcance, base));
-    if (esWeb || rutaFuera || comandoFuera || negado) {
-      accesos.push({ herramienta, detalle, negado });
-    }
+    // Sin base (evento sin `repo`) una ruta relativa no se puede resolver: se
+    // informa como fuera en lugar de lanzar.
+    const saleSeguro = (alcanceUsado) => {
+      try {
+        return saleDelAlcance(herramienta, input, alcanceUsado);
+      } catch {
+        return true;
+      }
+    };
+    const saleBase = saleSeguro(alcance);
+    const informaMain = esWeb || saleBase || negado;
+    // Una variable en el texto crudo del comando informa el evento como
+    // `variable` aunque `main` no lo informe.
+    const variable = esTerminal && contieneVariable(input.command);
+    if (!informaMain && !variable) continue;
+    const saleConTemporales = tieneRepo ? saleSeguro(alcanceExtra) : saleBase;
+    const escritura = esEscritura(herramienta, input);
+    let clase;
+    if (esWeb || saleConTemporales) clase = 'fuera';
+    else if (saleBase) clase = 'temporal';
+    else if (negado) clase = 'negado';
+    else clase = 'variable';
+    accesos.push({ herramienta, detalle, negado, escritura, clase });
   }
   return accesos;
 }

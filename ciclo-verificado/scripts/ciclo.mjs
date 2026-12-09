@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje } from './lib/comun.mjs';
@@ -110,6 +111,9 @@ export async function main() {
       presupuestoGemini: null,
       permisosAgy: null,
       accesosFuera: [],
+      accesosTemporal: [],
+      accesosNegados: [],
+      accesosVariable: [],
       procesosCerrados: [],
       cupoNan: null,
     };
@@ -142,9 +146,14 @@ export async function main() {
     presupuestoGemini: null,
     permisosAgy: leerRutaPermisosAgy(bloqueDir),
     accesosFuera: [],
+    accesosTemporal: [],
+    accesosNegados: [],
+    accesosVariable: [],
     procesosCerrados: [],
     cupoNan: null,
   };
+
+  let usoOpencode = false;
 
   let usaAgy = false;
   let reservaActiva = false;
@@ -173,6 +182,9 @@ export async function main() {
     presupuestoGemini: estadoCiclo.presupuestoGemini,
     permisosAgy: estadoCiclo.permisosAgy,
     accesosFuera: estadoCiclo.accesosFuera,
+    accesosTemporal: estadoCiclo.accesosTemporal,
+    accesosNegados: estadoCiclo.accesosNegados,
+    accesosVariable: estadoCiclo.accesosVariable,
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
   });
@@ -197,6 +209,15 @@ export async function main() {
         estadoCiclo.cuotaFin = fraccionesGemini(await leerCuotaAgy('gemini'));
       } catch {
         estadoCiclo.cuotaFin = null;
+      }
+    }
+    if (usoOpencode) {
+      const escriturasFuera = estadoCiclo.accesosFuera.filter((acceso) => acceso.escritura);
+      log(
+        `auditoria: accesos fuera ${estadoCiclo.accesosFuera.length} (${escriturasFuera.length} escrituras), temporal ${estadoCiclo.accesosTemporal.length}, negados dentro ${estadoCiclo.accesosNegados.length}, con variable ${estadoCiclo.accesosVariable.length}`,
+      );
+      for (const acceso of escriturasFuera) {
+        log(`auditoria: fuera con escritura en ${acceso.turno} (${acceso.herramienta}): ${acceso.detalle}`);
       }
     }
     const res = construirResultado(estado, codigo, motivo);
@@ -547,19 +568,29 @@ export async function main() {
       let resumenOpencode = null;
       let eventosOpencode = [];
       if (esOpencode) {
+        usoOpencode = true;
         const eventos = parsearEventosOpencode(proc.stdout);
         eventosOpencode = eventos;
         resumenOpencode = resumirEventosOpencode(eventos);
         salidaJson = normalizarSalidaOpencode(resumenOpencode, proc);
-        const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir });
+        const temporales =
+          process.env.CICLO_TEMPORALES !== undefined
+            ? process.env.CICLO_TEMPORALES.split(path.delimiter).filter((carpeta) => carpeta.length > 0)
+            : [os.tmpdir(), path.join(os.homedir(), '.local', 'share', 'opencode')];
+        const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir, temporales });
+        const porClase = { fuera: [], temporal: [], negado: [], variable: [] };
         for (const acceso of accesos) {
-          estadoCiclo.accesosFuera.push({ turno: logBase, ...acceso });
+          const { clase, ...resto } = acceso;
+          porClase[clase].push({ turno: logBase, ...resto });
         }
+        estadoCiclo.accesosFuera.push(...porClase.fuera);
+        estadoCiclo.accesosTemporal.push(...porClase.temporal);
+        estadoCiclo.accesosNegados.push(...porClase.negado);
+        estadoCiclo.accesosVariable.push(...porClase.variable);
         if (accesos.length > 0) {
+          const escrituras = porClase.fuera.filter((acceso) => acceso.escritura).length;
           log(
-            `r${ronda} ${rol}: ${accesos.length} acceso(s) fuera de la carpeta (${accesos
-              .map((a) => a.herramienta)
-              .join(', ')})`,
+            `r${ronda} ${rol}: accesos fuera ${porClase.fuera.length} (${escrituras} escrituras), temporal ${porClase.temporal.length}, negados dentro ${porClase.negado.length}, con variable ${porClase.variable.length}`,
           );
         }
       } else {

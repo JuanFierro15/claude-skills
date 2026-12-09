@@ -38,6 +38,7 @@ import {
   validarVeredicto,
   validarVeredictoParcial,
 } from './ciclo.mjs';
+import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
 
 const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_SKILL = path.resolve(DIR_SCRIPTS, '..');
@@ -1795,6 +1796,9 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'presupuestoGemini',
       'permisosAgy',
       'accesosFuera',
+      'accesosTemporal',
+      'accesosNegados',
+      'accesosVariable',
       'procesosCerrados',
       'cupoNan',
     ]);
@@ -4384,8 +4388,8 @@ describe('opencode: C10 auditarAccesosOpencode', () => {
       eventoHerramienta('s', 'websearch', { query: 'algo' }),
     ]);
     assert.deepEqual(accesos, [
-      { herramienta: 'webfetch', detalle: 'https://ejemplo.test/a', negado: false },
-      { herramienta: 'websearch', detalle: 'algo', negado: false },
+      { herramienta: 'webfetch', detalle: 'https://ejemplo.test/a', negado: false, escritura: false, clase: 'fuera' },
+      { herramienta: 'websearch', detalle: 'algo', negado: false, escritura: false, clase: 'fuera' },
     ]);
   });
 
@@ -4398,8 +4402,8 @@ describe('opencode: C10 auditarAccesosOpencode', () => {
       eventoHerramienta('s', 'read', { path: 'src/otro.js' }),
     ]);
     assert.deepEqual(accesos, [
-      { herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
-      { herramienta: 'edit', detalle: '../secreto.txt', negado: false },
+      { herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false, escritura: false, clase: 'fuera' },
+      { herramienta: 'edit', detalle: '../secreto.txt', negado: false, escritura: true, clase: 'fuera' },
     ]);
   });
 
@@ -4451,7 +4455,9 @@ describe('opencode: C10 auditarAccesosOpencode', () => {
     const accesos = auditar([
       eventoHerramienta('s', 'shell', { command: 'git push' }, { status: 'error', error: 'Permission denied: git push' }),
     ]);
-    assert.deepEqual(accesos, [{ herramienta: 'shell', detalle: 'git push', negado: true }]);
+    assert.deepEqual(accesos, [
+      { herramienta: 'shell', detalle: 'git push', negado: true, escritura: false, clase: 'negado' },
+    ]);
   });
 
   test('recorta el detalle a 200 caracteres e ignora eventos que no son herramientas', () => {
@@ -4776,10 +4782,18 @@ describe('opencode: C11 y C13f accesosFuera', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.resultado.estado, 'APROBADO');
     assert.deepEqual(res.resultado.accesosFuera, [
-      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false },
-      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true },
+      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false, escritura: false },
     ]);
-    assert.ok(res.stderr.includes('r0 implementador: 2 acceso(s) fuera de la carpeta'));
+    assert.deepEqual(res.resultado.accesosNegados, [
+      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true, escritura: false },
+    ]);
+    assert.deepEqual(res.resultado.accesosTemporal, []);
+    assert.deepEqual(res.resultado.accesosVariable, []);
+    assert.ok(
+      res.stderr.includes(
+        'r0 implementador: accesos fuera 1 (0 escrituras), temporal 0, negados dentro 1, con variable 0',
+      ),
+    );
   });
 
   test('accesosFuera queda vacio sin turnos opencode y en los resultados de ERROR', (t) => {
@@ -4787,6 +4801,9 @@ describe('opencode: C11 y C13f accesosFuera', () => {
     const resAgy = ejecutarCiclo(envAgy.bloque, envAgy.escenario);
     assert.equal(resAgy.status, 0);
     assert.deepEqual(resAgy.resultado.accesosFuera, []);
+    assert.deepEqual(resAgy.resultado.accesosTemporal, []);
+    assert.deepEqual(resAgy.resultado.accesosNegados, []);
+    assert.deepEqual(resAgy.resultado.accesosVariable, []);
 
     const envError = crearEntorno(t, {
       ciclo: cicloOpencode({ implementador: { motor: 'opencode', modelo: '' } }),
@@ -4795,6 +4812,1082 @@ describe('opencode: C11 y C13f accesosFuera', () => {
     const resError = correrOpencode(envError, { opencode: [] });
     assert.equal(resError.status, 2);
     assert.deepEqual(resError.resultado.accesosFuera, []);
+    assert.deepEqual(resError.resultado.accesosTemporal, []);
+    assert.deepEqual(resError.resultado.accesosNegados, []);
+    assert.deepEqual(resError.resultado.accesosVariable, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Auditoria clasificada: fuera, temporal y negado dentro del repo
+// ---------------------------------------------------------------------------
+
+describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas', () => {
+  const REPO = 'C:/Users/ana/Mis Proyectos/app';
+  const BLOQUE = 'C:/trabajo/bloques/auditoria-clasificada';
+  const TEMPORAL = 'C:/Users/ana/AppData/Local/Temp';
+  const ALCANCE = { repo: REPO, bloqueDir: BLOQUE, temporales: [TEMPORAL] };
+  const auditar = (eventos, alcance = ALCANCE) => auditarAccesosOpencode(eventos, alcance);
+  const auditarComando = (command, input = {}) =>
+    auditar([eventoHerramienta('s', 'bash', { command, ...input })]);
+
+  test('separa fuera, temporal y negado, y no informa lo que queda dentro', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta('s', 'read', { filePath: `${TEMPORAL}/log.txt` }),
+      eventoHerramienta('s', 'edit', { filePath: `${REPO}/src/a.js` }, {
+        status: 'error',
+        error: 'Permission denied: edit src/a.js',
+      }),
+      eventoHerramienta('s', 'read', { filePath: `${REPO}/src/a.js` }),
+      eventoHerramienta('s', 'shell', { command: 'cat src/a.js' }),
+    ]);
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.clase),
+      ['fuera', 'temporal', 'negado'],
+    );
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.negado),
+      [false, false, true],
+    );
+  });
+
+  test('un negado que toca fuera o temporal conserva su clase con negado true', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/x.txt' }, {
+        status: 'error',
+        error: 'Permission denied',
+      }),
+      eventoHerramienta('s', 'write', { filePath: `${TEMPORAL}/x.txt` }, {
+        status: 'error',
+        error: 'permission DENIED',
+      }),
+    ]);
+    assert.deepEqual(
+      accesos.map((acceso) => [acceso.clase, acceso.negado, acceso.escritura]),
+      [
+        ['fuera', true, false],
+        ['temporal', true, true],
+      ],
+    );
+  });
+
+  test('la peor clase de un comando manda: fuera sobre temporal y dentro', () => {
+    const mixed = auditarComando(`cat "${TEMPORAL}/a.log" ../../otra/x`, { workdir: REPO });
+    assert.deepEqual(
+      mixed.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+    const temporalYDentro = auditarComando(`cat "${TEMPORAL}/a.log" src/x.ts`, { workdir: REPO });
+    assert.deepEqual(
+      temporalYDentro.map((acceso) => acceso.clase),
+      ['temporal'],
+    );
+  });
+
+  test('una carpeta vecina no es temporal y el repo dentro del temporal no cuenta como temporal', () => {
+    const vecino = auditar([eventoHerramienta('s', 'read', { filePath: 'C:/Users/ana/AppData/Local/Temp2/x' })]);
+    assert.deepEqual(vecino.map((acceso) => acceso.clase), ['fuera']);
+    const repoEnTemporal = auditarAccesosOpencode(
+      [eventoHerramienta('s', 'read', { filePath: 'C:/Temp/repo/src/a.js' })],
+      { repo: 'C:/Temp/repo', bloqueDir: 'C:/Temp/bloques/b', temporales: ['C:/Temp'] },
+    );
+    assert.deepEqual(repoEnTemporal, []);
+  });
+
+  test('marca escritura en write/edit/patch/multiedit y no en read', () => {
+    const accesos = auditar([
+      eventoHerramienta('s', 'write', { filePath: 'C:/otra/a.txt' }),
+      eventoHerramienta('s', 'edit', { path: 'C:/otra/b.txt' }),
+      eventoHerramienta('s', 'patch', { filePath: 'C:/otra/c.txt' }),
+      eventoHerramienta('s', 'multiedit', { path: 'C:/otra/d.txt' }),
+      eventoHerramienta('s', 'read', { filePath: 'C:/otra/e.txt' }),
+      // La marca no depende del alcance: un write dentro tambien escribe.
+      eventoHerramienta('s', 'write', { filePath: `${REPO}/src/a.js` }, {
+        status: 'error',
+        error: 'Permission denied',
+      }),
+    ]);
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.escritura),
+      [true, true, true, true, false, true],
+    );
+  });
+
+  test('la marca de escritura es una propiedad del texto', () => {
+    const casos = [
+      ['cp a.txt b.txt', true],
+      ['mkdir -p dist && echo ok', true],
+      ['echo x > salida.txt', true],
+      ['echo x >| a', true],
+      ['npm test &> log.txt', true],
+      ['sed -i s/a/b/ a.txt', true],
+      ['sed -ri s/a/b/ a.txt', true],
+      ['case x in a) cp a b ;; esac', true],
+      ['echo `rm a`', true],
+      ['cat <(cp a b)', true],
+      ['f() { rm a; }', true],
+      ['Remove-Item a.txt', true],
+      ['powershell -Command "New-Item x"', true],
+      ['echo "rm"', true],
+      ['ls -la', false],
+      ['cat a.txt', false],
+      ['node -e "a.map(x=>x)"', false],
+      ['npm test 2>&1', false],
+      ['npm test > /dev/null', false],
+      ['dir > nul', false],
+      ['sed s/a/b/ a.txt', false],
+      ['grep -rn copia src', false],
+      ['echo perform', false],
+      ['git commit -m x', false],
+    ];
+    const alcances = [
+      { repo: REPO_CMD, bloqueDir: 'C:/trabajo/bloques/b', temporales: [] },
+      { repo: REPO, bloqueDir: 'C:/Users/ana/plan/Mis Bloques/b1', temporales: [] },
+      {
+        repo: REPO,
+        bloqueDir: 'C:/Users/ana/plan/Mis Bloques/b1',
+        temporales: ['C:/Users/ana/AppData/Local/Temp'],
+      },
+    ];
+    for (const [command, escritura] of casos) {
+      for (const alcance of alcances) {
+        // El negado solo fuerza a informar el evento: la marca sale del texto.
+        const accesos = auditarAccesosOpencode(
+          [
+            eventoHerramienta(
+              's',
+              'bash',
+              { command, workdir: alcance.repo },
+              { status: 'error', error: 'Permission denied' },
+            ),
+          ],
+          alcance,
+        );
+        assert.equal(accesos.length, 1, command);
+        assert.equal(accesos[0].escritura, escritura, command);
+      }
+    }
+  });
+
+  test('el sed en sitio no cruza de una orden a otra', () => {
+    const lee = auditarComando('sed -n 1p ../../a.txt ; echo -i', { workdir: REPO });
+    assert.deepEqual(lee.map((acceso) => acceso.escritura), [false]);
+    const escribe = auditarComando('sed -n 1p ../../a.txt ; sed -i s/a/b/ ../../a.txt', {
+      workdir: REPO,
+    });
+    assert.deepEqual(escribe.map((acceso) => acceso.escritura), [true]);
+  });
+
+  test('las variables van a su clase', () => {
+    const variables = [
+      ['echo $HOME', false],
+      ['cp a.txt $DEST', true],
+      ['echo ${X}', false],
+      ['echo $(pwd)', false],
+      ['echo `pwd`', false],
+      ['echo %USERPROFILE%', false],
+      ["echo '$HOME'", false],
+      ['echo ok # $HOME/x', false],
+      ['case x in a) cp a.txt $DEST ;; esac', true],
+      ['cat <(cp a.txt $DEST)', true],
+    ];
+    for (const [command, escritura] of variables) {
+      const accesos = auditarComando(command, { workdir: REPO });
+      assert.deepEqual(
+        accesos,
+        [{ herramienta: 'bash', detalle: command, negado: false, escritura, clase: 'variable' }],
+        command,
+      );
+    }
+    for (const command of ['echo $?', 'echo $1', 'echo 50%', 'ls']) {
+      assert.deepEqual(auditarComando(command, { workdir: REPO }), [], command);
+    }
+    const informada = auditarComando('cp a.txt ../../fuera.txt $DEST', { workdir: REPO });
+    assert.deepEqual(
+      informada.map((acceso) => [acceso.clase, acceso.escritura]),
+      [['fuera', true]],
+    );
+  });
+
+  test('el caso real de mkdir y mv desde el repo sale fuera con escritura', () => {
+    const command =
+      'mkdir -p "../../planificacion/etapas/x/bloques/y/salidas" && mv salidas/* "../../planificacion/etapas/x/bloques/y/salidas/"';
+    const accesos = auditarComando(command, { workdir: REPO });
+    assert.equal(accesos.length, 1);
+    assert.deepEqual(accesos[0], {
+      herramienta: 'bash',
+      detalle: command,
+      negado: false,
+      escritura: true,
+      clase: 'fuera',
+    });
+  });
+
+  test('una ruta con espacios del repo sin comillas sale fuera y entre comillas no se informa', () => {
+    const sinComillas = [
+      'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
+      'cat /c/Users/ana/Mis Proyectos/app/src/x.ts',
+    ];
+    for (const command of sinComillas) {
+      assert.deepEqual(
+        auditarComando(command, { workdir: REPO }).map((acceso) => acceso.clase),
+        ['fuera'],
+        command,
+      );
+    }
+    const entreComillas = auditarComando('cat "C:/Users/ana/Mis Proyectos/app/src/x.ts"', {
+      workdir: REPO,
+    });
+    assert.deepEqual(entreComillas, []);
+    // Lo que escribe se informa con su marca.
+    const escribe = auditarComando('sed -i "s/a/b/" C:/Users/ana/Mis Proyectos/app/src/x.ts', { workdir: REPO });
+    assert.deepEqual(
+      escribe.map((acceso) => [acceso.clase, acceso.escritura]),
+      [['fuera', true]],
+    );
+    // La raiz con barras invertidas tambien la corta bash en el espacio.
+    const barras = auditarComando('cat C:\\Users\\ana\\Mis Proyectos\\app\\src\\x.ts', { workdir: REPO });
+    assert.deepEqual(
+      barras.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+    const fuera = auditarComando('cat C:/Users/ana/Mis Proyectos/otra/x.ts', { workdir: REPO });
+    assert.deepEqual(
+      fuera.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+  });
+
+  test('una ruta sin comillas del temporal con espacios no se tacha y sale fuera', () => {
+    const temporalConEspacios = 'C:/Users/ana/AppData/Local/Temp Folder';
+    const accesos = auditarAccesosOpencode(
+      [eventoHerramienta('s', 'shell', { command: 'cat C:/Users/ana/AppData/Local/Temp Folder/x.log' })],
+      { repo: REPO, bloqueDir: BLOQUE, temporales: [temporalConEspacios] },
+    );
+    assert.deepEqual(
+      accesos.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+  });
+
+  test('no quita el cuerpo de un heredoc: lo que sale dentro o despues se informa', () => {
+    // El diseno nuevo no quita texto antes de analizar: el cuerpo de un heredoc
+    // se lee como parte del comando, asi que lo que sale no se esconde.
+    const conFuera = [
+      "cat <<'EOF'\ncat C:/otra/secreto.txt\nEOF\ncat src/x.txt",
+      "node - <<'EOF'\ncd ..\nEOF\ncat src/x.txt",
+      'cat <<-EOF\n\tcat C:/otra/secreto.txt\n\tEOF\ncat src/x.txt',
+      'cat <<EOF\ncat C:/otra/secreto.txt',
+    ];
+    for (const command of conFuera) {
+      const accesos = auditarComando(command);
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, 'fuera', command);
+    }
+    const fuera = auditarComando("cat <<'EOF'\nfoo\nEOF\ncat C:/otra/secreto.txt");
+    assert.deepEqual(
+      fuera.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+    const lanzamiento = auditarComando("cat C:/otra/a.txt <<'EOF'\nfoo\nEOF");
+    assert.deepEqual(
+      lanzamiento.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+  });
+
+  test('C15: la union de rutas con espacios no esconde palabras que salen', () => {
+    const casos = [
+      ['cp C:/Users/ana/Mis Proyectos/app/a.txt ../../fuera/', 'fuera', true],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt ../../otra/b.txt', 'fuera', false],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt ~/x', 'fuera', false],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt $HOME/x', 'fuera', false],
+      ['cat C:/Users/ana/Mis Proyectos/app/a.txt C:/Users/ana/AppData/Local/Temp/b.log', 'fuera', false],
+    ];
+    for (const [command, clase, escritura] of casos) {
+      const accesos = auditarComando(command, { workdir: REPO });
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, clase, command);
+      assert.equal(accesos[0].escritura, escritura, command);
+    }
+    const dentro = [
+      'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
+      'cat C:/Users/ana/Mis Proyectos/app/a b.txt',
+    ];
+    for (const command of dentro) {
+      assert.deepEqual(
+        auditarComando(command, { workdir: REPO }).map((acceso) => acceso.clase),
+        ['fuera'],
+        command,
+      );
+    }
+  });
+
+  test('C16: nada de lo que sigue a un heredoc queda oculto', () => {
+    const fuera = [
+      'node -e "const a = 1<<2"\ncat ../../secreto.txt',
+      'echo $((1<<3))\ncat ../../secreto.txt',
+      'echo "a <<EOF"\ncat ../../secreto.txt',
+      "node - <<'EOF'\ncat ../../x\nEOF",
+      'cat <<_FIN\n../../x\n_FIN',
+    ];
+    for (const command of fuera) {
+      const accesos = auditarComando(command, { workdir: REPO });
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, 'fuera', command);
+    }
+  });
+
+  test('resultado.json reparte los accesos por clase y el log lleva conteos y totales', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const impl = pasoOpencodeImpl();
+    impl.salida = [
+      eventoHerramienta('ses-i0', 'read', { filePath: 'C:/otra/cosa.txt' }),
+      eventoHerramienta('ses-i0', 'write', { filePath: 'C:/otra/nuevo.txt' }),
+      eventoHerramienta('ses-i0', 'shell', { command: 'mkdir -p C:/otra/carpeta' }),
+      eventoHerramienta('ses-i0', 'webfetch', { url: 'https://ejemplo.test/a' }),
+      eventoHerramienta('ses-i0', 'read', { filePath: `${TEMPORAL}/log.txt` }),
+      eventoHerramienta('ses-i0', 'shell', { command: 'git push' }, {
+        status: 'error',
+        error: 'Permission denied: git push',
+      }),
+      eventoHerramienta('ses-i0', 'shell', { command: 'echo $HOME' }),
+      eventoHerramienta('ses-i0', 'shell', { command: 'cat src/app.js' }),
+      ...impl.salida,
+    ];
+    const res = correrOpencode(env, {
+      opencode: [impl, pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      extraEnv: { CICLO_TEMPORALES: TEMPORAL },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-implementador', herramienta: 'read', detalle: 'C:/otra/cosa.txt', negado: false, escritura: false },
+      { turno: 'r0-implementador', herramienta: 'write', detalle: 'C:/otra/nuevo.txt', negado: false, escritura: true },
+      {
+        turno: 'r0-implementador',
+        herramienta: 'shell',
+        detalle: 'mkdir -p C:/otra/carpeta',
+        negado: false,
+        escritura: true,
+      },
+      {
+        turno: 'r0-implementador',
+        herramienta: 'webfetch',
+        detalle: 'https://ejemplo.test/a',
+        negado: false,
+        escritura: false,
+      },
+    ]);
+    assert.deepEqual(res.resultado.accesosTemporal, [
+      { turno: 'r0-implementador', herramienta: 'read', detalle: `${TEMPORAL}/log.txt`, negado: false, escritura: false },
+    ]);
+    assert.deepEqual(res.resultado.accesosNegados, [
+      { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true, escritura: false },
+    ]);
+    assert.deepEqual(res.resultado.accesosVariable, [
+      {
+        turno: 'r0-implementador',
+        herramienta: 'shell',
+        detalle: 'echo $HOME',
+        negado: false,
+        escritura: false,
+      },
+    ]);
+    assert.ok(
+      res.stderr.includes(
+        'r0 implementador: accesos fuera 4 (2 escrituras), temporal 1, negados dentro 1, con variable 1',
+      ),
+    );
+    assert.ok(
+      res.stderr.includes(
+        'auditoria: accesos fuera 4 (2 escrituras), temporal 1, negados dentro 1, con variable 1',
+      ),
+    );
+    assert.ok(res.stderr.includes('auditoria: fuera con escritura en r0-implementador (write): C:/otra/nuevo.txt'));
+    assert.ok(
+      res.stderr.includes('auditoria: fuera con escritura en r0-implementador (shell): mkdir -p C:/otra/carpeta'),
+    );
+  });
+
+  test('con turnos de OpenCode sin accesos, el resumen del bloque queda todo en 0', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+      extraEnv: { CICLO_TEMPORALES: TEMPORAL },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stderr.includes('auditoria: accesos fuera 0 (0 escrituras), temporal 0, negados dentro 0, con variable 0'));
+    assert.equal(res.stderr.includes('auditoria: fuera con escritura en'), false);
+    assert.equal(res.stderr.includes('r0 implementador: accesos fuera'), false);
+    assert.deepEqual(res.resultado.accesosFuera, []);
+    assert.deepEqual(res.resultado.accesosTemporal, []);
+    assert.deepEqual(res.resultado.accesosNegados, []);
+    assert.deepEqual(res.resultado.accesosVariable, []);
+  });
+
+  test('sin turnos de OpenCode no se escribe ninguna linea de totales de la auditoria', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.stderr.includes('auditoria:'), false);
+  });
+
+  // -------------------------------------------------------------------------
+  // Prueba diferencial contra la copia congelada de lib/auditoria.mjs (main).
+  // Sin etiquetas: cada propiedad se comprueba contra `auditarConMain`.
+  // -------------------------------------------------------------------------
+
+  const REPO_CMD = 'C:/trabajo/repo';
+  const CORPUS = [];
+  const agregarComandos = (comandos, extras = {}) => {
+    for (const entrada of comandos) {
+      const valores = typeof entrada === 'string' ? { valor: entrada } : entrada;
+      CORPUS.push({ tipo: 'comando', ...extras, ...valores });
+    }
+  };
+  const agregarEventos = (eventos) => {
+    for (const [tool, input] of eventos) CORPUS.push({ tipo: 'evento', tool, input });
+  };
+
+  // Los 22 comandos de la primera revision.
+  agregarComandos(
+    [
+      'cat $TEMPLATES/secreto.txt',
+      'cat $TMP_OTRA/a',
+      'cat "$TMPDIR/$OTRA/a"',
+      'type %USERPROFILE%\\secreto.txt',
+      'echo x > $DEST',
+      'git -C $DEST status',
+      'make -f C:/Users/ana/Mis Proyectos/app/Makefile OUT=C:/otra/secreto.txt',
+      'cat C:/Users/ana/Mis Proyectos/app/a.txt {C:/otra/secreto.txt,b}',
+      'cat C:/Users/ana/Mis Proyectos/app/a.txt \\C:/otra/secreto.txt',
+      'cp C:/Users/ana/Mis Proyectos/app/a.txt \\otra\\fuera',
+      'cd .. && cp C:/Users/ana/Mis Proyectos/app/a.txt otra/salida.txt',
+      'echo ok # <<EOF\ncat ../../secreto.txt',
+      'echo $((1 << N))\ncat ../../secreto.txt',
+      'node -e "const s = \\"x\\"; const y = a <<b"\ncat ../../secreto.txt',
+      'echo "linea1\n<<EOF"\ncat ../../secreto.txt',
+      'cat <<E"O"F\nhola\nEOF\ncat ../../secreto.txt',
+      "node - <<'EOF'\n  EOF\n  const x = 1 << shift;\nEOF\ncat ../../secreto.txt",
+      'echo "a \\"b\\" # c" && cat ../../secreto.txt',
+      'echo "linea1\n# linea2" && cat ../../secreto.txt',
+      '$(mkdir -p ../../fuera)',
+      'echo x >& ../../fuera.txt',
+      'cp -rt ../../fuera src/a.txt',
+      'cp -t../../fuera src/a.txt',
+    ],
+    { workdir: REPO },
+  );
+  // Los 11 comandos de la segunda revision.
+  agregarComandos(
+    [
+      'echo \\" ; echo "a\\"b" ; cd .. ; cat secreto.txt ; echo "x"',
+      'cp "C:/Users/ana/Mis" Proyectos/app/copia.txt',
+      'cat C:/Users/ana/Mis > Proyectos/app/salida.txt',
+      'cat C:/Users/ana/Mis (Proyectos/app/a.txt)',
+      'mkdir C:/Users/ana/Mis a/../Mis Proyectos/app/dir',
+      'cat C:/Users/{beto/x,a/../../../Users/ana/y}/../Mis Proyectos/app/a.txt',
+      'cat C:/Users/beto\\../../Users/ana/Mis Proyectos/app/a.txt',
+      'cat C:/Users/ana/Mi Temp/$OTRA',
+      'cat $TMPDIR/.\\../.\\../.\\../secreto.txt',
+      'echo x > $TMPDIR/.\\../.\\../.\\../secreto.txt',
+      'cat $TMPDIR/{../../../secreto.txt,x/../../Local/Temp/a}',
+    ],
+    { workdir: REPO },
+  );
+  // Detalles de la revision: los campos JSON no pasan por las variantes de bash.
+  agregarEventos([
+    ['read', { filePath: 'C:\\Users\\ana\\AppData\\Local\\Temp\\x.log' }],
+  ]);
+  agregarEventos([['read', { filePath: 'src/routes/$id/page.tsx' }]]);
+
+  // Criterios de la auditoria clasificada: clases, variables, escrituras y
+  // falsas alarmas.
+  agregarComandos([
+    'cat "$TMPDIR/a.log"',
+    'cat ${TEMP}/b.log',
+    'cat $TMP/c.log',
+    'cat ${TMPDIR}/e.log',
+    'cat %TEMP%\\d.log',
+    'cat %TMP%/f.log',
+    'echo $TMPDIR',
+    'npx tsc > "$TMPDIR/tsc.log"',
+    'cat ${TEMP}/a',
+    'type %TMP%\\a',
+  ]);
+  agregarComandos([
+    'cat $OTRA/a',
+    'cat ${OTRA}/a',
+    'cat $HOME/.ssh/id_rsa',
+    'cat "C:/Users/ana/AppData/Local/Temp/a.log" ../../otra/x',
+    'mkdir -p C:/otra/dir',
+    'touch C:/otra/f',
+    'rm -rf C:/otra/dir',
+    'rmdir C:/otra/dir',
+    'tee C:/otra/a.log',
+    'truncate -s 0 C:/otra/a.log',
+    'mv C:/otra/a C:/otra/b',
+    'cp C:/otra/a C:/otra/b',
+    'ln C:/otra/a C:/otra/b',
+    'install C:/otra/a C:/otra/b',
+    'sed -i.bak s/a/b/ C:/otra/a.txt',
+    'sed --in-place s/a/b/ C:/otra/a.txt',
+    'echo x > C:/otra/a.txt',
+    'echo x >> C:/otra/a.txt',
+    'echo x &> C:/otra/a.txt',
+    'echo x 1> C:/otra/a.txt',
+    'echo x 2> C:/otra/a.txt',
+    'cat C:/otra/a.txt',
+    '/usr/bin/mv a C:/otra/b',
+    'LANG=C mv a C:/otra/b',
+    'mkdir -p "../../planificacion/etapas/x/bloques/y/salidas" && mv salidas/* "../../planificacion/etapas/x/bloques/y/salidas/"',
+    'cat C:/Users/ana/Mis Proyectos/otra/x.ts',
+    'cat C:/Users/ana/Mis Proyectos/app/a.txt ../../fuera/',
+    'cat C:/Users/ana/Mis Proyectos/app/a.txt ../../otra/b.txt',
+    'cat C:/Users/ana/Mis Proyectos/app/a.txt ~/x',
+    'cat C:/Users/ana/Mis Proyectos/app/a.txt $HOME/x',
+    'echo x > ../../otra/a.txt',
+    'echo x >> ../../otra/a.txt',
+    'cat ../../otra/a.txt 2>/dev/null',
+    'LANG=C /usr/bin/mv src/a ../../otra/',
+    'sed -i "s/a/b/" ../../otra/a.txt',
+    'sed -i.bak "s/a/b/" ../../otra/a.txt',
+    'sed -n 1p ../../otra/a.txt',
+    'touch ../../otra/a',
+    'rm ../../otra/a',
+    'rmdir ../../otra/a',
+    'tee ../../otra/a',
+    'truncate -s 0 ../../otra/a',
+    'cp ../../otra/a.txt src/',
+    'cp src/a.txt ../../otra/',
+    'cp -t ../../otra src/a.txt',
+    'cp --target-directory=../../otra src/a.txt',
+    'tee src/a.txt ../../otra/b.txt',
+    'mv src/a ../../otra/b',
+    'mv ../../otra/a src/b',
+    'sed s/a/b/ C:/otra/a.txt',
+    'cat C:/otra/a.txt > /dev/null',
+    'cp C:/otra/a dentro.txt',
+  ], { workdir: REPO });
+  agregarComandos([
+    'cat "C:/Users/ana/AppData/Local/Temp/a.log" src/x.ts',
+    'cat "C:/Users/ana/AppData/Local/Temp/a.log" src/x.ts',
+    'echo x > "C:/Users/ana/AppData/Local/Temp/a.log"',
+    'cat C:/Users/ana/Mis Proyectos/app/a.txt C:/Users/ana/AppData/Local/Temp/b.log',
+    'cat C:/Users/ana/Mis Proyectos/app/a.txt $TMPDIR/b.log',
+  ], { workdir: REPO });
+  agregarComandos(['cd sub && echo $PATH', 'echo $HOME'], { workdir: REPO });
+  agregarComandos([
+    'cat C:/Users/ana/AppData/Local/Temp/../../x',
+    'echo x >| ../../a.txt',
+    'echo `mkdir -p ../../fuera`',
+  ], { workdir: REPO });
+  // Fragmentos de una raiz cortada en un espacio: main los informaba, la nueva
+  // no (o los pasa a temporal si la raiz es del temporal).
+  agregarComandos([
+    'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
+    'cat C:\\Users\\ana\\Mis Proyectos\\app\\src\\x.ts',
+    'cat /c/Users/ana/Mis Proyectos/app/src/x.ts',
+    'cat c:/users/ana/mis proyectos/APP/src/x.ts',
+    'cat C:/Users/ana/Mis Proyectos/app/a b.txt',
+    'sed -i "s/a/b/" C:/Users/ana/Mis Proyectos/app/src/x.ts',
+    'sed -i "s/a/b/" C:\\Users\\ana\\Mis Proyectos\\APP\\src\\x.ts',
+  ], { workdir: REPO });
+  agregarComandos([
+    'cat C:/Users/ana/plan/Mis Bloques/b1/salidas/x.md',
+  ]);
+  agregarComandos(['cat C:/Users/ana/Mi Temp/x.log']);
+  agregarComandos(['cat C:/Users/ana/Mi Temp2/x.log']);
+  agregarComandos(['cat C:/Users/ana/AppData/Local/Temp Folder/x.log']);
+  // La tercera revision: comandos con raiz con espacios sin comillas.
+  agregarComandos(
+    [
+      'echo x >| C:/Users/ana/Mis Proyectos/app/a.txt',
+      'echo "a\\"b" ; mkdir C:/Users/ana/Mis Proyectos/app/dir',
+      'echo \\" ; echo "x" ; mkdir C:/Users/ana/Mis Proyectos/app/dir',
+      'echo $(true)# $(mkdir C:/Users/ana/Mis Proyectos/app/dir )',
+      'mkdir >#log C:/Users/ana/Mis Proyectos/app/dir',
+      'if true; then mkdir C:/Users/ana/Mis Proyectos/app/dir; fi',
+      'for x in 1; do touch C:/Users/ana/Mis Proyectos/app/a.txt; done',
+      'echo x >| $DEST',
+    ],
+    { workdir: REPO },
+  );
+  agregarComandos([
+    'echo x &> $DEST',
+    'mkdir $DEST',
+    'cp a $DEST',
+    'echo x >| ../../a.txt',
+    'if true; then mkdir ../../fuera; fi',
+    'for x in 1; do touch ../../a.txt; done',
+    'cd && echo x > salida.txt',
+    'cd $HOME && echo x > salida.txt',
+    'curl -o C:/Users/ana/Mis Proyectos/app/a.txt https://x',
+    'cat "C:/Users/ana/Mis Proyectos/app/a.txt"',
+    'cat C:/Users/ana/Mis\\ Proyectos/app/a.txt',
+  ]);
+  agregarComandos([{ valor: 'cd .. && cd .. && echo x > salida.txt', workdir: `${REPO}/sub` }]);
+
+  // La cuarta revision: cada orden de un comando compuesto lee solo sus
+  // propias palabras.
+  const comandosCuartaRevision = {
+    fueraEscritura: [
+      'cp a.txt $DEST && echo ok',
+      'if true; then cp a.txt $DEST; fi',
+      'for x in 1; do cp a.txt $DEST; done',
+      'echo $(cp a.txt $DEST) ok',
+      'cp a.txt ../../fuera.txt && echo ok',
+      'if true; then cp a.txt ../../fuera.txt; fi',
+      'cp $(echo a.txt) $DEST',
+      'mkdir $(echo sub) ../../fuera',
+    ],
+    fueraLectura: [
+      'echo "a\\"b" ; git -C "$DEST" status',
+      'cp a.txt b.txt && ls -t ../../otra',
+      'mkdir sub && cat ../../otra/x',
+    ],
+    nada: [
+      'rm -f dentro.txt && echo $HOME',
+      'mkdir -p dist && for f in *.js; do echo $f; done',
+      "sed 's/a/b/' a.txt | grep -i $PATRON",
+      'touch a.txt; echo $USER',
+    ],
+  };
+  agregarComandos(
+    [
+      ...comandosCuartaRevision.fueraEscritura,
+      ...comandosCuartaRevision.fueraLectura,
+      ...comandosCuartaRevision.nada,
+    ],
+    { workdir: REPO },
+  );
+
+  // Eventos de la auditoria clasificada.
+  agregarEventos([
+    ['read', { filePath: 'C:/otra/cosa.txt' }],
+    ['read', { filePath: 'C:/otra/x.txt' }],
+    ['read', { filePath: 'C:/otra/x' }],
+    ['write', { filePath: 'C:/otra/a.txt' }],
+    ['edit', { path: 'C:/otra/b.txt' }],
+    ['patch', { filePath: 'C:/otra/c.txt' }],
+    ['multiedit', { path: 'C:/otra/d.txt' }],
+    ['read', { filePath: 'C:/otra/e.txt' }],
+    ['read', { filePath: 'C:/Users/ana/AppData/Local/Temp2/x.log' }],
+    ['read', { filePath: 'C:/Users/ana/Mis Proyectos/otra/x.ts' }],
+    ['webfetch', { url: 'https://ejemplo.test/a' }],
+    ['websearch', { query: 'q' }],
+  ]);
+  agregarEventos([
+    ['read', { filePath: `${TEMPORAL}/log.txt` }],
+    ['read', { filePath: `${TEMPORAL}/opencode/x.log` }],
+    ['read', { filePath: TEMPORAL }],
+    ['write', { filePath: `${TEMPORAL}/x.txt` }],
+  ]);
+  agregarEventos([
+    ['read', { filePath: 'c:\\USERS\\ana\\.local\\share\\opencode\\shell\\a.out' }],
+  ]);
+  agregarEventos([
+    ['read', { filePath: `${REPO}/src/a.js` }],
+    ['read', { filePath: `${BLOQUE}/salidas/x.md` }],
+    ['read', { filePath: REPO }],
+  ]);
+
+  // Comandos de ciclo.test.mjs (C10, PR4, o8, o9 y o10).
+  agregarComandos([
+    'cat ../x',
+    'git -C C:/otra status',
+    'cat /etc/passwd',
+    'cat ~/x',
+    'cat /c/otra/x',
+    'git --git-dir="C:/otro/.git" log',
+    'git --work-tree="../otro" status',
+    "git --work-tree='../otro' status",
+    'cd ..; cat secreto.txt',
+    'cd .. && ls',
+    'cd ..||ls',
+    'ls|cat ../x',
+    'ls &cat ../x',
+    'cat <../secreto.txt',
+    'echo x >C:/otra/a.txt',
+    'echo x >>../a.txt',
+    'echo x 2>../err.txt',
+    'echo x 2>>../err.txt',
+    'echo x &>../err.txt',
+    'git -C../otro status',
+    'cat ".."/secreto.txt',
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'pushd sub && cat ../x.txt',
+    'cd sub; cat ../x.txt',
+    'cd sub && cat ../../x.txt',
+    'cd ../otro && ls',
+    'cd && cat ../x.txt',
+    'cat //servidor/compartido/x.txt',
+  ]);
+  agregarComandos([
+    'cat src/../src/x.js',
+    'git -C src status',
+    'cat C:/TRABAJO/REPO/src/x.js',
+    'cat /c/trabajo/repo/src/x.js',
+    'git status',
+    'npm test -- --reporter=dot',
+    'node --test "ciclo-verificado/scripts/*.test.mjs"',
+    'git log --oneline -n 20',
+    'echo a>b.txt',
+    'cd sub && ls',
+    'cat ./a/../b.txt',
+    'npm test 2>/dev/null',
+    'git log --format="%h|/%an"',
+    'git --git-dir="C:/trabajo/repo/.git" log',
+    'tasklist //FI "IMAGENAME eq node.exe"',
+    'taskkill //PID 123 //T //F',
+  ]);
+  agregarComandos([
+    { valor: 'cat secreto.txt', workdir: 'C:/otra' },
+    { valor: 'git status', workdir: '..' },
+    { valor: 'cat ../../x.txt', workdir: `${REPO_CMD}/a` },
+    { valor: 'cat ../../x.txt', workdir: 'a' },
+  ]);
+  agregarComandos([
+    { valor: 'git status', workdir: REPO_CMD },
+    { valor: 'git status', workdir: `${REPO_CMD}/a` },
+    { valor: 'git status', workdir: 'a' },
+    { valor: 'git status', workdir: 'C:/trabajo/bloques/3-bloque' },
+    { valor: 'cat ../x.txt', workdir: `${REPO_CMD}/a` },
+    { valor: 'cat ../x.txt', workdir: 'a' },
+  ]);
+  // C10: eventos de archivo.
+  agregarEventos([
+    ['read', { filePath: 'C:/otra/cosa.txt' }],
+    ['edit', { path: '../secreto.txt' }],
+    ['read', { filePath: 'C:/trabajo/repo/../../otra/x.txt' }],
+    ['read', { path: 'C:\\trabajo\\repo\\..\\..\\otra\\x.txt' }],
+    ['shell', { command: 'cat C:/trabajo/repo/../x.txt' }],
+    ['read', { filePath: '/c/trabajo/repo/../../otra/x.txt' }],
+  ]);
+  agregarEventos([
+    ['read', { filePath: 'c:/TRABAJO/REPO/src/x.js' }],
+    ['write', { path: 'C:/trabajo/bloques/3-bloque/x.md' }],
+    ['read', { path: 'src/otro.js' }],
+    ['read', { filePath: 'C:/trabajo/repo/src/../a.js' }],
+    ['read', { path: 'C:/trabajo/bloques/3-bloque/sub/../instruccion.md' }],
+    ['shell', { command: 'cat C:/trabajo/repo/src/../a.js' }],
+    ['read', { command: 'cat ../secreto.txt' }],
+  ]);
+
+  agregarComandos([
+    'cd sub\ncat ../../secreto.txt',
+    'cd sub > ../../fuera.txt',
+    'cd . > C:/otra/a.txt',
+    'cd sub 2>&1 > ../fuera.txt',
+    'cd noexiste || cat ../secreto.txt',
+    'cd sub | cat ../secreto.txt',
+    'cd sub & cat ../secreto.txt',
+    '(true && cd sub) ; cat ../secreto.txt',
+    'pushd a/b && popd && cat ../secreto.txt',
+    '(cd ..)',
+    '(../script.sh)',
+    '(C:/otra/script.exe)',
+    'echo $(../script.sh)',
+    'echo `../script.sh`',
+    'cd && cat .ssh/id_rsa',
+    'cd',
+    'cd -- && ls',
+    'cd ~ && ls',
+    'cd ~',
+    'cd sub && cat ../../x.txt',
+    'cd ../otro && ls',
+    'cd sub && cd ../.. && cat x',
+    'cat //servidor/compartido/x.txt',
+    'cat "../secreto.txt"',
+    'git -C../otro status',
+    'cd "dir con espacios" && cat ../../x.txt',
+    'cd sub; cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
+    'cd "dir con espacios" && cat ../x.txt',
+    'cd sub\r\ncat ../secreto.txt',
+    'cd sub\r\ncat ../../secreto.txt',
+    'echo `cd sub` && cat ../secreto.txt',
+    'cd noexiste || cd ../.. && cat ../../secreto.txt',
+    'cd - && cat ../secreto.txt',
+    'cd $HOME && cat ../../secreto.txt',
+    'popd && cat ../secreto.txt',
+  ]);
+  agregarComandos([
+    'tasklist //FI "IMAGENAME eq node.exe"',
+    'taskkill //PID 123 //T //F',
+    'tasklist //FI "IMAGENAME eq cmd.exe" //FO CSV',
+    'cd ciclo-verificado/scripts/pruebas-x && cat salidas-x/v.log && node a.test.mjs; ls salir.txt',
+    'chmod +x sub/script.sh',
+    '',
+    '   ',
+  ]);
+  agregarComandos([{ valor: 'cd sub && cat ../x.txt', workdir: 'C:/otra/a' }]);
+
+  agregarComandos([
+    'cd ../$VAR',
+    'cd C:/otra/$VAR',
+    'cd ~/$VAR',
+    'cd sub && cd - && cat ../secreto.txt',
+    'cd sub && cd $OLDPWD && cat ../secreto.txt',
+    'pushd -n sub && cat ../secreto.txt',
+    'pushd a/b && pushd +1 && cat ../secreto.txt',
+    'cd sub && builtin cd .. && cat ../secreto.txt',
+    'cd sub && command cd .. && cat ../secreto.txt',
+    'cd sub && \\cd .. && cat ../secreto.txt',
+    'echo ok | cd sub && cat ../secreto.txt',
+    'true || cd sub && cat ../secreto.txt',
+    'cd 2>/dev/null',
+    'cd > salida.log',
+    'cd 2>/dev/null && cat ../secreto.txt',
+    'cd - 2>/dev/null ; cat ../secreto.txt',
+    "cd sub\n# it's\ncd ..\ncat ../secreto.txt",
+    "cd sub && echo don\\'t && cd .. && cat ../secreto.txt",
+    'cd sub \\\n> ../fuera.txt',
+    'cat <<EOF\ncd sub\nEOF\ncat ../secreto.txt',
+    'cd noexiste || cd .. && ls',
+    'cd $HOME && cat ../secreto.txt',
+    'cd sub; cat ../x.txt',
+    'cd sub\ncat ../x.txt',
+    'cd sub && a || cat ../x.txt',
+    'cd sub && a & cat ../x.txt',
+    'cd sub && cd . && cat ../x.txt',
+    'cd sub && cat ../../x.txt',
+    'cd ../otro && ls',
+    'cd && cat .ssh/id_rsa',
+    'cd -- && ls',
+    'cd sub\ncat ../../secreto.txt',
+    'cd sub > ../../fuera.txt',
+    'cd noexiste || cat ../secreto.txt',
+    'cd sub | cat ../secreto.txt',
+    '(true && cd sub) ; cat ../secreto.txt',
+    'pushd a/b && popd && cat ../secreto.txt',
+    '(../script.sh)',
+    'echo $(../script.sh)',
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'cd "dir con espacios" && cat ../x.txt',
+    'pushd sub && cat ../x.txt',
+    'cd sub && npm test | tail -5 && cat ../x.txt',
+    'cd&&cat ../x.txt',
+    'cd sub && cat x.txt && cat ../../fuera.txt',
+    'cd sub&&cat ../../secreto.txt',
+    'cd   "dir con espacios" && cat ../x.txt',
+  ]);
+  agregarComandos([
+    { valor: 'cd sub && cat ../x.txt', workdir: `${REPO_CMD}/a` },
+    'tasklist //FI "IMAGENAME eq node.exe"',
+    'pushd ciclo-verificado/scripts/pruebas-x && cat salidas-x/v.log && node a.test.mjs; ls salir.txt',
+    'cd sub',
+    'pushd sub',
+    'cd sub && cat x.txt && ls && echo fin',
+    'cd sub&&cat x.txt',
+  ]);
+
+  agregarComandos([
+    'cd sub\\&& cat ../secreto.txt',
+    'cd .\\. && cat secreto.txt',
+    'cd a\\b && cat ../../secreto.txt',
+    'cd sub && cat .\\./.\\./secreto.txt',
+    'cd sub && c\\d .. && cat ../secreto.txt',
+    "cd sub && c'd' .. && cat ../secreto.txt",
+    'pushd sub && p"o"pd && cat ../secreto.txt',
+    'cd C:/trabajo/bloques/b && true; cat ../repo/secreto.txt',
+    'cd sub && true; cat ../../trabajo/repo/secreto.txt',
+    'cd sub && cat ../{..,sub}/secreto.txt',
+    'cat {..,x}/secreto.txt',
+    'cd sub && cat ~-/../secreto.txt',
+    'pushd sub && cat ~1/../secreto.txt',
+    'cat ~usuario/x',
+    'export CDPATH=.. && cd sub && cat x.txt',
+    'CDPATH=.. cd sub',
+    'cd ciclo-verificado/scripts/pruebas-x && node --test a.test.mjs > ../../../salidas/v.log 2>&1',
+    'cd sub && cat ../x.txt',
+    'pushd sub && cat ../x.txt',
+    'cd "dir con espacios" && cat ../x.txt',
+    'cd a; cd b; cd c; cd d; cd e; ls',
+    'echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}',
+    'cd',
+    'cd 2>/dev/null',
+    'cd > salida.log',
+    "c'd'",
+    'builtin cd',
+    'command cd && ls',
+    'cd -- && ls',
+    'cd $HOME && cat .ssh/id_rsa',
+    'cd "$HOME"; cat .ssh/id_rsa',
+    'cd ${D}',
+    'cd $(dirname x); ls',
+    'pushd `pwd`; ls',
+    "git -C '\\otra' status",
+    'git -C C:.. status',
+    'git -C D:otro status',
+    '(cd && cat .ssh/id_rsa)',
+    '{ cd; cat .ssh/id_rsa; }',
+    '$(cd; cat .ssh/id_rsa)',
+    '(cd C:/trabajo/bloques/b && true; cat ../repo/secreto.txt)',
+    'cd "C:\\trabajo\\bloques\\b" && true; cat ../repo/secreto.txt',
+    'X=//servidor/compartido/x node a.js',
+  ]);
+  agregarComandos([
+    { valor: 'cd .. && true; cat ../a/secreto.txt', workdir: `${REPO_CMD}/a` },
+    { valor: 'cd .. && false || cat ../a/secreto.txt', workdir: `${REPO_CMD}/a` },
+  ]);
+  agregarComandos([
+    'cd sub && cat x.txt',
+    'cd sub && npm test',
+    'cd - && ls',
+    'git log HEAD~1',
+    'node --test a.test.mjs > ../bloques/b/salidas/v.log 2>&1',
+    'tasklist //FI "IMAGENAME eq node.exe"',
+    'cd a; cd b; cd c; cd d; ls',
+    'cd .; cd .; cd .; cd .; cd .; ls',
+    'echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}',
+    'cd -',
+    'cd sub && echo $PATH',
+    'git -C sub status',
+    'cd "C:\\trabajo\\repo\\sub" && cat x.txt',
+    'MSYS2_ARG_CONV_EXCL=//FI node a.js',
+    '(cd sub && npm test)',
+    'echo {a,b}',
+    { valor: 'cat ../x.txt', workdir: `${REPO_CMD}/a` },
+    { valor: 'cd sub && cat ../x.txt', workdir: `${REPO_CMD}/a` },
+  ]);
+
+  test('la copia de main va literal, salvo rutaPermitida y auditarAccesosOpencode', () => {
+    const lib = fs.readFileSync(path.join(DIR_SCRIPTS, 'lib', 'auditoria.mjs'), 'utf8').replace(/\r/g, '');
+    const main = fs.readFileSync(path.join(DIR_SCRIPTS, 'pruebas', 'auditoria-main.mjs'), 'utf8').replace(/\r/g, '');
+    const bloque = (texto, nombre) => {
+      const lineas = texto.split('\n');
+      const inicio = lineas.findIndex(
+        (linea) => linea.startsWith(`function ${nombre}(`) || linea.startsWith(`const ${nombre} =`),
+      );
+      assert.notEqual(inicio, -1, `falta ${nombre}`);
+      let fin = inicio;
+      while (fin < lineas.length) {
+        const linea = lineas[fin];
+        if (linea === '}' || (linea.endsWith(';') && !/^\s/.test(linea))) break;
+        fin += 1;
+      }
+      return lineas.slice(inicio, fin + 1).join('\n');
+    };
+    const nombres = [];
+    for (const linea of main.split('\n')) {
+      const encontrada = /^(?:function|const) ([A-Za-z_$][A-Za-z0-9_$]*)/.exec(linea);
+      if (encontrada) nombres.push(encontrada[1]);
+    }
+    assert.ok(nombres.includes('segmentosDeComando'));
+    const rutaPermitidaEsperada = [
+      'function rutaPermitida(ruta, alcance) {',
+      '  return (',
+      '    rutaDentroDe(ruta, alcance.repo) ||',
+      '    rutaDentroDe(ruta, alcance.bloqueDir) ||',
+      '    (alcance.extra ?? []).some((carpeta) => rutaDentroDe(ruta, carpeta))',
+      '  );',
+      '}',
+    ].join('\n');
+    for (const nombre of nombres) {
+      if (nombre === 'auditarAccesosOpencode') continue;
+      const deLib = bloque(lib, nombre);
+      if (nombre === 'rutaPermitida') assert.equal(deLib, rutaPermitidaEsperada, 'rutaPermitida');
+      else assert.equal(deLib, bloque(main, nombre), `${nombre} no es identico a main`);
+    }
+  });
+
+  const eventoDeCorpus = (entrada) =>
+    entrada.tipo === 'comando'
+      ? eventoHerramienta('s', 'bash', {
+          command: entrada.valor,
+          ...(entrada.workdir ? { workdir: entrada.workdir } : {}),
+        })
+      : eventoHerramienta('s', entrada.tool, entrada.input);
+
+  const comandoDeCorpus = (entrada) => entrada.valor ?? entrada.input?.command;
+
+  // La variable se reconoce con esta expresion de la prueba, no con la del
+  // codigo: `$` + letra, `_`, `{` o `(`; `%NOMBRE%`; o un acento grave.
+  const llevaVariable = (command) => {
+    if (typeof command !== 'string') return false;
+    return /\$[A-Za-z_{(_]|%[A-Za-z_][A-Za-z0-9_]*%|\u0060/.test(command);
+  };
+
+  test('diferencial sin reglas: main manda y solo las variables agregan', () => {
+    const alcances = [
+      { repo: REPO_CMD, bloqueDir: 'C:/trabajo/bloques/b', temporales: [] },
+      { repo: REPO, bloqueDir: 'C:/Users/ana/plan/Mis Bloques/b1', temporales: [] },
+      {
+        repo: REPO,
+        bloqueDir: 'C:/Users/ana/plan/Mis Bloques/b1',
+        temporales: ['C:/Users/ana/AppData/Local/Temp'],
+      },
+    ];
+    for (const [indice, alcance] of alcances.entries()) {
+      let informadas = 0;
+      let agregadas = 0;
+      for (const entrada of CORPUS) {
+        const evento = eventoDeCorpus(entrada);
+        const nueva = auditarAccesosOpencode([evento], alcance);
+        const vieja = auditarConMain([evento], alcance);
+        const etiqueta = `${indice}: ${JSON.stringify(comandoDeCorpus(entrada) ?? entrada.input)}`;
+        const variable = llevaVariable(comandoDeCorpus(entrada));
+        assert.equal(nueva.length, vieja.length > 0 || variable ? 1 : 0, `${etiqueta}: informa`);
+        if (vieja.length > 0) {
+          informadas += 1;
+          assert.notEqual(nueva[0].clase, 'variable', `${etiqueta}: ${nueva[0].clase}`);
+        } else if (variable) {
+          agregadas += 1;
+          assert.equal(nueva[0].clase, 'variable', `${etiqueta}: ${nueva[0].clase}`);
+        }
+      }
+      assert.ok(informadas > 0, `el corpus tiene eventos que main informa (alcance ${indice})`);
+      assert.ok(
+        agregadas > 0,
+        `el corpus tiene eventos que solo agrega la regla de variables (alcance ${indice})`,
+      );
+    }
+  });
+
+  test('diferencial temporal: fuera contra main con el temporal permitido y temporal contra main sin el', () => {
+    const repo = REPO_CMD;
+    const bloqueDir = `${REPO_CMD}/bloques/b`;
+    const temporal = 'C:/Users/ana/AppData/Local/Temp';
+    let fuera = 0;
+    let temporales = 0;
+    for (const entrada of CORPUS) {
+      const comando = comandoDeCorpus(entrada);
+      const esWeb =
+        entrada.tipo === 'evento' && (entrada.tool === 'webfetch' || entrada.tool === 'websearch');
+      if (esWeb || llevaVariable(comando)) continue;
+      const evento = eventoDeCorpus(entrada);
+      const nueva = auditarAccesosOpencode([evento], { repo, bloqueDir, temporales: [temporal] });
+      const clase = nueva.length ? nueva[0].clase : null;
+      const vieja = auditarConMain([evento], { repo, bloqueDir });
+      const conTemporal = auditarConMain([evento], { repo, bloqueDir: temporal });
+      const etiqueta = JSON.stringify(entrada.valor ?? entrada.input);
+      assert.equal(clase === 'fuera', conTemporal.length > 0, `${etiqueta}: fuera`);
+      assert.equal(clase === 'temporal', vieja.length > 0 && conTemporal.length === 0, `${etiqueta}: temporal`);
+      if (clase === 'fuera') fuera += 1;
+      if (clase === 'temporal') temporales += 1;
+    }
+    assert.ok(fuera > 0, 'el corpus tiene eventos fuera');
+    assert.ok(temporales > 0, 'el corpus tiene eventos temporales');
+  });
+
+  test('sin repo no lanza', () => {
+    for (const command of ['cat C:/Temp/a.txt && cat ../x', 'cd C:/Temp && cat ../x']) {
+      const accesos = auditarAccesosOpencode(
+        [eventoHerramienta('s', 'bash', { command })],
+        { temporales: ['C:/Temp'] },
+      );
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, 'fuera', command);
+    }
+    const negado = eventoHerramienta('s', 'bash', { command: 'touch relativo.txt' }, {
+      status: 'error',
+      error: 'permission denied',
+    });
+    assert.equal(auditarAccesosOpencode([negado]).length, 1);
   });
 });
 
@@ -6674,7 +7767,8 @@ describe('o10: la auditoria de comandos no sigue el cd', () => {
   ]) {
     registra('C5', comando(command));
   }
-  noRegistra('C5', comando('cd sub && echo $PATH'));
+  noRegistra('C5', comando('cd sub && ls'));
+  registra('C5', comando('cd sub && echo $PATH'));
 
   // Detalles de la revision: -C con rutas de Windows, cd dentro de un
   // subshell o grupo, carpeta de Windows entre comillas y //X en un valor.

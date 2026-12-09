@@ -497,6 +497,9 @@ describe('Verificacion independiente C3..C13', () => {
 
     const clavesEsperadas = [
       'accesosFuera',
+      'accesosNegados',
+      'accesosTemporal',
+      'accesosVariable',
       'archivosImplementador',
       'archivosVerificador',
       'bloque',

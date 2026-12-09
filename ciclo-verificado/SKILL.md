@@ -520,8 +520,69 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    Para que `cd` no llene la auditoría de falsas alarmas, el script les
    pide a los agentes de OpenCode que usen el `workdir` de la terminal.
 
-   Lo que encuentra queda en `accesosFuera`; no
-   escala, lo revisa el orquestador.
+   Cada acceso se clasifica sin cambiar el análisis de siempre:
+   - El análisis es una copia literal de la versión anterior
+     (`scripts/pruebas/auditoria-main.mjs`); una prueba comprueba que el
+     texto de cada función sea el mismo. Solo cambia `rutaPermitida`, que
+     acepta carpetas extra. Ese análisis decide qué accesos se informan, y
+     ninguna regla esconde uno: todo lo que la versión anterior informaba
+     se sigue informando. Una prueba diferencial lo comprueba con un
+     corpus de comandos.
+   - **Temporal:** si con las carpetas temporales permitidas el acceso ya
+     no sale, se informa como `temporal`. Son temporales `os.tmpdir()` y
+     la carpeta de OpenCode, o la lista de `CICLO_TEMPORALES` (separada
+     por `path.delimiter`; vacía, ninguna). Como lo resuelve el mismo
+     análisis, `cd <temporal> && cat ../x` sale `fuera`. Sin `repo`, esta
+     regla no se aplica.
+   - **Variables:** un comando de terminal que el análisis no informa,
+     pero cuyo texto tiene una variable (`$` seguido de una letra, `_`,
+     `{` o `(`; `%NOMBRE%`; o un acento grave), se informa como
+     `variable`: no se puede saber a qué ruta va. Se mira el texto crudo,
+     con comillas y comentarios, sin interpretar bash, así que ninguna
+     construcción esconde una variable. `$?`, `$1` y `50%` no cuentan.
+   - Una ruta del repositorio con espacios y sin comillas
+     (`cat C:/Users/ana/Mis Proyectos/app/x`) sale `fuera`: bash la parte
+     en el espacio y de verdad lee `C:/Users/ana/Mis`. Entre comillas no
+     se informa.
+
+   Las clases son, en este orden:
+   - `fuera`: la web, o algo que sale aun con los temporales permitidos;
+   - `temporal`: solo sale por carpetas temporales;
+   - `negado`: un permiso negado dentro del alcance;
+   - `variable`: el análisis no lo informa y el comando tiene una variable.
+
+   Cada acceso dice además si la llamada contiene una escritura
+   (`escritura`), sin importar a dónde:
+   - siempre, con las herramientas `write`, `edit`, `patch` y `multiedit`;
+   - en la terminal, si el texto del comando tiene una orden de escritura
+     como palabra (`mkdir`, `touch`, `rm`, `rmdir`, `tee`, `truncate`,
+     `mv`, `cp`, `ln`, `install`, `del`, `erase`, `copy`, `move`, `xcopy`,
+     `robocopy`, `md`, `rd` o los cmdlets `New-Item`, `Remove-Item`,
+     `Copy-Item`, `Move-Item`, `Set-Content`, `Add-Content` y `Out-File`),
+     también con su ruta (`/usr/bin/mv`); un `sed` con `-i` o
+     `--in-place`, con o sin sufijo (`-i.bak`), en la misma orden; o una
+     redirección de salida que no sea `2>&1`, `=>`, `->` ni vaya a
+     `/dev/null` o `nul`.
+
+   La marca no decide si el acceso se informa, solo lo resalta. Como mira
+   el texto, puede marcar de más: en `mkdir sub && cat ../../x` la
+   escritura queda dentro, pero el acceso fuera sale marcado, y
+   `cat ../x/rm` sale marcado por el nombre del archivo. Un comando
+   de escritura que no está en la lista (`curl -o`) sale sin la marca.
+
+   Límites:
+   - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o
+     `cmd /c` no se analiza (issue #14); si lleva una variable, sale
+     `variable`;
+   - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
+     variables: la auditoría no es un aislamiento, es un aviso para
+     revisar.
+
+   Nada de esto escala: lo revisa el orquestador. El log de cada turno
+   que tuvo accesos dice `accesos fuera <n> (<e> escrituras), temporal
+   <t>, negados dentro <k>, con variable <v>`, y al final `auditoria: ...`
+   con el total y una línea `fuera con escritura` por cada acceso fuera
+   marcado.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
    cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
@@ -581,16 +642,20 @@ bloque y los controles:
   con lo que decidió el par, o `null` si no se evaluó (sin `respaldo`, o el
   par principal no usa agy).
 - `permisosAgy`: la ruta resuelta del archivo, o `null` sin él.
-- `accesosFuera`: lo que encontró la auditoría de OpenCode, uno por acceso,
-  con `turno`, `herramienta`, `detalle` y `negado`. Leerlo siempre: un
-  acceso a otro repositorio o a la web merece una mirada al diff aunque el
-  bloque haya aprobado. Hasta que se cierre la issue #8 trae muchas falsas
-  alarmas: el temporal del sistema, las salidas de la terminal de OpenCode
-  y rutas del repositorio cortadas en un espacio. Buscar en particular las
-  rutas con `../` y las absolutas que no estén en el temporal, y anotar en
-  el reporte lo que se encuentre. En la etapa 40 de Convite, un `mv` del
-  verificador a `../../planificacion/...` creó una carpeta fuera del
-  repositorio y se perdió entre 55 avisos.
+- `accesosFuera`, `accesosTemporal`, `accesosNegados` y `accesosVariable`:
+  lo que encontró la auditoría de OpenCode, por clase, uno por acceso, con
+  `turno`, `herramienta`, `detalle`, `negado` y `escritura`. Leer siempre
+  `accesosFuera`, empezando por las escrituras: un acceso a otro
+  repositorio o a la web merece una mirada al diff aunque el bloque haya
+  aprobado, y lo que se encuentre se anota en el reporte. `accesosVariable`
+  se lee por encima, buscando una escritura hacia una variable que pueda
+  apuntar fuera (`cp a $DEST`). Las otras dos listas son las falsas
+  alarmas de antes (temporales y permisos negados dentro del repositorio)
+  y se miran solo si algo no cuadra. En la etapa 40 de Convite, un `mv`
+  del verificador a `../../planificacion/...` creó una carpeta fuera del
+  repositorio y se perdió entre 55 avisos: ahora sale `fuera` con
+  escritura, en su propia línea del log. Lo que va dentro de un heredoc se
+  informa como en cualquier otra parte del comando.
 - `procesosCerrados`: lo que el script cerró al terminar cada turno, con
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
   `huerfano`).
