@@ -461,10 +461,12 @@ function tieneSimboloDeVariable(token) {
 // Palabras de un comando fuera de comillas, cada una con la redireccion que
 // la precede (`escritura` para `>`, `>>`, `>|`, `&>`, `1>`, `2>`, `>& archivo`;
 // `lectura` para `<`) y con la orden simple a la que pertenece (`orden`):
-// `;`, `&`, `|` y el salto de linea abren una orden nueva en el mismo nivel,
-// `(`, `$(` y el acento grave abren una orden interior y `)` la cierra. Lee el
-// comando entero: sirve para buscar destinos de escritura; el analisis de rutas
-// usa la lectura de `main`.
+// `;`, `&`, `|`, el salto de linea y una `{` suelta (sin comillas ni nada
+// pegado; `{}`, `{a,b}`, `${X}` y `'{'` no cuentan) abren una orden nueva en el
+// mismo nivel: el cuerpo de la funcion o del grupo no se une a lo de antes de
+// la llave. `(`, `$(` y el acento grave abren una orden interior y `)` la
+// cierra. Lee el comando entero: sirve para buscar destinos de escritura; el
+// analisis de rutas usa la lectura de `main`.
 function palabrasDeComando(texto) {
   const palabras = [];
   let actual = '';
@@ -475,6 +477,7 @@ function palabrasDeComando(texto) {
   let siguienteOrden = 1;
   const cerrar = () => {
     if (actual.length > 0) {
+      const textoCrudo = actual;
       const crudo = actual.replace(/"([^"]*)"|'([^']*)'/g, (_, dobles, simples) => dobles ?? simples);
       const valor = quitarComillasExtremas(crudo);
       if (valor.length > 0) {
@@ -487,6 +490,9 @@ function palabrasDeComando(texto) {
       }
       pendiente = null;
       actual = '';
+      // Una `{` suelta pertenece a esta orden y abre otra: lo que sigue es el
+      // cuerpo de la funcion o del grupo, no argumentos de lo anterior.
+      if (textoCrudo === '{') cortarOrden();
     }
   };
   // Cierra la orden actual y abre otra del mismo nivel de la pila.

@@ -4977,6 +4977,40 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     }
   });
 
+  test('una llave suelta abre una orden nueva', () => {
+    // El cuerpo de una funcion o de un grupo no se une a lo que va antes de la
+    // llave: el comando que escribe dentro se ve como una orden simple propia.
+    const alcance = {
+      repo: REPO,
+      bloqueDir: 'C:/Users/ana/plan/bloques/b1',
+      temporales: [TEMPORAL, 'C:/Users/ana/.local/share/opencode'],
+    };
+    const auditarConWorkdir = (command) =>
+      auditar([eventoHerramienta('s', 'shell', { command, workdir: REPO })], alcance);
+    const fuera = [
+      'f() { cp a.txt $DEST; }; f',
+      'function f { cp a.txt ../../x.txt; }',
+      '{ cp a.txt $DEST; } > salida.log',
+      'f(){ mkdir ../../fuera; }',
+    ];
+    for (const command of fuera) {
+      const accesos = auditarConWorkdir(command);
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, 'fuera', command);
+      assert.equal(accesos[0].escritura, true, command);
+    }
+    const nada = [
+      'f() { echo $HOME; }; f',
+      'find . -name x -exec rm {} \\;',
+      'echo {a,b} $HOME',
+      "echo '{' $HOME",
+      '{ ls; } 2>&1 | tee salida.log',
+    ];
+    for (const command of nada) {
+      assert.deepEqual(auditarConWorkdir(command), [], command);
+    }
+  });
+
   test('el caso real de mkdir y mv desde el repo sale fuera con escritura', () => {
     const command =
       'mkdir -p "../../planificacion/etapas/x/bloques/y/salidas" && mv salidas/* "../../planificacion/etapas/x/bloques/y/salidas/"';
