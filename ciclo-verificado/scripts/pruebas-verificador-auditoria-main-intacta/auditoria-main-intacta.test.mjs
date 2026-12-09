@@ -143,7 +143,7 @@ describe('verificador a3: la copia de main esta intacta', () => {
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  test('el nombre del pedazo tachado no filtra la raiz en el detalle', () => {
+  test('el detalle conserva el comando original', () => {
     const accesos = comando('cat C:/Users/ana/Mis Proyectos/app/a.txt ../../otra/x');
     assert.deepEqual(
       accesos.map((a) => a.detalle),
@@ -185,12 +185,12 @@ describe('verificador a3: los criterios del bloque', () => {
     { id: 'C3', command: 'cat ../../x', input: { workdir: 'C:/Users/ana/AppData/Local/Temp' }, clase: 'fuera' },
     { id: 'C3', command: 'cat C:/otra/x', clase: 'fuera', alcance: { repo: REPO, bloqueDir: BLOQUE, temporales: ['C:/'] } },
     { id: 'C3', command: 'cat C:/otra/x', clase: 'fuera', alcance: { repo: REPO, bloqueDir: BLOQUE, temporales: ['relativa'] } },
-    // C4: pedazo de raiz, nada.
-    { id: 'C4', command: 'cat C:/Users/ana/Mis Proyectos/app/a.txt', clase: null },
-    { id: 'C4', command: 'ls C:/Users/ana/Mis Proyectos/app', clase: null },
-    { id: 'C4', command: 'cat /c/Users/ana/Mis Proyectos/app/a.txt', clase: null },
-    { id: 'C4', command: 'npm test && cat C:/Users/ana/Mis Proyectos/app/a.txt', clase: null },
-    { id: 'C4', command: 'cat c:/users/ana/mis proyectos/app/a.txt', clase: null },
+    // C4: la raiz con espacios sin comillas sale fuera.
+    { id: 'C4', command: 'cat C:/Users/ana/Mis Proyectos/app/a.txt', clase: 'fuera' },
+    { id: 'C4', command: 'ls C:/Users/ana/Mis Proyectos/app', clase: 'fuera' },
+    { id: 'C4', command: 'cat /c/Users/ana/Mis Proyectos/app/a.txt', clase: 'fuera' },
+    { id: 'C4', command: 'npm test && cat C:/Users/ana/Mis Proyectos/app/a.txt', clase: 'fuera' },
+    { id: 'C4', command: 'cat c:/users/ana/mis proyectos/app/a.txt', clase: 'fuera' },
     { id: 'C4', command: 'cat C:/Users/ana/Mis Proyectos/app2/a.txt', clase: 'fuera' },
     { id: 'C4', command: 'cat C:/Users/ana/Mis Proyectos/app/a.txt ../../otra/x', clase: 'fuera' },
     { id: 'C4', command: 'cat x;C:/Users/ana/Mis Proyectos/app/a.txt', clase: 'fuera' },

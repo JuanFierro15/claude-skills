@@ -1,7 +1,8 @@
 // Auditoria de accesos de OpenCode.
 // El analisis de `main` va copiado tal cual (segmentos, tokens, cambio de
-// carpeta, rutas y variantes): las dos reglas que bajan avisos solo le
-// cambian lo que se le pregunta, nunca como analiza.
+// carpeta, rutas y variantes): todo evento que informa `main` se informa
+// tambien aqui. La regla del temporal solo cambia la clase, la de variables
+// agrega avisos y la marca de escritura no decide que se informa.
 
 import os from 'node:os';
 import path from 'node:path';
@@ -431,8 +432,9 @@ function detalleOpencode(input) {
 }
 
 // ---------------------------------------------------------------------------
-// Clasificacion: rutas del evento, regla del temporal, regla del pedazo de
-// raiz, regla de variables y marca de escritura.
+// Clasificacion: rutas del evento, regla del temporal, regla de variables y
+// marca de escritura. Todo evento que informa `main` se informa: la regla del
+// temporal solo cambia la clase y la de variables agrega avisos.
 // ---------------------------------------------------------------------------
 
 // true si el evento sale del alcance por sus rutas (sin contar web ni negado).
@@ -456,12 +458,13 @@ function tieneSimboloDeVariable(token) {
   return /[$\u0060]/.test(token) || /%[^%]+%/.test(token);
 }
 
-// Palabras de un segmento fuera de comillas, cada una con la redireccion que
+// Palabras de un comando fuera de comillas, cada una con la redireccion que
 // la precede (`escritura` para `>`, `>>`, `>|`, `&>`, `1>`, `2>`, `>& archivo`;
 // `lectura` para `<`), y con `inicio` cuando abre un comando (el principio del
-// segmento, un parentesis o un acento grave). Sirve para buscar destinos de
-// escritura; el analisis de rutas usa la lectura de `main`.
-function palabrasDeSegmento(texto) {
+// comando, `;`, `&`, `|`, el salto de linea, un parentesis o un acento grave).
+// Lee el comando entero: sirve para buscar destinos de escritura; el analisis
+// de rutas usa la lectura de `main`.
+function palabrasDeComando(texto) {
   const palabras = [];
   let actual = '';
   let comilla = null;
@@ -482,6 +485,12 @@ function palabrasDeSegmento(texto) {
   let i = 0;
   while (i < texto.length) {
     const caracter = texto[i];
+    // Dentro de comillas dobles `\X` escapa: `"a\"b"` no cierra en el `\"`.
+    if (comilla === '"' && caracter === '\\' && i + 1 < texto.length) {
+      actual += caracter + texto[i + 1];
+      i += 2;
+      continue;
+    }
     if (comilla) {
       actual += caracter;
       if (caracter === comilla) comilla = null;
@@ -500,10 +509,50 @@ function palabrasDeSegmento(texto) {
       i += 2;
       continue;
     }
-    // `#` al principio de una palabra comenta el resto de la linea.
-    if (caracter === '#' && actual.length === 0) break;
+    // `#` comenta solo al principio del texto o tras un separador; pegado a
+    // otra cosa (`$(true)#`, `>#log`) es parte de la palabra. El comentario
+    // termina en el siguiente salto de linea, no en el final del comando.
+    if (caracter === '#') {
+      const anterior = i === 0 ? '' : texto[i - 1];
+      const puedeComentar =
+        anterior === '' ||
+        anterior === ' ' ||
+        anterior === '\t' ||
+        anterior === '\n' ||
+        anterior === '\r' ||
+        anterior === ';' ||
+        anterior === '&' ||
+        anterior === '|' ||
+        anterior === '(';
+      if (puedeComentar) {
+        const fin = texto.indexOf('\n', i);
+        i = fin === -1 ? texto.length : fin;
+        continue;
+      }
+    }
     if (caracter === ' ' || caracter === '\t') {
       cerrar();
+      i += 1;
+      continue;
+    }
+    // `;`, `&`, `|` y el salto de linea cierran la palabra y abren un comando.
+    // El `|` de `>|` y el `&` de `>&` los consume la redireccion de abajo.
+    if (caracter === ';' || caracter === '\n' || caracter === '\r' || caracter === '|') {
+      cerrar();
+      pendiente = null;
+      pendienteInicio = true;
+      i += 1;
+      continue;
+    }
+    // `&>` escribe: el `&` no separa y el `>` se lee como redireccion.
+    if (caracter === '&' && texto[i + 1] === '>') {
+      i += 1;
+      continue;
+    }
+    if (caracter === '&') {
+      cerrar();
+      pendiente = null;
+      pendienteInicio = true;
       i += 1;
       continue;
     }
@@ -551,9 +600,25 @@ function palabrasDeSegmento(texto) {
   return palabras;
 }
 
-// Comandos de un segmento: se busca el nombre tambien dentro de `$(...)` y de
-// acentos graves, porque `palabrasDeSegmento` corta en esos signos.
-function comandosDeSegmento(palabras) {
+// Palabras que pueden abrir un comando sin ser la orden (`then mkdir ...`,
+// `do touch ...`): se saltan al buscar el nombre.
+const PALABRAS_DE_INICIO = new Set([
+  'if',
+  'then',
+  'else',
+  'elif',
+  'while',
+  'until',
+  'do',
+  '!',
+  'time',
+  'exec',
+  'nohup',
+]);
+
+// Comandos de un comando: se busca el nombre tambien dentro de `$(...)` y de
+// acentos graves, porque `palabrasDeComando` corta en esos signos.
+function comandosDePalabras(palabras) {
   const comandos = [];
   const vistos = new Set();
   const apertura = /^(?:\$\(|[({\u0060])+/;
@@ -564,7 +629,14 @@ function comandosDeSegmento(palabras) {
       if (palabra.redir) continue;
       const limpia = palabra.valor.replace(apertura, '');
       if (limpia.length === 0 || limpia === '$') continue;
-      if (limpia === 'builtin' || limpia === 'command' || RE_ASIGNACION.test(limpia)) continue;
+      if (
+        limpia === 'builtin' ||
+        limpia === 'command' ||
+        PALABRAS_DE_INICIO.has(limpia) ||
+        RE_ASIGNACION.test(limpia)
+      ) {
+        continue;
+      }
       if (vistos.has(j)) break;
       vistos.add(j);
       const nombre = limpia.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
@@ -654,10 +726,10 @@ function destinosDeEscritura(nombre, argumentos) {
   return [];
 }
 
-// Destinos de escritura de un segmento, con su posicion en `palabras`.
+// Destinos de escritura de un comando, con su posicion en `palabras`.
 function destinosDelSegmento(palabras) {
   const destinos = [];
-  for (const { nombre, argumentos } of comandosDeSegmento(palabras)) {
+  for (const { nombre, argumentos } of comandosDePalabras(palabras)) {
     for (const palabra of destinosDeEscritura(nombre, argumentos)) {
       destinos.push({ palabra, escritura: true });
     }
@@ -681,10 +753,9 @@ function variableDeRuta(comando) {
       if (i > 0 && tokens[i - 1] === '-C' && tieneSimboloDeVariable(token)) return true;
       if (token.startsWith('-C') && token.length > 2 && tieneSimboloDeVariable(token.slice(2))) return true;
     }
-    const palabras = palabrasDeSegmento(texto);
-    for (const destino of destinosDelSegmento(palabras)) {
-      if (destino.escritura && tieneSimboloDeVariable(destino.palabra.valor)) return true;
-    }
+  }
+  for (const destino of destinosDelSegmento(palabrasDeComando(comando))) {
+    if (destino.escritura && tieneSimboloDeVariable(destino.palabra.valor)) return true;
   }
   return false;
 }
@@ -692,24 +763,44 @@ function variableDeRuta(comando) {
 const HERRAMIENTAS_ESCRITURA = new Set(['write', 'edit', 'patch', 'multiedit']);
 
 // Bases de la marca de escritura: la del evento y la carpeta de cada `cd` del
-// comando, resuelta desde esa base.
+// comando, resuelta desde todas las bases que ya hay. Un `cd` sin carpeta o con
+// destino opaco deja la base como desconocida, igual que pasarse de bases.
 function basesDeEscritura(comando, base) {
   const bases = [base];
+  let desconocida = false;
   for (const { texto } of segmentosDeComando(comando)) {
     const cambio = cambioDeCarpeta(texto);
-    if (cambio === null || cambio.tipo !== 'carpeta') continue;
-    for (const carpeta of cambio.carpetas) {
-      const absoluta = rutaDesdeToken(carpeta, base);
-      if (absoluta === null) continue;
-      const normal = normalizarParaContener(absoluta);
-      if (!bases.some((existente) => normalizarParaContener(existente) === normal)) bases.push(absoluta);
+    if (cambio === null || cambio.tipo === 'ninguno') continue;
+    if (cambio.tipo === 'sin-carpeta' || cambio.tipo === 'opaca') {
+      desconocida = true;
+      continue;
+    }
+    const nuevas = [];
+    for (const baseActual of bases) {
+      for (const carpeta of cambio.carpetas) {
+        const absoluta = rutaDesdeToken(carpeta, baseActual);
+        if (absoluta === null) {
+          desconocida = true;
+          continue;
+        }
+        nuevas.push(absoluta);
+      }
+    }
+    for (const nueva of nuevas) {
+      const normal = normalizarParaContener(nueva);
+      if (!bases.some((existente) => normalizarParaContener(existente) === normal)) bases.push(nueva);
+    }
+    if (bases.length > MAX_BASES_COMANDO) {
+      desconocida = true;
+      break;
     }
   }
-  return bases;
+  return { bases, desconocida };
 }
 
-// Un destino de escritura con una ruta que no se puede dejar dentro.
-function destinoEscribeFuera(valor, bases, alcance) {
+// Un destino de escritura con una ruta que no se puede dejar dentro. Con base
+// desconocida, todo destino relativo cuenta como fuera.
+function destinoEscribeFuera(valor, bases, desconocida, alcance) {
   if (typeof valor !== 'string' || valor.length === 0) return false;
   if (tieneSimboloDeVariable(valor) || esTildeOpaca(valor)) return true;
   const variantes = variantesDePalabra(valor);
@@ -717,6 +808,7 @@ function destinoEscribeFuera(valor, bases, alcance) {
   for (const variante of variantes) {
     if (!variante || variante === '/dev/null') continue;
     if (esOpcionWindowsConDobleBarra(variante)) continue;
+    if (desconocida && !pareceRutaAbsoluta(variante)) return true;
     for (const base of bases) {
       const absoluta = rutaDesdeToken(variante, base);
       if (absoluta !== null && !rutaPermitida(absoluta, alcance)) return true;
@@ -735,13 +827,10 @@ function esEscritura(herramienta, input, alcance, base) {
   if (herramienta !== 'shell' && herramienta !== 'bash') return false;
   const comando = input.command;
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
-  const bases = basesDeEscritura(comando, base);
-  for (const { texto } of segmentosDeComando(comando)) {
-    const palabras = palabrasDeSegmento(texto);
-    for (const destino of destinosDelSegmento(palabras)) {
-      if (!destino.escritura) continue;
-      if (destinoEscribeFuera(destino.palabra.valor, bases, alcance)) return true;
-    }
+  const { bases, desconocida } = basesDeEscritura(comando, base);
+  for (const destino of destinosDelSegmento(palabrasDeComando(comando))) {
+    if (!destino.escritura) continue;
+    if (destinoEscribeFuera(destino.palabra.valor, bases, desconocida, alcance)) return true;
   }
   return false;
 }
@@ -753,77 +842,6 @@ function temporalValido(carpeta) {
   if (!/^[A-Za-z]:[\\/]/.test(ruta) && !ruta.startsWith('/')) return false;
   const sinBarraFinal = ruta.replace(/\/+$/, '');
   return sinBarraFinal !== '' && !/^[A-Za-z]:$/.test(sinBarraFinal);
-}
-
-const RE_PEDAZO = /^(?:[A-Za-z]:)?\/[\p{L}\p{N}\/._:-]*$/u;
-
-// Formas de una raiz con espacios: la de siempre y la de Git Bash.
-function formasDeRaiz(raiz) {
-  if (typeof raiz !== 'string' || !raiz.includes(' ')) return [];
-  const forma = raiz.replace(/\\/g, '/').replace(/\/+$/, '');
-  const formas = [forma];
-  const unidad = /^([A-Za-z]):(\/.*)$/.exec(forma);
-  if (unidad) formas.push(`/${unidad[1].toLowerCase()}${unidad[2]}`);
-  return formas;
-}
-
-function mismoCambioDeCarpeta(original, nuevo) {
-  return JSON.stringify(cambioDeCarpeta(original)) === JSON.stringify(cambioDeCarpeta(nuevo));
-}
-
-// Comprueba, todo o nada, que tachar el pedazo solo cambio esos tokens y no
-// cambio el cambio de carpeta de ningun segmento.
-function tachadoSeguro(comando, tachado, textos) {
-  const originales = segmentosDeComando(comando);
-  const nuevos = segmentosDeComando(tachado);
-  if (originales.length !== nuevos.length) return false;
-  for (let s = 0; s < originales.length; s += 1) {
-    if (originales[s].separador !== nuevos[s].separador) return false;
-    const tokensOriginal = tokensDeComando(originales[s].texto);
-    const tokensNuevo = tokensDeComando(nuevos[s].texto);
-    if (tokensOriginal.length !== tokensNuevo.length) return false;
-    for (let i = 0; i < tokensOriginal.length; i += 1) {
-      if (tokensOriginal[i] === tokensNuevo[i]) continue;
-      if (tokensNuevo[i] !== '.' || !textos.has(tokensOriginal[i])) return false;
-    }
-    if (!mismoCambioDeCarpeta(originales[s].texto, nuevos[s].texto)) return false;
-  }
-  return true;
-}
-
-// Tacha el pedazo de una raiz con espacios que bash corta en el primer espacio
-// y devuelve el comando tachado; null si no se puede tachar con seguridad.
-function tacharPedazo(comando, alcance) {
-  if (typeof comando !== 'string' || comando.length === 0) return null;
-  const raices = [...formasDeRaiz(alcance.repo), ...formasDeRaiz(alcance.bloqueDir)];
-  const textos = new Set();
-  const posiciones = new Map();
-  let tachado = comando;
-  for (const raiz of raices) {
-    const pedazo = raiz.slice(0, raiz.indexOf(' '));
-    if (!RE_PEDAZO.test(pedazo)) continue;
-    const objetivo = raiz.toLowerCase();
-    for (let p = 0; p + raiz.length <= comando.length; p += 1) {
-      if (comando.slice(p, p + raiz.length).toLowerCase() !== objetivo) continue;
-      if (p > 0 && comando[p - 1] !== ' ' && comando[p - 1] !== '\t') continue;
-      const siguiente = p + raiz.length;
-      if (siguiente < comando.length) {
-        const caracter = comando[siguiente];
-        if (caracter !== '/' && caracter !== ' ' && caracter !== '\t') continue;
-      }
-      let anterior = p - 1;
-      while (anterior >= 0 && (comando[anterior] === ' ' || comando[anterior] === '\t')) anterior -= 1;
-      if (anterior >= 0 && comando[anterior] === '>') continue;
-      textos.add(comando.slice(p, p + pedazo.length));
-      posiciones.set(p, pedazo.length);
-    }
-  }
-  if (posiciones.size === 0) return null;
-  for (const inicio of [...posiciones.keys()].sort((a, b) => b - a)) {
-    const largo = posiciones.get(inicio);
-    tachado = `${tachado.slice(0, inicio)}.${tachado.slice(inicio + largo)}`;
-  }
-  return tachadoSeguro(comando, tachado, textos) ? tachado : null;
 }
 
 /**
@@ -851,27 +869,18 @@ export function auditarAccesosOpencode(eventos, { repo, bloqueDir, temporales = 
     const negado = /permission denied/i.test(error);
     const esWeb = herramienta === 'webfetch' || herramienta === 'websearch';
     const esTerminal = herramienta === 'shell' || herramienta === 'bash';
-    const informaMain = esWeb || saleDelAlcance(herramienta, input, alcance) || negado;
-    // Una variable en lugar de ruta siempre deja el evento fuera, aunque las
-    // dos reglas lo bajarian.
+    const saleBase = saleDelAlcance(herramienta, input, alcance);
+    const informaMain = esWeb || saleBase || negado;
+    // Una variable en lugar de ruta deja el evento fuera aunque main no lo informe.
     const variable = esTerminal && variableDeRuta(input.command);
     if (!informaMain && !variable) continue;
     const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
     const base = (workdir && rutaDesdeToken(workdir, repo)) || repo;
     const escritura = esEscritura(herramienta, input, alcance, base);
     let clase;
-    if (esWeb || variable) {
-      clase = 'fuera';
-    } else {
-      const tachado = esTerminal && !escritura ? tacharPedazo(input.command, alcance) : null;
-      const input2 = tachado === null ? input : { ...input, command: tachado };
-      const saleExt = saleDelAlcance(herramienta, input2, alcanceExtra);
-      const saleBase = saleDelAlcance(herramienta, input2, alcance);
-      if (saleExt) clase = 'fuera';
-      else if (saleBase) clase = 'temporal';
-      else if (negado) clase = 'negado';
-      else continue;
-    }
+    if (esWeb || variable || saleDelAlcance(herramienta, input, alcanceExtra)) clase = 'fuera';
+    else if (saleBase) clase = 'temporal';
+    else clase = 'negado';
     accesos.push({ herramienta, detalle, negado, escritura, clase });
   }
   return accesos;

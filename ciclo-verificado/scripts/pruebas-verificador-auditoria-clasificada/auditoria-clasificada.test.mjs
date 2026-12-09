@@ -220,13 +220,13 @@ describe('verificador auditoria clasificada: C5 escrituras', () => {
 });
 
 describe('verificador auditoria clasificada: C6 rutas sin comillas con espacios', () => {
-  test('C6: rutas del repo con espacios no se informan', () => {
+  test('C6: rutas del repo con espacios sin comillas salen fuera', () => {
     for (const command of [
       'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
       'cat c:/users/ana/mis proyectos/APP/src/x.ts',
       'cat /c/Users/ana/Mis Proyectos/app/src/x.ts',
     ]) {
-      assert.deepEqual(comando(command, { workdir: REPO }), [], command);
+      assert.deepEqual(clases(comando(command, { workdir: REPO })), ['fuera'], command);
     }
   });
 
@@ -258,10 +258,12 @@ describe('verificador auditoria clasificada: C6 rutas sin comillas con espacios'
       temporales: [TEMP1, TEMP2],
     };
     assert.deepEqual(
-      auditar([
-        evento('shell', { command: 'cat C:/Users/ana/plan/Mis Bloques/b1/salidas/x.md', workdir: REPO }),
-      ], bloqueEspacios),
-      [],
+      clases(
+        auditar([
+          evento('shell', { command: 'cat C:/Users/ana/plan/Mis Bloques/b1/salidas/x.md', workdir: REPO }),
+        ], bloqueEspacios),
+      ),
+      ['fuera'],
     );
     const temporalEspacios = { repo: REPO, bloqueDir: BLOQUE, temporales: ['C:/Users/ana/Mi Temp'] };
     assert.deepEqual(
