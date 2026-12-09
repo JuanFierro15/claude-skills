@@ -460,27 +460,44 @@ function tieneSimboloDeVariable(token) {
 
 // Palabras de un comando fuera de comillas, cada una con la redireccion que
 // la precede (`escritura` para `>`, `>>`, `>|`, `&>`, `1>`, `2>`, `>& archivo`;
-// `lectura` para `<`), y con `inicio` cuando abre un comando (el principio del
-// comando, `;`, `&`, `|`, el salto de linea, un parentesis o un acento grave).
-// Lee el comando entero: sirve para buscar destinos de escritura; el analisis
-// de rutas usa la lectura de `main`.
+// `lectura` para `<`) y con la orden simple a la que pertenece (`orden`):
+// `;`, `&`, `|` y el salto de linea abren una orden nueva en el mismo nivel,
+// `(`, `$(` y el acento grave abren una orden interior y `)` la cierra. Lee el
+// comando entero: sirve para buscar destinos de escritura; el analisis de rutas
+// usa la lectura de `main`.
 function palabrasDeComando(texto) {
   const palabras = [];
   let actual = '';
   let comilla = null;
   let pendiente = null;
-  let pendienteInicio = true;
+  // Pila de ordenes abiertas: la base y las interiores de `(...)` y de `` ` ``.
+  const pila = [{ orden: 0, tipo: 'base' }];
+  let siguienteOrden = 1;
   const cerrar = () => {
     if (actual.length > 0) {
       const crudo = actual.replace(/"([^"]*)"|'([^']*)'/g, (_, dobles, simples) => dobles ?? simples);
       const valor = quitarComillasExtremas(crudo);
       if (valor.length > 0) {
-        palabras.push({ valor, redir: pendiente, inicio: pendienteInicio, indice: palabras.length });
+        palabras.push({
+          valor,
+          redir: pendiente,
+          orden: pila[pila.length - 1].orden,
+          indice: palabras.length,
+        });
       }
       pendiente = null;
-      pendienteInicio = false;
       actual = '';
     }
+  };
+  // Cierra la orden actual y abre otra del mismo nivel de la pila.
+  const cortarOrden = () => {
+    const cima = pila[pila.length - 1];
+    pila[pila.length - 1] = { orden: siguienteOrden, tipo: cima.tipo };
+    siguienteOrden += 1;
+  };
+  const abrirOrden = (tipo) => {
+    pila.push({ orden: siguienteOrden, tipo });
+    siguienteOrden += 1;
   };
   let i = 0;
   while (i < texto.length) {
@@ -540,7 +557,7 @@ function palabrasDeComando(texto) {
     if (caracter === ';' || caracter === '\n' || caracter === '\r' || caracter === '|') {
       cerrar();
       pendiente = null;
-      pendienteInicio = true;
+      cortarOrden();
       i += 1;
       continue;
     }
@@ -552,13 +569,28 @@ function palabrasDeComando(texto) {
     if (caracter === '&') {
       cerrar();
       pendiente = null;
-      pendienteInicio = true;
+      cortarOrden();
       i += 1;
       continue;
     }
-    if (caracter === '(' || caracter === ')' || caracter === '\u0060') {
+    // `(` y el `(` de `$(` abren una orden interior; `)` la cierra y vuelve a
+    // la de afuera. El acento grave abre una orden interior y la cierra.
+    if (caracter === '(') {
       cerrar();
-      pendienteInicio = true;
+      abrirOrden('parentesis');
+      i += 1;
+      continue;
+    }
+    if (caracter === ')') {
+      cerrar();
+      if (pila.length > 1) pila.pop();
+      i += 1;
+      continue;
+    }
+    if (caracter === '\u0060') {
+      cerrar();
+      if (pila[pila.length - 1].tipo === 'backtick') pila.pop();
+      else abrirOrden('backtick');
       i += 1;
       continue;
     }
@@ -578,18 +610,15 @@ function palabrasDeComando(texto) {
         if (k > j + 1) {
           // Duplicacion de descriptor: `2>&1`, `>&2`; no escribe un archivo.
           pendiente = null;
-          pendienteInicio = false;
           i = k;
           continue;
         }
         // `>& archivo` escribe stdout y stderr en el archivo.
         pendiente = caracter === '>' ? 'escritura' : 'lectura';
-        pendienteInicio = false;
         i = j + 1;
         continue;
       }
       pendiente = caracter === '>' ? 'escritura' : 'lectura';
-      pendienteInicio = false;
       i = j;
       continue;
     }
@@ -616,16 +645,21 @@ const PALABRAS_DE_INICIO = new Set([
   'nohup',
 ]);
 
-// Comandos de un comando: se busca el nombre tambien dentro de `$(...)` y de
-// acentos graves, porque `palabrasDeComando` corta en esos signos.
+// Comandos de un comando: cada orden simple aporta a lo sumo un comando, con
+// las palabras de su propio grupo como argumentos (nunca las de otra orden).
 function comandosDePalabras(palabras) {
   const comandos = [];
-  const vistos = new Set();
   const apertura = /^(?:\$\(|[({\u0060])+/;
-  for (let i = 0; i < palabras.length; i += 1) {
-    if (!palabras[i].inicio) continue;
-    for (let j = i; j < palabras.length; j += 1) {
-      const palabra = palabras[j];
+  const grupos = new Map();
+  for (const palabra of palabras) {
+    if (!grupos.has(palabra.orden)) grupos.set(palabra.orden, []);
+    grupos.get(palabra.orden).push(palabra);
+  }
+  for (const grupo of grupos.values()) {
+    let nombre = null;
+    let indiceNombre = -1;
+    for (let j = 0; j < grupo.length; j += 1) {
+      const palabra = grupo[j];
       if (palabra.redir) continue;
       const limpia = palabra.valor.replace(apertura, '');
       if (limpia.length === 0 || limpia === '$') continue;
@@ -637,12 +671,12 @@ function comandosDePalabras(palabras) {
       ) {
         continue;
       }
-      if (vistos.has(j)) break;
-      vistos.add(j);
-      const nombre = limpia.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
-      comandos.push({ nombre, argumentos: palabras.slice(j + 1) });
+      nombre = limpia.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+      indiceNombre = j;
       break;
     }
+    if (nombre === null) continue;
+    comandos.push({ nombre, argumentos: grupo.slice(indiceNombre + 1) });
   }
   return comandos;
 }
@@ -754,7 +788,27 @@ function variableDeRuta(comando) {
       if (token.startsWith('-C') && token.length > 2 && tieneSimboloDeVariable(token.slice(2))) return true;
     }
   }
-  for (const destino of destinosDelSegmento(palabrasDeComando(comando))) {
+  // La lectura por palabras respeta las comillas y las ordenes del comando.
+  const palabras = palabrasDeComando(comando);
+  for (let i = 0; i < palabras.length; i += 1) {
+    const palabra = palabras[i];
+    if (palabra.redir) continue;
+    if (RE_VARIABLE_DE_RUTA.test(palabra.valor)) return true;
+    if (palabra.valor === '-C') {
+      const siguiente = palabras
+        .slice(i + 1)
+        .find((candidata) => candidata.orden === palabra.orden && !candidata.redir);
+      if (siguiente && tieneSimboloDeVariable(siguiente.valor)) return true;
+    }
+    if (
+      palabra.valor.startsWith('-C') &&
+      palabra.valor.length > 2 &&
+      tieneSimboloDeVariable(palabra.valor.slice(2))
+    ) {
+      return true;
+    }
+  }
+  for (const destino of destinosDelSegmento(palabras)) {
     if (destino.escritura && tieneSimboloDeVariable(destino.palabra.valor)) return true;
   }
   return false;
@@ -766,6 +820,8 @@ const HERRAMIENTAS_ESCRITURA = new Set(['write', 'edit', 'patch', 'multiedit']);
 // comando, resuelta desde todas las bases que ya hay. Un `cd` sin carpeta o con
 // destino opaco deja la base como desconocida, igual que pasarse de bases.
 function basesDeEscritura(comando, base) {
+  // Sin una base de texto (evento sin `repo`), la base es desconocida.
+  if (typeof base !== 'string') return { bases: [], desconocida: true };
   const bases = [base];
   let desconocida = false;
   for (const { texto } of segmentosDeComando(comando)) {

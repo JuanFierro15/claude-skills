@@ -5376,6 +5376,40 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
   ]);
   agregarComandos([{ valor: 'cd .. && cd .. && echo x > salida.txt', workdir: `${REPO}/sub` }]);
 
+  // La cuarta revision: cada orden de un comando compuesto lee solo sus
+  // propias palabras.
+  const comandosCuartaRevision = {
+    fueraEscritura: [
+      'cp a.txt $DEST && echo ok',
+      'if true; then cp a.txt $DEST; fi',
+      'for x in 1; do cp a.txt $DEST; done',
+      'echo $(cp a.txt $DEST) ok',
+      'cp a.txt ../../fuera.txt && echo ok',
+      'if true; then cp a.txt ../../fuera.txt; fi',
+      'cp $(echo a.txt) $DEST',
+      'mkdir $(echo sub) ../../fuera',
+    ],
+    fueraLectura: [
+      'echo "a\\"b" ; git -C "$DEST" status',
+      'cp a.txt b.txt && ls -t ../../otra',
+      'mkdir sub && cat ../../otra/x',
+    ],
+    nada: [
+      'rm -f dentro.txt && echo $HOME',
+      'mkdir -p dist && for f in *.js; do echo $f; done',
+      "sed 's/a/b/' a.txt | grep -i $PATRON",
+      'touch a.txt; echo $USER',
+    ],
+  };
+  agregarComandos(
+    [
+      ...comandosCuartaRevision.fueraEscritura,
+      ...comandosCuartaRevision.fueraLectura,
+      ...comandosCuartaRevision.nada,
+    ],
+    { workdir: REPO },
+  );
+
   // Eventos de la auditoria clasificada.
   agregarEventos([
     ['read', { filePath: 'C:/otra/cosa.txt' }],
@@ -5866,6 +5900,83 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
       );
       assert.equal(accesos.length, 1, valor);
       assert.equal(accesos[0].escritura, escritura, valor);
+    }
+  });
+
+  // La cuarta revision: cada orden simple se lee aparte de las otras.
+  test('los comandos de la cuarta revision', () => {
+    const resultados = [
+      ...comandosCuartaRevision.fueraEscritura.map((command) => [command, 'fuera', true]),
+      ...comandosCuartaRevision.fueraLectura.map((command) => [command, 'fuera', false]),
+      ...comandosCuartaRevision.nada.map((command) => [command, null, null]),
+    ];
+    for (const [command, clase, escritura] of resultados) {
+      const accesos = auditarAccesosOpencode(
+        [eventoHerramienta('s', 'bash', { command, workdir: REPO })],
+        alcanceRevision,
+      );
+      if (clase === null) {
+        assert.deepEqual(accesos, [], command);
+        continue;
+      }
+      assert.equal(accesos.length, 1, command);
+      assert.equal(accesos[0].clase, clase, command);
+      assert.equal(accesos[0].escritura, escritura, command);
+    }
+  });
+
+  test('una orden no ve las palabras de otra', () => {
+    const ordenes = [
+      'cp a.txt $DEST',
+      'cp a.txt b.txt',
+      'cp a.txt ../../fuera.txt',
+      'mkdir -p dist',
+      'mkdir ../../fuera',
+      'rm -f dentro.txt',
+      'echo $HOME',
+      'echo x > ../../a.txt',
+      'echo x >| $DEST',
+      'cat ../../otra/x',
+      'ls -t src',
+      'git -C $DEST status',
+      'sed -i s/a/b/ a.txt',
+      'touch C:/otra/a.txt',
+    ];
+    const separadores = ['; ', ' && ', ' || ', ' | ', '\n'];
+    const observar = (command) => {
+      const accesos = auditarAccesosOpencode(
+        [eventoHerramienta('s', 'bash', { command, workdir: REPO })],
+        alcanceRevision,
+      );
+      return accesos.length === 0 ? null : accesos[0];
+    };
+    for (const a of ordenes) {
+      for (const b of ordenes) {
+        const soloA = observar(a);
+        const soloB = observar(b);
+        for (const separador of separadores) {
+          const command = `${a}${separador}${b}`;
+          const juntos = observar(command);
+          assert.equal(Boolean(juntos), Boolean(soloA || soloB), command);
+          if (juntos) {
+            assert.equal(juntos.escritura, Boolean(soloA?.escritura || soloB?.escritura), command);
+          }
+        }
+      }
+    }
+  });
+
+  test('sin repo no lanza y devuelve una entrada como main', () => {
+    const casos = [
+      eventoHerramienta('s', 'bash', { command: 'touch relativo.txt' }, {
+        status: 'error',
+        error: 'Permission denied',
+      }),
+      eventoHerramienta('s', 'bash', { command: 'cat C:/otra/x && echo x > salida.txt' }),
+    ];
+    for (const evento of casos) {
+      assert.equal(auditarAccesosOpencode([evento]).length, 1);
+      assert.equal(auditarConMain([evento]).length, 1);
     }
   });
 });
