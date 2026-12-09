@@ -524,24 +524,23 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    - El análisis es una copia literal de la versión anterior
      (`scripts/pruebas/auditoria-main.mjs`); una prueba comprueba que el
      texto de cada función sea el mismo. Solo cambia `rutaPermitida`, que
-     acepta carpetas extra. Ese análisis decide qué accesos se informan.
-   - Solo dos reglas bajan un aviso, y las dos vuelven a preguntarle al
-     mismo análisis:
-     - **Temporal:** si con las carpetas temporales permitidas el acceso ya
-       no sale, es `temporal`. Son temporales `os.tmpdir()` y la carpeta de
-       OpenCode, o la lista de `CICLO_TEMPORALES` (separada por
-       `path.delimiter`; vacía, ninguna). Como lo resuelve el mismo
-       análisis, `cd <temporal> && cat ../x` sale `fuera`. Las variables
-       (`$TMPDIR/x`) no se resuelven: salen `fuera`.
-     - **Pedazo de raíz:** en `cat C:/Users/ana/Mis Proyectos/app/x` sin
-       comillas, bash parte la ruta del repositorio en el espacio. Si la
-       raíz aparece completa y literal, se tacha solo el primer pedazo
-       (`C:/Users/ana/Mis`) y se vuelve a preguntar. No se tacha nada si el
-       comando escribe, si el pedazo va tras un `>` o si tacharlo cambia
-       cómo el análisis parte el comando, sus palabras o sus `cd`.
-   - Una variable en lugar de una ruta (`$HOME/x`, `> $DEST`,
-     `git -C $DEST`) agrega un aviso `fuera`, aunque el análisis no lo
-     informe.
+     acepta carpetas extra. Ese análisis decide qué accesos se informan, y
+     ninguna regla esconde uno: todo lo que la versión anterior informaba
+     se sigue informando. Una prueba diferencial lo comprueba con un
+     corpus de comandos.
+   - **Temporal:** si con las carpetas temporales permitidas el acceso ya
+     no sale, se informa como `temporal`. Son temporales `os.tmpdir()` y
+     la carpeta de OpenCode, o la lista de `CICLO_TEMPORALES` (separada
+     por `path.delimiter`; vacía, ninguna). Como lo resuelve el mismo
+     análisis, `cd <temporal> && cat ../x` sale `fuera`. Las variables
+     (`$TMPDIR/x`) no se resuelven: salen `fuera`.
+   - Una variable en lugar de una ruta (`$HOME/x`, `git -C $DEST`) o en el
+     destino de una escritura (`> $DEST`, `>| $DEST`, `cp a $DEST`) agrega
+     un aviso `fuera`, aunque el análisis no lo informe.
+   - Una ruta del repositorio con espacios y sin comillas
+     (`cat C:/Users/ana/Mis Proyectos/app/x`) sale `fuera`: bash la parte
+     en el espacio y de verdad lee `C:/Users/ana/Mis`. Entre comillas no
+     se informa.
 
    Las clases son:
    - `fuera`: la web, una variable en lugar de ruta, o algo que sale aun
@@ -554,9 +553,12 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    - con las herramientas `write`, `edit`, `patch` y `multiedit`;
    - en la terminal, con `mkdir`, `touch`, `rm`, `rmdir`, `tee`,
      `truncate` o `mv`, el destino de `cp`, `ln` o `install`, `sed -i` o
-     una redirección de salida, también dentro de `$(...)`.
+     una redirección de salida, también dentro de `$(...)`, de `if` o de
+     `for`, y desde la carpeta de cada `cd` del comando.
 
-   Es una marca de mejor esfuerzo: si falla, el acceso igual se informa.
+   Es una marca de mejor esfuerzo: no decide si el acceso se informa, solo
+   lo resalta. Si falla (un comando de escritura que no está en la lista,
+   como `curl -o`), el acceso igual se informa, sin la marca.
 
    Límites:
    - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o
