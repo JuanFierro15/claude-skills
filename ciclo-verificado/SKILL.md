@@ -50,6 +50,7 @@ cosa, manda el proyecto.
 | `cupo-nan.mjs` | Cupo de NaN |
 | `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
 | `auditoria.mjs` | Auditoría de los accesos de OpenCode |
+| `metricas.mjs` | `--metricas`: junta los `resultado.json` de una carpeta (sección 6) |
 
 Cada módulo importa solo de los anteriores de la tabla, y `ciclo.mjs` reexporta los nombres que usan las pruebas.
 
@@ -82,7 +83,8 @@ Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
 - Pendiente de medir (03-12-2026): en el primer bloque con el respaldo, Opus
   verificando costó 1,90 USD y Sonnet implementando 0,54 (3,5 veces). Con
   tres o cuatro bloques más con el respaldo, Opus compara los `consumo` de
-  sus `resultado.json` y le propone a Juan si conviene cambiar ese par.
+  sus `resultado.json` (la tabla por modelo de `--metricas`, sección 6) y
+  le propone a Juan si conviene cambiar ese par.
 - **Cupo de NaN**, por modelo:
   - Cada modelo tiene su cupo por periodo de facturación: DeepSeek 1.000 M y
     GLM 500 M de tokens, con la caché incluida. Se renueva el día 6 de cada
@@ -844,6 +846,36 @@ bloque y los controles:
 "Todo el código se revisa antes del PR" se cumple así: el verificador lee y
 prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
 
+### Métricas y escapes
+
+Desde el 09-12-2026, de las métricas de la skill `santa-method` de ECC: las
+reglas de la sección 1 nacieron de errores que se escaparon del ciclo, pero se
+anotaban a mano y sin números.
+
+- **Métricas:** `node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs"
+  --metricas <carpeta>` recorre la carpeta (una etapa, o todo
+  `planificacion/`) y escribe en Markdown la tabla de "Métricas del ciclo"
+  del `REPORTE.md`: cada bloque con su estado, su par, sus rondas, sus
+  intentos (suma los `resultado-intento<N>.json`), sus tokens, su costo en
+  USD y su duración; un resumen (aprobados por ronda, escalados por código,
+  relanzados) y una tabla por modelo. Con `--json` da los mismos datos
+  crudos. Solo lee: no escribe ni lanza nada. Un `resultado.json` roto sale
+  en "Archivos que no se pudieron leer", sin cortar el resto; una carpeta
+  sin ningún resultado válido no cuenta como bloque. Los bloques sin estado
+  conocido salen en "Otros", así que aprobados, escalados, errores y otros
+  suman el total.
+- **Escapes:** un escape es un error que pasó el ciclo y lo encontró
+  alguien después: la revisión dirigida, la revisión sin ventana, el
+  revisor del PR o Juan. Se anota el mismo día en
+  `~/.claude/referencias/escapes-del-ciclo.md` (fecha, proyecto, etapa y
+  bloque, quién lo encontró, qué falló, el tipo y la regla que lo cubre) y
+  en el `REPORTE.md` de la etapa. Sin esa carpeta (Miguel), solo en el
+  reporte.
+  - Con dos escapes del mismo tipo sin regla, Opus le propone a Juan una
+    regla nueva para la sección 1 o para la plantilla del verificador.
+  - Si el tipo ya tiene regla y se repite, la regla no funciona: se revisa
+    antes de agregar otra.
+
 ## Límites conocidos
 
 - Los archivos ignorados por git (`.env`, builds) no entran en los controles de
@@ -858,13 +890,14 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
 
   Los cambios de texto de las skills los hace Opus directo, con un commit
   por cambio. Sin `.bak`: el historial está en git.
-- El script tiene sus pruebas en `scripts/ciclo.test.mjs`, y las de los
-  verificadores que aprobaron sus cambios en las carpetas
-  `scripts/pruebas-verificador*/` (una por bloque). Si se cambia el script,
-  correr todas desde la raíz del repositorio de skills (unos 5 minutos):
+- El script tiene sus pruebas en `scripts/ciclo.test.mjs` y
+  `scripts/metricas.test.mjs`, y las de los verificadores que aprobaron sus
+  cambios en las carpetas `scripts/pruebas-verificador*/` (una por bloque).
+  Si se cambia el script, correr todas desde la raíz del repositorio de
+  skills (unos 8 minutos):
 
   ```
-  node --test ciclo-verificado/scripts/ciclo.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
 
   Lanzarlas con `con-limite` y la salida a un log: son una suite completa.

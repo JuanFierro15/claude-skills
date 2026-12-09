@@ -11,6 +11,7 @@ import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalid
 import { etiquetasPar, leerRutaPermisosAgy, validarYLeerConfiguracion } from './lib/config.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
+import { mostrarMetricas } from './lib/metricas.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
 
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
@@ -79,6 +80,10 @@ export async function main() {
   const argBloque = process.argv[2];
   if (argBloque === '--presupuesto') {
     await mostrarPresupuesto(process.argv.slice(3));
+    return;
+  }
+  if (argBloque === '--metricas') {
+    mostrarMetricas(process.argv.slice(3));
     return;
   }
 
