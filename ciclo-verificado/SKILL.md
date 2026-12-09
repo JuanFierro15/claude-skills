@@ -619,6 +619,9 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    de escritura que no está en la lista (`curl -o`) sale sin la marca.
 
    Límites:
+   - solo se auditan los turnos de OpenCode: en los de Claude Code (#20) y
+     agy (#21) las listas quedan vacías, y eso no quiere decir que no hubo
+     accesos;
    - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o
      `cmd /c` no se analiza (issue #14); si lleva una variable, sale
      `variable`;
@@ -878,6 +881,10 @@ anotaban a mano y sin números.
 
 ## Límites conocidos
 
+- El cierre de procesos de cada turno reconoce a los descendientes por su PID.
+  Si Windows reutiliza el PID de un padre que el observador no alcanzó a ver,
+  puede cerrar un proceso de otra tarea que corre en paralelo (#11). Si algo
+  de otra tarea se cae durante un ciclo, mirar `procesosCerrados`.
 - Los archivos ignorados por git (`.env`, builds) no entran en los controles de
   archivos.
 - Las skills propias (`ciclo-verificado` y `planificacion-por-etapas`) están
