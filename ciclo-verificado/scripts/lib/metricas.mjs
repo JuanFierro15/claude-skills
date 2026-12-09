@@ -1,0 +1,383 @@
+// Recopila los resultado.json de una carpeta y los presenta como metricas del ciclo.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { esObjetoPlano, normalizarRuta, numeroOnull, quitarBom } from './comun.mjs';
+
+const REGEX_RESULTADO = /^resultado(?:-intento([1-9]\d*))?\.json$/;
+
+const CARPETAS_IGNORADAS = new Set(['node_modules', '.git']);
+
+function esNumero(valor) {
+  return typeof valor === 'number' && Number.isFinite(valor);
+}
+
+function sumarTokens(turno, campo) {
+  return esNumero(turno?.[campo]) ? turno[campo] : 0;
+}
+
+function claveModelo(turno) {
+  const motor = typeof turno?.motor === 'string' && turno.motor.length > 0 ? turno.motor : '?';
+  const modelo = typeof turno?.modelo === 'string' && turno.modelo.length > 0 ? turno.modelo : '?';
+  return `${motor}:${modelo}`;
+}
+
+function acumularModelo(destino, clave, turno) {
+  const actual = destino[clave] ?? {
+    turnos: 0,
+    tokensEntrada: 0,
+    tokensCache: 0,
+    tokensSalida: 0,
+    costoUsd: null,
+  };
+  actual.turnos += 1;
+  actual.tokensEntrada += sumarTokens(turno, 'tokensEntrada');
+  actual.tokensCache += sumarTokens(turno, 'tokensCache');
+  actual.tokensSalida += sumarTokens(turno, 'tokensSalida');
+  const costo = numeroOnull(turno?.costoUsd);
+  if (costo !== null) actual.costoUsd = (actual.costoUsd ?? 0) + costo;
+  destino[clave] = actual;
+}
+
+function fusionarPorModelo(destino, origen) {
+  for (const [clave, datos] of Object.entries(origen ?? {})) {
+    const actual = destino[clave] ?? {
+      turnos: 0,
+      tokensEntrada: 0,
+      tokensCache: 0,
+      tokensSalida: 0,
+      costoUsd: null,
+    };
+    actual.turnos += datos.turnos;
+    actual.tokensEntrada += datos.tokensEntrada;
+    actual.tokensCache += datos.tokensCache;
+    actual.tokensSalida += datos.tokensSalida;
+    if (datos.costoUsd !== null) actual.costoUsd = (actual.costoUsd ?? 0) + datos.costoUsd;
+    destino[clave] = actual;
+  }
+}
+
+// Junta los archivos resultado de la carpeta sin entrar en node_modules, .git ni enlaces.
+function buscarResultados(dir, encontrados) {
+  let entradas;
+  try {
+    entradas = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entradas.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const entrada of entradas) {
+    const ruta = path.join(dir, entrada.name);
+    let info;
+    try {
+      info = fs.lstatSync(ruta);
+    } catch {
+      continue;
+    }
+    if (info.isSymbolicLink()) continue;
+    if (info.isDirectory()) {
+      if (CARPETAS_IGNORADAS.has(entrada.name)) continue;
+      buscarResultados(ruta, encontrados);
+      continue;
+    }
+    if (!info.isFile()) continue;
+    const coincidencia = REGEX_RESULTADO.exec(entrada.name);
+    if (!coincidencia) continue;
+    encontrados.push({
+      ruta,
+      intento: coincidencia[1] === undefined ? null : Number(coincidencia[1]),
+    });
+  }
+}
+
+function leerResultado(ruta) {
+  try {
+    const datos = JSON.parse(quitarBom(fs.readFileSync(ruta, 'utf8')));
+    if (!esObjetoPlano(datos)) return { ok: false, motivo: 'no es un objeto' };
+    return { ok: true, datos };
+  } catch (err) {
+    return { ok: false, motivo: `no es JSON valido: ${err.message}` };
+  }
+}
+
+function elegirFinal(validos) {
+  const definitivo = validos.find((archivo) => archivo.intento === null);
+  if (definitivo) return definitivo;
+  const intentos = validos.filter((archivo) => archivo.intento !== null);
+  intentos.sort((a, b) => b.intento - a.intento);
+  return intentos[0] ?? null;
+}
+
+function construirBloque(nombre, validos) {
+  const final = elegirFinal(validos);
+  const porModelo = {};
+  let tokensEntrada = 0;
+  let tokensCache = 0;
+  let tokensSalida = 0;
+  let costoUsd = null;
+  let duracionSegundos = 0;
+
+  for (const archivo of validos) {
+    const datos = archivo.datos;
+    const consumo = Array.isArray(datos.consumo) ? datos.consumo : [];
+    for (const crudo of consumo) {
+      const turno = esObjetoPlano(crudo) ? crudo : {};
+      tokensEntrada += sumarTokens(turno, 'tokensEntrada');
+      tokensCache += sumarTokens(turno, 'tokensCache');
+      tokensSalida += sumarTokens(turno, 'tokensSalida');
+      const costo = numeroOnull(turno.costoUsd);
+      if (costo !== null) costoUsd = (costoUsd ?? 0) + costo;
+      acumularModelo(porModelo, claveModelo(turno), turno);
+    }
+    duracionSegundos += esNumero(datos.duracionSegundos) ? datos.duracionSegundos : 0;
+  }
+
+  return {
+    bloque: nombre,
+    estado: final ? final.datos.estado ?? null : null,
+    codigo: final ? final.datos.codigo ?? null : null,
+    parUsado: final ? final.datos.parUsado ?? null : null,
+    correcciones: final ? final.datos.correcciones ?? null : null,
+    modelos: final ? final.datos.modelos ?? null : null,
+    intentos: validos.length,
+    tokensEntrada,
+    tokensCache,
+    tokensSalida,
+    costoUsd,
+    duracionSegundos,
+    porModelo,
+  };
+}
+
+function calcularTotales(bloques) {
+  const totales = {
+    bloques: bloques.length,
+    aprobados: 0,
+    aprobadosPorRonda: {},
+    escalados: {},
+    errores: 0,
+    relanzados: 0,
+    tokensEntrada: 0,
+    tokensCache: 0,
+    tokensSalida: 0,
+    costoUsd: null,
+    duracionSegundos: 0,
+    porModelo: {},
+  };
+
+  for (const bloque of bloques) {
+    if (bloque.estado === 'APROBADO') {
+      totales.aprobados += 1;
+      const ronda = String(bloque.correcciones);
+      totales.aprobadosPorRonda[ronda] = (totales.aprobadosPorRonda[ronda] ?? 0) + 1;
+    }
+    if (bloque.estado === 'ESCALADO') {
+      const codigo = String(bloque.codigo);
+      totales.escalados[codigo] = (totales.escalados[codigo] ?? 0) + 1;
+    }
+    if (bloque.estado === 'ERROR') totales.errores += 1;
+    if (bloque.intentos > 1) totales.relanzados += 1;
+    totales.tokensEntrada += bloque.tokensEntrada;
+    totales.tokensCache += bloque.tokensCache;
+    totales.tokensSalida += bloque.tokensSalida;
+    if (bloque.costoUsd !== null) totales.costoUsd = (totales.costoUsd ?? 0) + bloque.costoUsd;
+    totales.duracionSegundos += bloque.duracionSegundos;
+    fusionarPorModelo(totales.porModelo, bloque.porModelo);
+  }
+
+  return totales;
+}
+
+/**
+ * Recorre `carpeta` y devuelve los bloques con sus consumos y los totales.
+ * Solo lee: no escribe, no lanza procesos y no usa la red.
+ */
+export function recolectarMetricas(carpeta) {
+  const rutaCarpeta = path.resolve(carpeta);
+  const encontrados = [];
+  buscarResultados(rutaCarpeta, encontrados);
+
+  const errores = [];
+  const porCarpeta = new Map();
+  for (const encontrado of encontrados) {
+    const dir = path.dirname(encontrado.ruta);
+    const lectura = leerResultado(encontrado.ruta);
+    if (!lectura.ok) {
+      errores.push({
+        archivo: normalizarRuta(path.relative(rutaCarpeta, encontrado.ruta)),
+        motivo: lectura.motivo,
+      });
+      if (!porCarpeta.has(dir)) porCarpeta.set(dir, []);
+      continue;
+    }
+    if (!porCarpeta.has(dir)) porCarpeta.set(dir, []);
+    porCarpeta.get(dir).push({ intento: encontrado.intento, datos: lectura.datos });
+  }
+
+  const bloques = [];
+  for (const [dir, validos] of porCarpeta) {
+    const relativa = path.relative(rutaCarpeta, dir);
+    const nombre = relativa === '' ? '.' : normalizarRuta(relativa);
+    bloques.push(construirBloque(nombre, validos));
+  }
+  bloques.sort((a, b) => (a.bloque < b.bloque ? -1 : a.bloque > b.bloque ? 1 : 0));
+  errores.sort((a, b) => (a.archivo < b.archivo ? -1 : a.archivo > b.archivo ? 1 : 0));
+
+  return {
+    carpeta: rutaCarpeta,
+    bloques,
+    totales: calcularTotales(bloques),
+    errores,
+  };
+}
+
+export function formatearTokens(n) {
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace('.', ',')} M`;
+  if (n >= 1000) return `${Math.round(n / 1000)} k`;
+  return String(n);
+}
+
+function formatearUsd(valor) {
+  return valor === null ? '—' : valor.toFixed(2).replace('.', ',');
+}
+
+function formatearDuracion(segundos) {
+  if (!esNumero(segundos)) return '—';
+  return `${Math.round(segundos / 60)} min`;
+}
+
+function textoCampo(valor) {
+  return valor === null || valor === undefined ? '—' : String(valor);
+}
+
+function lineaEstado(bloque) {
+  const estado = textoCampo(bloque.estado);
+  if (bloque.estado === 'APROBADO') return estado;
+  return `${estado} (${textoCampo(bloque.codigo)})`;
+}
+
+function lineaAprobados(totales) {
+  const rondas = Object.keys(totales.aprobadosPorRonda)
+    .sort((a, b) => Number(a) - Number(b))
+    .map((ronda) => `r${ronda}: ${totales.aprobadosPorRonda[ronda]}`);
+  const detalle = rondas.length > 0 ? ` (${rondas.join(', ')})` : '';
+  return `- Aprobados: ${totales.aprobados}${detalle}`;
+}
+
+function lineaEscalados(totales) {
+  const codigos = Object.keys(totales.escalados).sort();
+  const total = codigos.reduce((acc, codigo) => acc + totales.escalados[codigo], 0);
+  const detalle = codigos.length > 0 ? ` (${codigos.map((codigo) => `${codigo}: ${totales.escalados[codigo]}`).join(', ')})` : '';
+  return `- Escalados: ${total}${detalle}`;
+}
+
+function tablaBloques(bloques) {
+  const lineas = [
+    '| Bloque | Estado | Par | Rondas | Intentos | Entrada | Caché | Salida | USD | Duración |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+  ];
+  for (const bloque of bloques) {
+    lineas.push(
+      `| ${bloque.bloque} | ${lineaEstado(bloque)} | ${textoCampo(bloque.parUsado)} | ${textoCampo(bloque.correcciones)} | ${bloque.intentos} | ${formatearTokens(bloque.tokensEntrada)} | ${formatearTokens(bloque.tokensCache)} | ${formatearTokens(bloque.tokensSalida)} | ${formatearUsd(bloque.costoUsd)} | ${formatearDuracion(bloque.duracionSegundos)} |`,
+    );
+  }
+  return lineas.join('\n');
+}
+
+function tablaModelos(porModelo) {
+  const lineas = [
+    '| Modelo | Turnos | Entrada | Caché | Salida | USD |',
+    '| --- | --- | --- | --- | --- | --- |',
+  ];
+  for (const clave of Object.keys(porModelo).sort()) {
+    const datos = porModelo[clave];
+    lineas.push(
+      `| ${clave} | ${datos.turnos} | ${formatearTokens(datos.tokensEntrada)} | ${formatearTokens(datos.tokensCache)} | ${formatearTokens(datos.tokensSalida)} | ${formatearUsd(datos.costoUsd)} |`,
+    );
+  }
+  return lineas.join('\n');
+}
+
+function listaErrores(errores) {
+  return errores.map((error) => `- ${error.archivo}: ${error.motivo}`).join('\n');
+}
+
+export function formatearMetricasMd(metricas) {
+  const { carpeta, bloques, totales, errores } = metricas;
+  const partes = ['## Métricas del ciclo', ''];
+
+  if (bloques.length === 0) {
+    partes.push(`No hay resultados de bloques en ${carpeta}.`);
+    if (errores.length > 0) {
+      partes.push('', listaErrores(errores));
+    }
+    return partes.join('\n');
+  }
+
+  partes.push(`Carpeta: \`${carpeta}\``, '', tablaBloques(bloques), '', '### Resumen', '');
+  partes.push(`- Bloques: ${totales.bloques}`);
+  partes.push(lineaAprobados(totales));
+  partes.push(lineaEscalados(totales));
+  partes.push(`- Errores: ${totales.errores}`);
+  partes.push(`- Relanzados: ${totales.relanzados}`);
+  partes.push(
+    `- Tokens: ${formatearTokens(totales.tokensEntrada)} de entrada, ${formatearTokens(totales.tokensCache)} de caché, ${formatearTokens(totales.tokensSalida)} de salida`,
+  );
+  partes.push(`- USD: ${formatearUsd(totales.costoUsd)}`);
+  partes.push(`- Duración: ${formatearDuracion(totales.duracionSegundos)}`);
+  partes.push('', '### Por modelo', '', tablaModelos(totales.porModelo));
+
+  if (errores.length > 0) {
+    partes.push('', '### Errores', '', listaErrores(errores));
+  }
+
+  return partes.join('\n');
+}
+
+/**
+ * Modo `--metricas <carpeta> [--json]`: imprime las metricas o el JSON crudo.
+ */
+export function mostrarMetricas(args) {
+  const responder = (objeto, exitCode) => {
+    process.stdout.write(`${JSON.stringify(objeto, null, 2)}\n`);
+    process.exitCode = exitCode;
+  };
+
+  let carpeta = null;
+  let comoJson = false;
+  for (const arg of args) {
+    if (arg === '--json') {
+      comoJson = true;
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      return responder({ error: `configuracion: argumento no reconocido: ${arg}` }, 2);
+    }
+    if (carpeta !== null) {
+      return responder({ error: `configuracion: argumento no reconocido: ${arg}` }, 2);
+    }
+    carpeta = arg;
+  }
+
+  if (carpeta === null) return responder({ error: 'configuracion: falta la carpeta de resultados' }, 2);
+
+  let info;
+  try {
+    info = fs.statSync(carpeta);
+  } catch {
+    return responder({ error: `configuracion: no existe la carpeta ${carpeta}` }, 2);
+  }
+  if (!info.isDirectory()) {
+    return responder({ error: `configuracion: ${carpeta} no es una carpeta` }, 2);
+  }
+
+  const metricas = recolectarMetricas(carpeta);
+  if (comoJson) {
+    process.stdout.write(`${JSON.stringify(metricas, null, 2)}\n`);
+  } else {
+    process.stdout.write(`${formatearMetricasMd(metricas)}\n`);
+  }
+  process.exitCode = 0;
+  return undefined;
+}
