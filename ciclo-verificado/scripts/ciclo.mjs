@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje } from './lib/comun.mjs';
 import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
+import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
 import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
@@ -14,6 +15,7 @@ import { auditarAccesosOpencode } from './lib/auditoria.mjs';
 
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
 export { parsearPorcelain, coincideGlob, coincideAlgunGlob, estaEnCarpeta, diferenciaInstantaneas } from './lib/archivos.mjs';
+export { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
 export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar } from './lib/procesos.mjs';
 export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVeredicto, generarHallazgosMd, generarVerificacionMd, extraerIdsCriterios, extraerTextoCriterios, generarReverificacionMd } from './lib/veredicto.mjs';
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
@@ -116,6 +118,7 @@ export async function main() {
       accesosVariable: [],
       procesosCerrados: [],
       cupoNan: null,
+      senalesDebilitamiento: [],
     };
     process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
     escribirYFinalizar({ bloqueDir: null, resultado: res, exitCode: 2 });
@@ -151,6 +154,7 @@ export async function main() {
     accesosVariable: [],
     procesosCerrados: [],
     cupoNan: null,
+    senalesDebilitamiento: [],
   };
 
   let usoOpencode = false;
@@ -187,6 +191,7 @@ export async function main() {
     accesosVariable: estadoCiclo.accesosVariable,
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
+    senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
   });
 
   const fraccionesGemini = (lectura) =>
@@ -324,6 +329,28 @@ export async function main() {
     const rutaCriterios = path.join(bloqueDir, 'criterios.md');
     const rutaVerificacion = path.join(bloqueDir, 'verificacion.md');
     const rutaAjustesAgy = path.join(logsDir, 'agy-settings.json');
+
+    // Revisa las senales de pruebas debilitadas contra HEAD y guarda la ultima
+    // lista revisada. Un error del detector no corta el ciclo.
+    const revisarSenales = (ronda, rol) => {
+      let senales;
+      try {
+        senales = detectarSenales({ repo: cfg.repo, rutaExcluidaBloque, ignorar: cfg.ignorar });
+      } catch (err) {
+        const mensaje = err instanceof Error ? err.message : String(err);
+        log(`r${ronda} ${rol}: senales: no se pudo revisar (${mensaje})`);
+        estadoCiclo.senalesDebilitamiento = [];
+        return [];
+      }
+      estadoCiclo.senalesDebilitamiento = senales;
+      if (senales.length > 0) {
+        const contar = (tipo) => senales.filter((senal) => senal.tipo === tipo).length;
+        log(
+          `r${ronda} ${rol}: senales ${senales.length} (foco ${contar('foco')}, omitidas ${contar('omitida')}, silenciadores ${contar('silenciador')}, pruebas borradas ${contar('pruebaBorrada')}, menos aserciones ${contar('menosAserciones')}, configuracion ${contar('configuracion')})`,
+        );
+      }
+      return senales;
+    };
 
     const promptVerificadorR0 = `[MODO EJECUTOR] Lee el archivo ${rutaVerificacion} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`;
 
@@ -765,8 +792,11 @@ export async function main() {
         return;
       }
 
+      const senalesImpl = revisarSenales(k, 'implementador');
+
       if (!verificacionEscrita) {
-        fs.writeFileSync(rutaVerificacion, cfg.verificacionMd, 'utf8');
+        const sinSeccion = String(cfg.verificacionMd).replace(/\s+$/, '');
+        fs.writeFileSync(rutaVerificacion, `${sinSeccion}\n\n${formatearSenalesMd(senalesImpl)}`, 'utf8');
         verificacionEscrita = true;
       }
 
@@ -793,16 +823,17 @@ export async function main() {
         idsARevisar = cfg.criteriosIds.filter((id) => fallidos.has(id));
 
         const rutaReverificacion = path.join(bloqueDir, `reverificacion-r${k}.md`);
+        const contenidoReverificacion = generarReverificacionMd({
+          ronda: k,
+          rutaVerificacion,
+          rutaHallazgos: rutaHallazgosActual,
+          criteriosARevisar: idsARevisar.map((id) => ({ id, texto: cfg.criteriosTextos.get(id) ?? `- ${id}:` })),
+          archivosCambiados: resImpl.cambios,
+          comandoPrueba: cfg.comandoPrueba,
+        });
         fs.writeFileSync(
           rutaReverificacion,
-          generarReverificacionMd({
-            ronda: k,
-            rutaVerificacion,
-            rutaHallazgos: rutaHallazgosActual,
-            criteriosARevisar: idsARevisar.map((id) => ({ id, texto: cfg.criteriosTextos.get(id) ?? `- ${id}:` })),
-            archivosCambiados: resImpl.cambios,
-            comandoPrueba: cfg.comandoPrueba,
-          }),
+          `${contenidoReverificacion.replace(/\s+$/, '')}\n\n${formatearSenalesMd(senalesImpl)}`,
           'utf8',
         );
         promptVerif = `[MODO EJECUTOR] El implementador corrigio los hallazgos de ${rutaHallazgosActual}. Lee el archivo ${rutaReverificacion} (UTF-8) y haz la nueva verificacion que pide. Ese archivo es tu unica tarea.`;
@@ -873,8 +904,37 @@ export async function main() {
       }
       estadoCiclo.ultimoVeredicto = veredictoActual;
 
+      // Despues del turno del verificador (y de su reintento) se revisan otra
+      // vez las senales. Una prueba enfocada en las pruebas del verificador
+      // escala; una en un archivo del implementador fuerza CAMBIOS y bloquea.
+      const senalesVerificador = revisarSenales(k, 'verificador');
+      const focos = senalesVerificador.filter((senal) => senal.tipo === 'foco');
+      if (focos.length > 0 && cfg.pruebasVerificador !== null) {
+        const focosVerificador = focos.filter((senal) => estaEnCarpeta(senal.archivo, cfg.pruebasVerificador));
+        if (focosVerificador.length > 0) {
+          const motivo = `pruebas enfocadas en las pruebas del verificador: ${focosVerificador
+            .map((senal) => `${senal.archivo}:${senal.linea}`)
+            .join(', ')}`;
+          log(`ESCALADO PRUEBAS_ENFOCADAS: ${motivo}`);
+          await finalizar('ESCALADO', 'PRUEBAS_ENFOCADAS', motivo, 1);
+          return;
+        }
+      }
+
       let decision = decidirVeredicto(veredictoActual);
       let bloqueantes = veredictoActual.hallazgos.filter((h) => h.bloqueante);
+      if (focos.length > 0) {
+        for (const senal of focos) {
+          bloqueantes.push({
+            archivo: senal.archivo,
+            linea: senal.linea,
+            criterio: '',
+            bloqueante: true,
+            descripcion: `Prueba enfocada en ${senal.archivo}:${senal.linea} (${senal.detalle}): en Karma y Jasmine apaga el resto de la suite sin cambiar el codigo de salida. Quitala.`,
+          });
+        }
+        decision = 'CAMBIOS';
+      }
 
       if (decision === 'APROBADO') {
         log(`r${k} prueba: ejecutando ${cfg.comandoPrueba}`);

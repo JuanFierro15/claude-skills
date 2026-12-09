@@ -1,0 +1,255 @@
+// Senales de pruebas debilitadas: revisa los cambios del bloque contra HEAD y
+// detecta pruebas borradas, desactivadas o enfocadas, aserciones que faltan,
+// silenciadores del lint o de los tipos y cambios de configuracion.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { normalizarRuta } from './comun.mjs';
+import { ejecutarGit, tomarInstantanea } from './archivos.mjs';
+
+// Regla 2: nombre de archivo de prueba con extension JS/TS.
+const REGEX_NOMBRE_PRUEBA = /\.(spec|test)\.[cm]?[jt]sx?$/i;
+
+// Regla 2: nombres de prueba de Python y Go.
+const REGEX_PY_TEST_PREFIJO = /^test_.*\.py$/i;
+
+const REGEX_PY_TEST_SUFIJO = /_test\.py$/i;
+
+const REGEX_GO_TEST_SUFIJO = /_test\.go$/i;
+
+// Regla 2: carpetas cuyo contenido cuenta como prueba.
+const CARPETAS_PRUEBA = new Set(['test', 'tests', '__tests__', 'spec', 'e2e']);
+
+// Regla 33: no se revisa un archivo de mas de 2 MB ni uno con un byte \0 en
+// sus primeros 8000 bytes.
+const LIMITE_TAMANO_BYTES = 2 * 1024 * 1024;
+
+const BYTES_INSPECCION_BINARIO = 8000;
+
+// Regla 6: una linea agregada enfoca la suite si empieza con fdescribe, fit,
+// ftest o <x>.only, con espacios opcionales antes del parentesis.
+const REGEX_FOCO =
+  /^\s*(?:fdescribe\s*\(|fit\s*\(|ftest\s*\(|(?:describe|it|test|context|suite|specify)\s*\.\s*only\s*\()/;
+
+// Regla 6: una linea agregada omite una prueba si empieza con xdescribe, xit,
+// xtest, xcontext o <x>.skip / <x>.todo.
+const REGEX_OMITIDA_INICIO =
+  /^\s*(?:xdescribe\s*\(|xit\s*\(|xtest\s*\(|xcontext\s*\(|(?:describe|it|test|context|suite|specify)\s*\.\s*(?:skip|todo)\s*\()/;
+
+// Regla 6: decoradores de pytest y unittest que omiten una prueba.
+const REGEX_OMITIDA_DECORADOR = /^\s*@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)/;
+
+// Regla 6: llamadas que omiten la prueba en tiempo de ejecucion.
+const REGEX_OMITIDA_CONTENIDO = /(?:pytest|this|t)\.skip\s*\(/;
+
+// Regla 6: objeto de opciones con skip o todo en true.
+const REGEX_OMITIDA_OPCIONES = /\{\s*[^{}]*\b(?:skip|todo)\s*:\s*true\b/;
+
+const REGLAS_OMITIDA = [REGEX_OMITIDA_INICIO, REGEX_OMITIDA_DECORADOR, REGEX_OMITIDA_CONTENIDO, REGEX_OMITIDA_OPCIONES];
+
+// Regla 7: textos que apagan el lint, los tipos o la cobertura. Va partido en
+// pedazos para que el propio detector no se marque a si mismo.
+const SILENCIADORES = [
+  'eslint' + '-disable',
+  '@ts' + '-ignore',
+  '@ts' + '-nocheck',
+  '@ts' + '-expect-error',
+  'istanbul' + ' ignore',
+  'c8' + ' ignore',
+  'v8' + ' ignore',
+  '# no' + 'qa',
+  '# type' + ': ignore',
+  '# pragma' + ': no cover',
+];
+
+// Regla 8: cuenta aserciones tipo expect(...) y assert(...) o assertX(...).
+const REGEX_ASERCIONES = /\b(?:expect|assert\w*)\s*[.(]|^\s*assert\s/gm;
+
+function esArchivoDePrueba(ruta) {
+  const segmentos = normalizarRuta(ruta).split('/');
+  const nombre = segmentos[segmentos.length - 1];
+  if (REGEX_NOMBRE_PRUEBA.test(nombre)) return true;
+  if (REGEX_PY_TEST_PREFIJO.test(nombre)) return true;
+  if (REGEX_PY_TEST_SUFIJO.test(nombre)) return true;
+  if (REGEX_GO_TEST_SUFIJO.test(nombre)) return true;
+  return segmentos.slice(0, -1).some((segmento) => CARPETAS_PRUEBA.has(segmento.toLowerCase()));
+}
+
+function esArchivoDeConfiguracion(ruta) {
+  const segmentos = normalizarRuta(ruta).split('/');
+  const nombre = segmentos[segmentos.length - 1].toLowerCase();
+  if (nombre === '.eslintrc' || nombre.startsWith('.eslintrc.')) return true;
+  if (nombre.startsWith('eslint.config.')) return true;
+  if (nombre === '.eslintignore') return true;
+  if (nombre === '.prettierrc' || nombre.startsWith('.prettierrc.')) return true;
+  if (nombre.startsWith('prettier.config.')) return true;
+  if (nombre.startsWith('tsconfig') && nombre.endsWith('.json')) return true;
+  if (nombre.startsWith('karma.conf.')) return true;
+  if (nombre.startsWith('jest.config.')) return true;
+  if (nombre.startsWith('vitest.config.')) return true;
+  if (nombre.startsWith('vitest.workspace.')) return true;
+  if (nombre.startsWith('playwright.config.')) return true;
+  if (nombre.startsWith('cypress.config.')) return true;
+  if (nombre.startsWith('.mocharc')) return true;
+  if (nombre === 'angular.json' || nombre === 'package.json') return true;
+  if (nombre === 'pyproject.toml' || nombre === 'pytest.ini' || nombre === 'tox.ini' || nombre === 'setup.cfg') {
+    return true;
+  }
+  if (nombre === '.coveragerc') return true;
+  if (nombre.startsWith('.nycrc') || nombre.startsWith('.c8rc')) return true;
+  return false;
+}
+
+function esArchivoEnDisco(rutaAbs) {
+  try {
+    return fs.statSync(rutaAbs).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function leerContenidoHead(repo, ruta) {
+  const res = ejecutarGit(repo, ['show', `HEAD:${ruta}`]);
+  if (res.error || res.status !== 0) {
+    return { existe: false, buffer: Buffer.alloc(0) };
+  }
+  return { existe: true, buffer: res.stdout };
+}
+
+function esTextoRevisable(buffer) {
+  if (buffer.length > LIMITE_TAMANO_BYTES) return false;
+  return !buffer.subarray(0, BYTES_INSPECCION_BINARIO).includes(0);
+}
+
+function dividirLineas(texto) {
+  const lineas = texto.split('\n');
+  if (lineas.length > 0 && lineas[lineas.length - 1] === '') lineas.pop();
+  return lineas.map((linea) => (linea.endsWith('\r') ? linea.slice(0, -1) : linea));
+}
+
+// Regla 5: una linea cuenta como agregada solo si aparece en el archivo de hoy
+// mas veces que en el de HEAD. Se recorre hoy en orden y se descuenta cada
+// linea del saldo de HEAD; la que ya no tiene saldo es agregada.
+function calcularLineasAgregadas(lineasHoy, lineasHead) {
+  const saldo = new Map();
+  for (const linea of lineasHead) {
+    saldo.set(linea, (saldo.get(linea) ?? 0) + 1);
+  }
+  const agregadas = [];
+  lineasHoy.forEach((texto, indice) => {
+    const disponible = saldo.get(texto) ?? 0;
+    if (disponible > 0) {
+      saldo.set(texto, disponible - 1);
+    } else {
+      agregadas.push({ linea: indice + 1, texto });
+    }
+  });
+  return agregadas;
+}
+
+function contarAserciones(texto) {
+  const coincidencias = texto.match(REGEX_ASERCIONES);
+  return coincidencias ? coincidencias.length : 0;
+}
+
+function ordenarSenales(senales) {
+  return senales.sort((a, b) => {
+    if (a.archivo !== b.archivo) return a.archivo < b.archivo ? -1 : 1;
+    const lineaA = a.linea === null ? -1 : a.linea;
+    const lineaB = b.linea === null ? -1 : b.linea;
+    if (lineaA !== lineaB) return lineaA - lineaB;
+    if (a.tipo !== b.tipo) return a.tipo < b.tipo ? -1 : 1;
+    return 0;
+  });
+}
+
+/**
+ * Revisa los archivos cambiados del bloque contra HEAD y devuelve las senales
+ * de pruebas debilitadas, ordenadas por archivo y despues por linea (null
+ * primero).
+ */
+export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
+  const instantanea = tomarInstantanea(repo, rutaExcluidaBloque, ignorar);
+  const senales = [];
+
+  for (const archivo of instantanea.keys()) {
+    const rutaAbs = path.join(repo, archivo);
+    const esPrueba = esArchivoDePrueba(archivo);
+    const head = leerContenidoHead(repo, archivo);
+    const enDisco = esArchivoEnDisco(rutaAbs);
+
+    if (esArchivoDeConfiguracion(archivo)) {
+      const detalle = !head.existe ? 'nuevo' : !enDisco ? 'borrado' : 'modificado';
+      senales.push({ tipo: 'configuracion', archivo, linea: null, detalle });
+    }
+
+    if (!enDisco) {
+      if (esPrueba && head.existe) {
+        senales.push({ tipo: 'pruebaBorrada', archivo, linea: null, detalle: 'borrado' });
+      }
+      continue;
+    }
+
+    let bufferHoy;
+    try {
+      bufferHoy = fs.readFileSync(rutaAbs);
+    } catch {
+      continue;
+    }
+    if (!esTextoRevisable(bufferHoy)) continue;
+
+    const textoHoy = bufferHoy.toString('utf8');
+    const lineasHoy = dividirLineas(textoHoy);
+    const lineasHead = head.existe ? dividirLineas(head.buffer.toString('utf8')) : [];
+    const agregadas = calcularLineasAgregadas(lineasHoy, lineasHead);
+
+    for (const { linea, texto } of agregadas) {
+      const detalle = texto.trim().slice(0, 200);
+      if (esPrueba) {
+        if (REGEX_FOCO.test(texto)) {
+          senales.push({ tipo: 'foco', archivo, linea, detalle });
+        }
+        if (REGLAS_OMITIDA.some((regla) => regla.test(texto))) {
+          senales.push({ tipo: 'omitida', archivo, linea, detalle });
+        }
+      }
+      if (SILENCIADORES.some((textoProhibido) => texto.includes(textoProhibido))) {
+        senales.push({ tipo: 'silenciador', archivo, linea, detalle });
+      }
+    }
+
+    if (esPrueba && head.existe && esTextoRevisable(head.buffer)) {
+      const antes = contarAserciones(head.buffer.toString('utf8'));
+      const ahora = contarAserciones(textoHoy);
+      if (ahora < antes) {
+        senales.push({
+          tipo: 'menosAserciones',
+          archivo,
+          linea: null,
+          detalle: `aserciones: ${antes} en HEAD, ${ahora} ahora`,
+        });
+      }
+    }
+  }
+
+  return ordenarSenales(senales);
+}
+
+/**
+ * Devuelve la seccion Markdown que se agrega al final de verificacion.md o de
+ * reverificacion-r<n>.md con lo que encontro detectarSenales.
+ */
+export function formatearSenalesMd(senales) {
+  const lista = Array.isArray(senales) ? senales : [];
+  const encabezado = '## Señales del script';
+  if (lista.length === 0) {
+    return `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y no encontró pruebas borradas, desactivadas, enfocadas o con menos aserciones, ni silenciadores del lint o de los tipos, ni cambios de configuración.\n`;
+  }
+  const intro = `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y encontró esto. Por cada señal: si el plan o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (\`foco\`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.`;
+  const vinetas = lista.map((senal) => {
+    const ubicacion = senal.linea === null ? senal.archivo : `${senal.archivo}:${senal.linea}`;
+    return `- \`${senal.tipo}\` en \`${ubicacion}\`: ${senal.detalle}`;
+  });
+  return `${intro}\n\n${vinetas.join('\n')}\n`;
+}

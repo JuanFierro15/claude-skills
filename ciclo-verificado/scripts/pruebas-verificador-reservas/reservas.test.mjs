@@ -413,6 +413,7 @@ describe('V-C3/C7 reserva durante el ciclo', () => {
       'accesosVariable',
       'procesosCerrados',
       'cupoNan',
+      'senalesDebilitamiento',
     ]);
     assert.deepEqual(Object.keys(r.resultado.presupuestoGemini), [
       'presupuestoDia',

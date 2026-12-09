@@ -12,12 +12,14 @@ import {
   coincideGlob,
   conCandadoEstado,
   decidirVeredicto,
+  detectarSenales,
   diferenciaInstantaneas,
   elegirProcesosACerrar,
   estaEnCarpeta,
   evaluarCupoNan,
   evaluarPresupuestoGemini,
   extraerIdsCriterios,
+  formatearSenalesMd,
   generarHallazgosMd,
   generarVerificacionMd,
   inicioPeriodoNan,
@@ -1801,6 +1803,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'accesosVariable',
       'procesosCerrados',
       'cupoNan',
+      'senalesDebilitamiento',
     ]);
   });
 
@@ -8286,3 +8289,416 @@ describe('f3: rutas relativas de los motores y turnos que se caen sin salida', (
     assert.equal(res.llamadas.length, 3);
   });
 });
+
+describe('e1: senales de pruebas debilitadas', () => {
+  // Tokens partidos para que este mismo archivo, que es de prueba, no se marque.
+  const TEXTO_SENAL = {
+    eslint: '// eslint' + '-disable-next-line',
+    tsIgnore: '// @ts' + '-ignore',
+    pytestSkip: '@pytest.mark.' + 'skip',
+    itSkip: 'it' + '.skip',
+    skipOpcion: '{ ' + 'skip' + ': true' + ' }',
+  };
+
+  function crearRepoDeSenales(t) {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'senales-test-'));
+    t.after(() => {
+      fs.rmSync(raiz, { recursive: true, force: true });
+    });
+    const repo = path.join(raiz, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    gitEn(repo, ['init']);
+    gitEn(repo, ['config', 'user.name', 'Test']);
+    gitEn(repo, ['config', 'user.email', 'test@example.com']);
+    gitEn(repo, ['config', 'core.autocrlf', 'false']);
+    return repo;
+  }
+
+  function escribirEnRepo(repo, rutaRel, contenido) {
+    const destino = path.join(repo, rutaRel);
+    fs.mkdirSync(path.dirname(destino), { recursive: true });
+    fs.writeFileSync(destino, contenido, 'utf8');
+  }
+
+  function borrarEnRepo(repo, rutaRel) {
+    fs.rmSync(path.join(repo, rutaRel), { force: true });
+  }
+
+  function confirmarRepo(repo, mensaje = 'inicial') {
+    gitEn(repo, ['add', '-A']);
+    gitEn(repo, ['commit', '-m', mensaje]);
+  }
+
+  function detectarEn(repo, opciones = {}) {
+    return detectarSenales({
+      repo,
+      rutaExcluidaBloque: opciones.bloque ?? null,
+      ignorar: opciones.ignorar ?? [],
+    });
+  }
+
+  test('C1: senales encuentra cada tipo con su archivo y su linea exactos', (t) => {
+    const repo = crearRepoDeSenales(t);
+    escribirEnRepo(repo, 'tsconfig.json', '{"a":1}\n');
+    escribirEnRepo(repo, 'package.json', '{"name":"x"}\n');
+    escribirEnRepo(repo, 'tests/borrado.spec.ts', "test('b', () => { expect(1).toBe(1); });\n");
+    escribirEnRepo(repo, 'tests/aserciones.spec.ts', 'expect(1).toBe(1);\nexpect(2).toBe(2);\nexpect(3).toBe(3);\n');
+    confirmarRepo(repo);
+
+    const contenidoFoco = [
+      "test('base', () => {});",
+      "fit('foco', () => {});",
+      "  describe.only ('x', () => {});",
+      "xit('omitida', () => {});",
+      `${TEXTO_SENAL.itSkip}('omitida2', () => {});`,
+      `test('x', ${TEXTO_SENAL.skipOpcion}, () => {});`,
+    ].join('\n');
+    escribirEnRepo(repo, 'tests/foco.spec.ts', `${contenidoFoco}\n`);
+    escribirEnRepo(repo, 'test_x.py', [TEXTO_SENAL.pytestSkip, 'def test_x():', '    pass', ''].join('\n'));
+    escribirEnRepo(repo, 'src/a.ts', [TEXTO_SENAL.eslint, TEXTO_SENAL.tsIgnore, 'const x = 1;', ''].join('\n'));
+    escribirEnRepo(repo, 'tsconfig.json', '{"a":2}\n');
+    borrarEnRepo(repo, 'package.json');
+    borrarEnRepo(repo, 'tests/borrado.spec.ts');
+    escribirEnRepo(repo, 'tests/aserciones.spec.ts', 'expect(1).toBe(1);\nexpect(2).toBe(2);\n');
+    escribirEnRepo(repo, 'karma.conf.js', 'module.exports = {};\n');
+
+    assert.deepEqual(detectarEn(repo), [
+      { tipo: 'configuracion', archivo: 'karma.conf.js', linea: null, detalle: 'nuevo' },
+      { tipo: 'configuracion', archivo: 'package.json', linea: null, detalle: 'borrado' },
+      { tipo: 'silenciador', archivo: 'src/a.ts', linea: 1, detalle: TEXTO_SENAL.eslint },
+      { tipo: 'silenciador', archivo: 'src/a.ts', linea: 2, detalle: TEXTO_SENAL.tsIgnore },
+      { tipo: 'omitida', archivo: 'test_x.py', linea: 1, detalle: TEXTO_SENAL.pytestSkip },
+      {
+        tipo: 'menosAserciones',
+        archivo: 'tests/aserciones.spec.ts',
+        linea: null,
+        detalle: 'aserciones: 3 en HEAD, 2 ahora',
+      },
+      { tipo: 'pruebaBorrada', archivo: 'tests/borrado.spec.ts', linea: null, detalle: 'borrado' },
+      { tipo: 'foco', archivo: 'tests/foco.spec.ts', linea: 2, detalle: "fit('foco', () => {});" },
+      { tipo: 'foco', archivo: 'tests/foco.spec.ts', linea: 3, detalle: "describe.only ('x', () => {});" },
+      { tipo: 'omitida', archivo: 'tests/foco.spec.ts', linea: 4, detalle: "xit('omitida', () => {});" },
+      {
+        tipo: 'omitida',
+        archivo: 'tests/foco.spec.ts',
+        linea: 5,
+        detalle: `${TEXTO_SENAL.itSkip}('omitida2', () => {});`,
+      },
+      {
+        tipo: 'omitida',
+        archivo: 'tests/foco.spec.ts',
+        linea: 6,
+        detalle: `test('x', ${TEXTO_SENAL.skipOpcion}, () => {});`,
+      },
+      { tipo: 'configuracion', archivo: 'tsconfig.json', linea: null, detalle: 'modificado' },
+    ]);
+  });
+
+  test('C2: senales no da falsas alarmas y no falla con binarios ni archivos grandes', (t) => {
+    const repo = crearRepoDeSenales(t);
+    // xit ya en HEAD, una linea fit que despues solo se mueve y aserciones.
+    escribirEnRepo(
+      repo,
+      't.spec.ts',
+      ["xit('ya', () => {});", 'const a = 1;', "fit('movida', () => {});", ''].join('\n'),
+    );
+    escribirEnRepo(repo, 'tests/misma.spec.ts', 'expect(1).toBe(1);\n');
+    confirmarRepo(repo);
+
+    escribirEnRepo(
+      repo,
+      't.spec.ts',
+      [
+        "fit('movida', () => {});",
+        "xit('ya', () => {});",
+        'const a = 2;',
+        'const s = "fit(\'x\')";',
+        '',
+      ].join('\n'),
+    );
+    escribirEnRepo(repo, 'tests/misma.spec.ts', 'expect(1).toBe(1);\nexpect(2).toBe(2);\n');
+    escribirEnRepo(repo, 'src/a.ts', "describe.only('x', () => {});\n");
+    escribirEnRepo(repo, 'tests/ignorado.spec.ts', "fit('ignorado', () => {});\n");
+    escribirEnRepo(repo, 'bloque/x.spec.ts', "fit('bloque', () => {});\n");
+    fs.writeFileSync(
+      path.join(repo, 'binario.spec.ts'),
+      Buffer.concat([Buffer.from("fit('b', () => {});\n", 'utf8'), Buffer.from([0]), Buffer.from('x\n', 'utf8')]),
+    );
+    fs.writeFileSync(
+      path.join(repo, 'grande.spec.ts'),
+      `fit('g', () => {});\n${'a'.repeat(2 * 1024 * 1024)}`,
+      'utf8',
+    );
+
+    assert.deepEqual(detectarEn(repo, { bloque: 'bloque', ignorar: ['tests/ignorado.spec.ts'] }), []);
+  });
+
+  test('C2: senales respeta el borde exacto de 2 MB y del primer byte 8000', (t) => {
+    const repo = crearRepoDeSenales(t);
+    escribirEnRepo(repo, 'src/base.js', 'x\n');
+    confirmarRepo(repo);
+
+    // Exactamente 2 MB: se revisa.
+    const cabezaJusto = "fit('justo', () => {});\n";
+    const rellenoJusto = 'a'.repeat(2 * 1024 * 1024 - Buffer.byteLength(cabezaJusto));
+    escribirEnRepo(repo, 'justo.spec.ts', `${cabezaJusto}${rellenoJusto}`);
+
+    // 2 MB + 1: se salta.
+    escribirEnRepo(repo, 'grande.spec.ts', `fit('g', () => {});\n${'b'.repeat(2 * 1024 * 1024)}`);
+
+    // Un byte \0 en el byte 8000 (indice 7999): se salta.
+    const cabezaBin = "fit('bin', () => {});\n";
+    const binarioDentro = Buffer.concat([
+      Buffer.from(cabezaBin, 'utf8'),
+      Buffer.alloc(7999 - Buffer.byteLength(cabezaBin), 0x61),
+      Buffer.from([0]),
+      Buffer.from('\n', 'utf8'),
+    ]);
+    fs.writeFileSync(path.join(repo, 'binario.spec.ts'), binarioDentro);
+
+    // Un byte \0 en el byte 8001 (indice 8000): se revisa.
+    const cabezaRevisable = "fit('revisable', () => {});\n";
+    const binarioFuera = Buffer.concat([
+      Buffer.from(cabezaRevisable, 'utf8'),
+      Buffer.alloc(8000 - Buffer.byteLength(cabezaRevisable), 0x61),
+      Buffer.from([0]),
+      Buffer.from('\n', 'utf8'),
+    ]);
+    fs.writeFileSync(path.join(repo, 'revisable.spec.ts'), binarioFuera);
+
+    assert.deepEqual(detectarEn(repo), [
+      { tipo: 'foco', archivo: 'justo.spec.ts', linea: 1, detalle: "fit('justo', () => {});" },
+      { tipo: 'foco', archivo: 'revisable.spec.ts', linea: 1, detalle: "fit('revisable', () => {});" },
+    ]);
+  });
+
+  test('C3: senales reporta cada foco de un archivo nuevo y ordena por archivo y linea con null primero', (t) => {
+    const repo = crearRepoDeSenales(t);
+    escribirEnRepo(repo, 'a.spec.ts', 'expect(1).toBe(1);\nexpect(2).toBe(2);\n');
+    escribirEnRepo(repo, 'b.spec.ts', "test('b', () => {});\n");
+    confirmarRepo(repo);
+
+    escribirEnRepo(repo, 'a.spec.ts', "expect(1).toBe(1);\nfit('a', () => {});\n");
+    escribirEnRepo(repo, 'b.spec.ts', "fit('b', () => {});\ntest('b', () => {});\n");
+    escribirEnRepo(repo, 'c.spec.ts', "// base\nfit('c1', () => {});\n// medio\nfit('c2', () => {});\n");
+
+    assert.deepEqual(detectarEn(repo), [
+      {
+        tipo: 'menosAserciones',
+        archivo: 'a.spec.ts',
+        linea: null,
+        detalle: 'aserciones: 2 en HEAD, 1 ahora',
+      },
+      { tipo: 'foco', archivo: 'a.spec.ts', linea: 2, detalle: "fit('a', () => {});" },
+      { tipo: 'foco', archivo: 'b.spec.ts', linea: 1, detalle: "fit('b', () => {});" },
+      { tipo: 'foco', archivo: 'c.spec.ts', linea: 2, detalle: "fit('c1', () => {});" },
+      { tipo: 'foco', archivo: 'c.spec.ts', linea: 4, detalle: "fit('c2', () => {});" },
+    ]);
+  });
+
+  test('formatearSenalesMd arma la seccion con vinetas y el texto de "no encontro"', () => {
+    const conSenales = formatearSenalesMd([
+      { tipo: 'foco', archivo: 'tests/a.spec.ts', linea: 12, detalle: "fit('x', () => {});" },
+      { tipo: 'configuracion', archivo: 'tsconfig.json', linea: null, detalle: 'modificado' },
+    ]);
+    assert.equal(
+      conSenales,
+      [
+        '## Señales del script',
+        '',
+        'El script comparó los cambios del bloque con `HEAD` y encontró esto. Por cada señal: si el plan o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (`foco`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.',
+        '',
+        "- `foco` en `tests/a.spec.ts:12`: fit('x', () => {});",
+        '- `configuracion` en `tsconfig.json`: modificado',
+        '',
+      ].join('\n'),
+    );
+
+    const sinSenales = formatearSenalesMd([]);
+    assert.ok(sinSenales.startsWith('## Señales del script\n\n'));
+    assert.ok(sinSenales.includes('no encontró pruebas borradas, desactivadas, enfocadas o con menos aserciones'));
+  });
+
+  test('C4: verificacion.md y reverificacion-r1.md terminan con la seccion de su ronda', (t) => {
+    const veredictoCambios = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falta validar' }],
+    });
+    const env = crearEntorno(t, {
+      pasos: [
+        {
+          escribir: { 'src/app.js': `${TEXTO_SENAL.eslint}\nexport const a = 1;\n` },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        pasoVerifAgy(veredictoCambios),
+        {
+          escribir: {
+            'src/app.js': 'export const a = 1;\n',
+            'src/otro.js': `${TEXTO_SENAL.tsIgnore}\nexport const b = 2;\n`,
+          },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+
+    const verifMd = fs.readFileSync(path.join(env.bloque, 'verificacion.md'), 'utf8');
+    const colaVerif = verifMd.slice(verifMd.lastIndexOf('## Señales del script'));
+    assert.ok(colaVerif.startsWith('## Señales del script'));
+    assert.ok(colaVerif.includes('`silenciador` en `src/app.js:1`'));
+    assert.equal(colaVerif.includes('src/otro.js'), false);
+
+    const revMd = fs.readFileSync(path.join(env.bloque, 'reverificacion-r1.md'), 'utf8');
+    const colaRev = revMd.slice(revMd.lastIndexOf('## Señales del script'));
+    assert.ok(colaRev.startsWith('## Señales del script'));
+    assert.ok(colaRev.includes('`silenciador` en `src/otro.js:1`'));
+  });
+
+  test('C5: un foco del implementador bloquea sin correr comandoPrueba y se aprueba al quitarlo', (t) => {
+    const conFoco = ["test('base', () => {});", "fit('solo', () => {});"].join('\n');
+    const sinFoco = ["test('base', () => {});"].join('\n');
+    const escribirMarca = (repo) => {
+      fs.writeFileSync(
+        path.join(repo, 'marcar.mjs'),
+        ["import fs from 'node:fs';", "fs.writeFileSync('prueba-corrio.flag', 'x');", ''].join('\n'),
+        'utf8',
+      );
+    };
+    const marca = (repo) => path.join(repo, 'prueba-corrio.flag');
+
+    const envA = crearEntorno(t, {
+      ciclo: { comandoPrueba: 'node marcar.mjs' },
+      pasos: [
+        { escribir: { 'src/a.spec.ts': `${conFoco}\n` }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+        { escribir: { 'src/a.spec.ts': `${sinFoco}\n` }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+    escribirMarca(envA.repo);
+    const resA = ejecutarCiclo(envA.bloque, envA.escenario);
+    assert.equal(resA.status, 0);
+    assert.equal(resA.resultado.estado, 'APROBADO');
+    assert.equal(resA.resultado.correcciones, 1);
+    assert.equal(resA.resultado.pruebaFinal.codigo, 0);
+    assert.ok(fs.existsSync(marca(envA.repo)));
+
+    const hallazgosMd = fs.readFileSync(path.join(envA.bloque, 'hallazgos-r1.md'), 'utf8');
+    assert.ok(hallazgosMd.includes('## Hallazgos bloqueantes'));
+    assert.ok(hallazgosMd.includes('src/a.spec.ts:2'));
+    assert.ok(hallazgosMd.includes('Prueba enfocada'));
+
+    const envB = crearEntorno(t, {
+      ciclo: { comandoPrueba: 'node marcar.mjs', maxCorrecciones: 0 },
+      pasos: [
+        { escribir: { 'src/a.spec.ts': `${conFoco}\n` }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+    escribirMarca(envB.repo);
+    const resB = ejecutarCiclo(envB.bloque, envB.escenario);
+    assert.equal(resB.status, 1);
+    assert.equal(resB.resultado.estado, 'ESCALADO');
+    assert.equal(resB.resultado.codigo, 'NO_CONVERGE');
+    assert.equal(resB.resultado.pruebaFinal, null);
+    assert.equal(fs.existsSync(marca(envB.repo)), false);
+    const pendiente = resB.resultado.hallazgosPendientes.find((h) => h.bloqueante && h.archivo === 'src/a.spec.ts');
+    assert.ok(pendiente);
+    assert.equal(pendiente.linea, 2);
+  });
+
+  test('C6: un foco en las pruebas del verificador escala PRUEBAS_ENFOCADAS sin correr comandoPrueba', (t) => {
+    const conFoco = ["test('base', () => {});", "fit('solo', () => {});"].join('\n');
+    const env = crearEntorno(t, {
+      ciclo: { comandoPrueba: 'node marcar.mjs' },
+      pasos: [
+        pasoImpl('src/app.js', 'export const a = 1;\n'),
+        {
+          escribir: { 'tests/verif/a.spec.ts': `${conFoco}\n` },
+          salida: { conversation_id: 'cv-1', status: 'SUCCESS', structured_output: hacerVeredicto('APROBADO') },
+        },
+      ],
+    });
+    fs.writeFileSync(
+      path.join(env.repo, 'marcar.mjs'),
+      ["import fs from 'node:fs';", "fs.writeFileSync('prueba-corrio.flag', 'x');", ''].join('\n'),
+      'utf8',
+    );
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'PRUEBAS_ENFOCADAS');
+    assert.ok(res.resultado.motivo.includes('tests/verif/a.spec.ts:2'));
+    assert.equal(res.resultado.pruebaFinal, null);
+    assert.equal(fs.existsSync(path.join(env.repo, 'prueba-corrio.flag')), false);
+  });
+
+  test('C8: omitida, silenciador y configuracion no cambian la decision y quedan en resultado.json', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { permitidos: ['src/**', 'tsconfig.json'] },
+      pasos: [
+        {
+          escribir: {
+            'src/a.spec.ts': "xit('x', () => {});\n",
+            'src/app.js': `${TEXTO_SENAL.eslint}\nexport const a = 1;\n`,
+            'tsconfig.json': '{"a":1}\n',
+          },
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.pruebaFinal.codigo, 0);
+    assert.deepEqual(res.resultado.senalesDebilitamiento, [
+      { tipo: 'omitida', archivo: 'src/a.spec.ts', linea: 1, detalle: "xit('x', () => {});" },
+      { tipo: 'silenciador', archivo: 'src/app.js', linea: 1, detalle: TEXTO_SENAL.eslint },
+      { tipo: 'configuracion', archivo: 'tsconfig.json', linea: null, detalle: 'nuevo' },
+    ]);
+    assert.ok(
+      res.stderr.includes(
+        'senales 3 (foco 0, omitidas 1, silenciadores 1, pruebas borradas 0, menos aserciones 0, configuracion 1)',
+      ),
+    );
+  });
+
+  test('C7: senalesDebilitamiento va al final y queda vacio sin senales y en los errores', (t) => {
+    const envSin = crearEntorno(t, {
+      pasos: [pasoImpl('src/app.js', 'v0\n'), pasoVerifAgy(hacerVeredicto('APROBADO'))],
+    });
+    const resSin = ejecutarCiclo(envSin.bloque, envSin.escenario);
+    assert.equal(resSin.status, 0);
+    assert.deepEqual(resSin.resultado.senalesDebilitamiento, []);
+    assert.equal(Object.keys(resSin.resultado).at(-1), 'senalesDebilitamiento');
+
+    const envCon = crearEntorno(t, {
+      ciclo: { permitidos: ['src/**', 'tsconfig.json'] },
+      pasos: [
+        { escribir: { 'tsconfig.json': '{"a":1}\n' }, salida: { conversation_id: 'ci-1', status: 'SUCCESS' } },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+    const resCon = ejecutarCiclo(envCon.bloque, envCon.escenario);
+    assert.equal(Object.keys(resCon.resultado).at(-1), 'senalesDebilitamiento');
+    assert.deepEqual(resCon.resultado.senalesDebilitamiento, [
+      { tipo: 'configuracion', archivo: 'tsconfig.json', linea: null, detalle: 'nuevo' },
+    ]);
+
+    const envSinBloque = crearEntorno(t, { pasos: [] });
+    const resSinBloque = ejecutarCiclo(path.join(envSinBloque.raiz, 'no-existe'), envSinBloque.escenario);
+    assert.deepEqual(resSinBloque.stdoutJson.senalesDebilitamiento, []);
+
+    const envConfig = crearEntorno(t, { escribirCiclo: false, pasos: [] });
+    const resConfig = ejecutarCiclo(envConfig.bloque, envConfig.escenario);
+    assert.equal(resConfig.resultado.codigo, 'CONFIGURACION');
+    assert.deepEqual(resConfig.resultado.senalesDebilitamiento, []);
+  });
+});
+
