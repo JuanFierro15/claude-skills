@@ -24,9 +24,11 @@ abajo, e intentar romperlo. No lo arreglas tú.
      ejemplo un `toThrow()` o `rejects.toThrow()` a secas;
    - hay un `try/catch` sin una aserción que falle si no se lanza el error;
    - un caso límite no se prueba con el valor límite exacto;
-   - una prueba que ya existía quedó borrada, desactivada (`skip`, `xit`),
-     enfocada (`only`, `fit`, `fdescribe`) o con menos aserciones, sin que el
-     plan lo pida (revisa `git diff HEAD` de los archivos de prueba).
+   - una prueba que ya existía quedó borrada, desactivada (`skip`, `xit`)
+     o con menos aserciones, sin que la instrucción lo pida;
+   - una prueba, nueva o vieja, quedó enfocada (`only`, `fit`, `fdescribe`):
+     apaga el resto de la suite. Revisa `git status` y `git diff HEAD` de
+     todo el bloque, incluidos los archivos nuevos.
 5. Busca los errores que se tragan en silencio: los que hacen que la app
    muestre "no hay datos" cuando lo que hubo fue un fallo. Es un hallazgo
    bloqueante:
@@ -41,7 +43,7 @@ abajo, e intentar romperlo. No lo arreglas tú.
 
    Está bien un `catch` que muestra el error al usuario, que lo registra y
    lo vuelve a lanzar, o que lo convierte en un estado de error que la
-   pantalla muestra; también uno que el plan o un comentario justifica (un
+   pantalla muestra; también uno que la instrucción o un comentario justifica (un
    archivo opcional que puede faltar). Pruébalo provocando el fallo (red
    caída, respuesta con `error`), no solo leyendo el código.
 6. Los archivos que el implementador podía tocar son: {{PERMITIDOS}}. Si

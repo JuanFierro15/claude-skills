@@ -165,13 +165,14 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
   ```
   - Cn: El bloque no debilita las pruebas ni los controles.
-    No debe: borrar ni desactivar pruebas que ya existían (`skip`, `only`,
-    `xit`, `fit`, `fdescribe`), quitarles aserciones, agregar comentarios
-    que apagan el lint o los tipos (`eslint-disable`, `@ts-ignore`), cambiar
-    la configuración del lint, de las pruebas o del `tsconfig`, ni agregar
-    dependencias, salvo lo que el plan pida.
-    Cómo comprobarlo: revisar `git diff HEAD` de los archivos de prueba y de
-    configuración.
+    No debe: borrar, desactivar (`skip`, `xit`) ni quitarles aserciones a
+    pruebas que ya existían; dejar enfocada ninguna prueba, nueva o vieja
+    (`only`, `fit`, `fdescribe`); agregar comentarios que apagan el lint o
+    los tipos (`eslint-disable`, `@ts-ignore`) en ningún archivo; cambiar la
+    configuración del lint, de las pruebas o del `tsconfig`, ni agregar
+    dependencias, salvo lo que pida la instrucción.
+    Cómo comprobarlo: revisar `git status` y `git diff HEAD` de todo el
+    bloque, incluidos los archivos nuevos.
   ```
 
 - Un bloque que cambia una función, un servicio o un componente que se usa
@@ -183,8 +184,10 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   - Al escribir los criterios, `codegraph_explore` con el nombre de lo que
     cambia trae su radio de impacto ("Blast radius"): quién lo llama y qué
     pruebas lo cubren ("tests" o "tested via callers"). Esas pruebas van en
-    el criterio y en `comandoPrueba`. Sus archivos no van en `permitidos`:
-    si el bloque los toca, escala `FUERA_DE_PERMITIDOS`.
+    el criterio y en `comandoPrueba`. Las de los llamadores de fuera del
+    bloque no van en `permitidos` (si el bloque las toca, escala
+    `FUERA_DE_PERMITIDOS`); la prueba propia de lo que cambia sí puede ir,
+    como dice la sección 2.
   - Si dice "no tests found", el plan lo anota como riesgo y la revisión
     dirigida (sección 6) mira esos llamadores. Si hace falta una prueba
     nueva, va como criterio del bloque.
