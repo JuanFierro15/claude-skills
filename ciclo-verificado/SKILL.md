@@ -811,7 +811,10 @@ anotaban a mano y sin números.
   USD y su duración; un resumen (aprobados por ronda, escalados por código,
   relanzados) y una tabla por modelo. Con `--json` da los mismos datos
   crudos. Solo lee: no escribe ni lanza nada. Un `resultado.json` roto sale
-  en la lista de errores, sin cortar el resto.
+  en "Archivos que no se pudieron leer", sin cortar el resto; una carpeta
+  sin ningún resultado válido no cuenta como bloque. Los bloques sin estado
+  conocido salen en "Otros", así que aprobados, escalados, errores y otros
+  suman el total.
 - **Escapes:** un escape es un error que pasó el ciclo y lo encontró
   alguien después: la revisión dirigida, la revisión sin ventana, el
   revisor del PR o Juan. Se anota el mismo día en
