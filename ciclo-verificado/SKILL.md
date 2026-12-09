@@ -520,50 +520,53 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    Para que `cd` no llene la auditoría de falsas alarmas, el script les
    pide a los agentes de OpenCode que usen el `workdir` de la terminal.
 
-   Cada acceso se clasifica, sin quitar nunca texto del comando antes de
-   analizarlo:
-   - Primero se juntan todos sus motivos con la misma lectura de siempre:
-     cada palabra de cada parte del comando, también dentro de un heredoc
-     o después de un `#`.
-   - Solo dos reglas exactas bajan un motivo:
-     - Una ruta resuelta dentro de una carpeta temporal pasa a `temporal`.
-       Son temporales `os.tmpdir()` y la carpeta de OpenCode, o la lista de
-       `CICLO_TEMPORALES` (separada por `path.delimiter`; vacía, ninguna).
-       También cuentan `$TMPDIR`, `$TEMP`, `$TMP` o `%TEMP%` seguidos de
-       una ruta sin otras variables.
-     - El primer pedazo de una raíz del alcance cortada en un espacio
-       (`C:/Users/ana/Mis` de `C:/Users/ana/Mis Proyectos/app/...`) se
-       descarta si, con las palabras que siguen, queda dentro de esa raíz.
-       Esas palabras se revisan solas.
-   - Una variable en lugar de una ruta (`> $DEST`, `git -C $DEST`) o
-     seguida de una ruta (`$HOME/x`, `%USERPROFILE%\x`) cuenta como
-     `fuera`.
-   - Una prueba diferencial compara con una copia congelada de la versión
-     anterior (`scripts/pruebas/auditoria-main.mjs`): todo lo que esa
-     informaba se sigue informando, salvo por esas dos reglas.
+   Cada acceso se clasifica sin cambiar el análisis de siempre:
+   - El análisis es una copia literal de la versión anterior
+     (`scripts/pruebas/auditoria-main.mjs`); una prueba comprueba que el
+     texto de cada función sea el mismo. Solo cambia `rutaPermitida`, que
+     acepta carpetas extra. Ese análisis decide qué accesos se informan.
+   - Solo dos reglas bajan un aviso, y las dos vuelven a preguntarle al
+     mismo análisis:
+     - **Temporal:** si con las carpetas temporales permitidas el acceso ya
+       no sale, es `temporal`. Son temporales `os.tmpdir()` y la carpeta de
+       OpenCode, o la lista de `CICLO_TEMPORALES` (separada por
+       `path.delimiter`; vacía, ninguna). Como lo resuelve el mismo
+       análisis, `cd <temporal> && cat ../x` sale `fuera`. Las variables
+       (`$TMPDIR/x`) no se resuelven: salen `fuera`.
+     - **Pedazo de raíz:** en `cat C:/Users/ana/Mis Proyectos/app/x` sin
+       comillas, bash parte la ruta del repositorio en el espacio. Si la
+       raíz aparece completa y literal, se tacha solo el primer pedazo
+       (`C:/Users/ana/Mis`) y se vuelve a preguntar. No se tacha nada si el
+       comando escribe, si el pedazo va tras un `>` o si tacharlo cambia
+       cómo el análisis parte el comando, sus palabras o sus `cd`.
+   - Una variable en lugar de una ruta (`$HOME/x`, `> $DEST`,
+     `git -C $DEST`) agrega un aviso `fuera`, aunque el análisis no lo
+     informe.
 
    Las clases son:
-   - `fuera`: la web, o algún motivo que quedó fuera;
-   - `temporal`: todos sus motivos quedaron en el temporal;
+   - `fuera`: la web, una variable en lugar de ruta, o algo que sale aun
+     con los temporales permitidos;
+   - `temporal`: solo sale por carpetas temporales;
    - `negado`: un permiso negado dentro del alcance.
 
-   Cada acceso dice además si escribe (`escritura`):
-   - las herramientas `write`, `edit`, `patch` y `multiedit`;
-   - en la terminal, `mkdir`, `touch`, `rm`, `rmdir`, `tee`, `truncate` y
-     `mv`, el destino de `cp`, `ln` e `install`, `sed -i` y las
-     redirecciones de salida, también dentro de `$(...)`.
+   Cada acceso dice además si escribe fuera del repositorio o en el
+   temporal (`escritura`):
+   - con las herramientas `write`, `edit`, `patch` y `multiedit`;
+   - en la terminal, con `mkdir`, `touch`, `rm`, `rmdir`, `tee`,
+     `truncate` o `mv`, el destino de `cp`, `ln` o `install`, `sed -i` o
+     una redirección de salida, también dentro de `$(...)`.
 
    Es una marca de mejor esfuerzo: si falla, el acceso igual se informa.
 
    Límites:
    - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o
      `cmd /c` no se analiza (issue #14);
-   - una ruta sin comillas con espacios que está fuera del alcance se
-     informa como `fuera`, pero su escritura puede no marcarse.
+   - lo que la versión anterior no veía, tampoco lo ve esta: la
+     auditoría no es un aislamiento, es un aviso para revisar.
 
    Nada de esto escala: lo revisa el orquestador. El log de cada turno
-   dice `accesos fuera <n> (<e> escrituras), temporal <t>, negados dentro
-   <k>`, y al final `auditoria: ...` con el total y una línea por cada
+   que tuvo accesos dice `accesos fuera <n> (<e> escrituras), temporal
+   <t>, negados dentro <k>`, y al final `auditoria: ...` con el total y una línea por cada
    escritura fuera.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
