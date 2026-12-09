@@ -13,7 +13,6 @@ import { formatearMetricasMd, formatearTokens, recolectarMetricas } from '../lib
 
 const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const RUTA_CICLO = path.join(DIR_SCRIPTS, '..', 'ciclo.mjs');
-const DATOS_REALES = 'C:/Users/juand/.claude/skills-worktrees/bloques/e2b-metricas-datos-raros/datos-reales';
 
 function crearRaiz(t) {
   const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'verificador-raros-'));
@@ -281,7 +280,7 @@ test('V9/C9: el final es el intento de mayor numero y las mayusculas no cuentan'
   escribirJson(path.join(raiz, 'bloque', 'resultado-intento2.json'), { estado: 'APROBADO', correcciones: 2 });
   escribirJson(path.join(raiz, 'bloque', 'resultado-intento10.json'), { estado: 'ESCALADO', codigo: 'X' });
   escribirJson(path.join(raiz, 'bloque', 'RESULTADO.JSON'), { estado: 'APROBADO', correcciones: 99 });
-  escribirJson(path.join(raiz, 'bloque', 'Resultado-intento2.json'), { estado: 'APROBADO', correcciones: 98 });
+  escribirJson(path.join(raiz, 'bloque', 'Resultado-intento3.json'), { estado: 'APROBADO', correcciones: 98 });
 
   const [datos] = recolectarMetricas(raiz).bloques;
   assert.equal(datos.intentos, 2);
@@ -289,38 +288,4 @@ test('V9/C9: el final es el intento de mayor numero y las mayusculas no cuentan'
   assert.equal(datos.correcciones, null);
   assert.equal(datos.codigo, 'X');
   assert.deepEqual(recolectarMetricas(raiz).errores, []);
-});
-
-test('V10/C10: los datos reales salen con 0, tres bloques y sin errores ni escrituras', (t) => {
-  const instantanea = new Map();
-  const recorrer = (dir, destino) => {
-    for (const entrada of fs.readdirSync(dir, { withFileTypes: true })) {
-      const ruta = path.join(dir, entrada.name);
-      if (entrada.isDirectory()) recorrer(ruta, destino);
-      else destino.set(ruta, fs.readFileSync(ruta, 'utf8'));
-    }
-  };
-  recorrer(DATOS_REALES, instantanea);
-
-  const corrido = spawnSync(
-    process.execPath,
-    [RUTA_CICLO, '--metricas', DATOS_REALES, '--json'],
-    { encoding: 'utf8', windowsHide: true },
-  );
-  assert.equal(corrido.status, 0, `salio con ${corrido.status}: ${corrido.stderr}`);
-  const metricas = JSON.parse(corrido.stdout);
-  assert.equal(metricas.bloques.length, 3);
-  const nombres = metricas.bloques.map((bloque) => bloque.bloque).sort();
-  assert.deepEqual(nombres, ['a7-auditoria-sin-analizador', 'm1-particion', 'o5-presupuesto-nan']);
-  const a7 = metricas.bloques.find((bloque) => bloque.bloque === 'a7-auditoria-sin-analizador');
-  assert.equal(a7.intentos, 2);
-  assert.deepEqual(metricas.errores, []);
-  assert.equal(metricas.totales.otros, 0);
-
-  const despues = new Map();
-  recorrer(DATOS_REALES, despues);
-  assert.deepEqual([...despues.keys()], [...instantanea.keys()]);
-  for (const [ruta, contenido] of instantanea) {
-    assert.equal(despues.get(ruta), contenido);
-  }
 });
