@@ -42,6 +42,7 @@ cosa, manda el proyecto.
 |---|---|
 | `comun.mjs` | Constantes, rutas de la skill y ayudas pequeñas |
 | `archivos.mjs` | Porcelain de git, globs, instantáneas del repo y `HEAD` |
+| `senales.mjs` | Señales de pruebas debilitadas contra `HEAD` (sección 4, paso 8) |
 | `procesos.mjs` | Observador de procesos, cierre por turno, `ejecutarProcesoConLimite` |
 | `veredicto.mjs` | JSON del veredicto, `verificacion.md`, hallazgos y criterios |
 | `motores.mjs` | Comandos de agy, Claude Code y OpenCode, sus salidas y el consumo |
@@ -174,8 +175,13 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
     configuración del lint, de las pruebas o del `tsconfig`, ni agregar
     dependencias, salvo lo que pida la instrucción.
     Cómo comprobarlo: revisar `git status` y `git diff HEAD` de todo el
-    bloque, incluidos los archivos nuevos.
+    bloque, incluidos los archivos nuevos, y la sección "Señales del script"
+    de `verificacion.md`.
   ```
+
+  El script marca solo las señales que puede ver en el texto (sección 4,
+  paso 8); el criterio sigue haciendo falta para lo demás, como una
+  dependencia nueva o una prueba que ya no llega a su rama.
 
 - Un bloque que cambia una función, un servicio o un componente que se usa
   fuera del bloque lleva un criterio de regresión: las pruebas de quienes lo
@@ -642,6 +648,40 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    cumple o si hay un hallazgo bloqueante. Si aprueba, corre `comandoPrueba`:
    el "pasó" lo confirma el código de salida, no el modelo. Si la prueba falla
    o no termina en `timeoutMinutos`, vuelve como hallazgo.
+
+   **Señales de pruebas debilitadas** (desde el 09-12-2026, de la skill
+   `loop-design-check` de ECC): después de cada turno del implementador y
+   del verificador, el script compara los archivos cambiados con `HEAD`
+   (sin la carpeta del bloque ni `ignorar`) y busca, en las líneas
+   agregadas:
+   - `foco`: una prueba enfocada (`fdescribe(`, `fit(`, `ftest(` o
+     `<algo>.only(` al empezar la línea);
+   - `omitida`: `xit`, `xdescribe`, `.skip(`, `.todo(`, `@pytest.mark.skip`,
+     `xfail`, `{ skip: true }` y parecidos;
+   - `silenciador`, en cualquier archivo: `eslint-disable`, `@ts-ignore`,
+     `@ts-nocheck`, `@ts-expect-error`, `istanbul ignore` y parecidos,
+     `# noqa`, `# type: ignore`, `# pragma: no cover`;
+   - `pruebaBorrada`: un archivo de prueba que estaba en `HEAD` y ya no;
+   - `menosAserciones`: un archivo de prueba con menos `expect` o `assert`
+     que en `HEAD`;
+   - `configuracion`: un archivo de configuración de lint, pruebas, tipos o
+     paquetes nuevo, cambiado o borrado.
+
+   Se saltan los archivos de más de 2 MB y los que tienen un byte `\0` en
+   sus primeros 8000 bytes. Lo que hace con ellas:
+   - La lista va al final de `verificacion.md` y de cada
+     `reverificacion-r<n>.md`, en `## Señales del script`, para que el
+     verificador justifique cada una contra la instrucción o la marque
+     como hallazgo.
+   - Un `foco` en un archivo del implementador pasa a `CAMBIOS` con un
+     hallazgo bloqueante del script, sin correr `comandoPrueba`: en Karma un
+     `fit` apaga el resto de la suite sin cambiar el código de salida.
+   - Un `foco` en `pruebasVerificador` escala `PRUEBAS_ENFOCADAS`.
+   - Las demás señales no cambian la decisión: las pesa el verificador.
+   - El log de cada turno con señales dice `senales <n> (foco ..., omitidas
+     ..., silenciadores ..., pruebas borradas ..., menos aserciones ...,
+     configuracion ...)`. Si el detector falla, dice `senales: no se pudo
+     revisar` y el ciclo sigue.
 9. Con `CAMBIOS` escribe `hallazgos-r<n>.md`, retoma al mismo implementador
    (`--session` en OpenCode, `--conversation` en agy) y después al mismo
    verificador (`--session` en OpenCode, `--resume` en Claude Code) con
@@ -705,6 +745,12 @@ bloque y los controles:
   lo que decidió el par. Cada modelo trae `usados`, `limite` y
   `restante`. Si la lectura falló, `{ error, usarRespaldo }`. `null` si el par principal no
   usa NaN.
+- `senalesDebilitamiento`: las señales de la última revisión (sección 4,
+  paso 8), cada una con `tipo`, `archivo`, `linea` (`null` si es del
+  archivo entero) y `detalle`. Leerlas aunque el bloque haya aprobado: cada
+  `omitida`, `silenciador`, `pruebaBorrada`, `menosAserciones` o
+  `configuracion` que no pida la instrucción se revisa en el diff antes del
+  PR.
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones). Los
   `detalles` baratos se arreglan en la misma entrega.
@@ -731,6 +777,9 @@ bloque y los controles:
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
     avisar a Juan.
+  - `PRUEBAS_ENFOCADAS`: el verificador dejó un `fit`, `fdescribe` o
+    `.only` en su carpeta (el `motivo` dice dónde), así que su prueba no
+    probó todo. Quitarlo y relanzar la verificación con un `retoma.md`.
   - `SIN_CUOTA`: el `motivo` dice qué cuota se acabó.
     - Si fue la de NaN (`cuota de NaN/OpenCode agotada...`), relanzar con el
       respaldo de Claude Code. El trabajo hecho sigue en el árbol: anteponer
@@ -860,6 +909,10 @@ anotaban a mano y sin números.
   un archivo de estado temporal y `CICLO_AHORA_MS` fija la hora: ninguna
   prueba escribe en `estado/`. `CICLO_CANDADO_ESPERA_MS` y
   `CICLO_CANDADO_EXPIRA_MS` acortan las esperas del candado.
+- Ninguna línea de un archivo de prueba del script empieza con `fit(`,
+  `fdescribe(`, `ftest(` ni `<algo>.only(`: un bloque que cambie ese archivo
+  sacaría una señal `foco` y volvería con un hallazgo bloqueante. Las
+  pruebas de las señales arman esos textos dentro de comillas.
 - **Toda prueba que lance el script debe aislar dos cosas:**
   - `CICLO_CUPO_NAN` apunta a un archivo del directorio temporal de la
     prueba. Si no, con un par de NaN el script lee el `estado/cupo-nan.json`
