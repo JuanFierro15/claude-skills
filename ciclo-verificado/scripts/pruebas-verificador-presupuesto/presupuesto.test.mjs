@@ -307,7 +307,7 @@ describe('V-C5/C7 flujo con respaldo', () => {
     assert.deepEqual(r.resultado.modelos, { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@high' });
     assert.ok(r.stderr.includes('uso el par de respaldo: cuota semanal de Gemini en 10 %, dentro de la reserva de 15 % para revisar PR'));
     const claves = Object.keys(r.resultado);
-    assert.deepEqual(claves.slice(-7), [
+    assert.deepEqual(claves.slice(-8), [
       'permisosAgy',
       'accesosFuera',
       'accesosTemporal',
@@ -315,6 +315,7 @@ describe('V-C5/C7 flujo con respaldo', () => {
       'accesosVariable',
       'procesosCerrados',
       'cupoNan',
+      'senalesDebilitamiento',
     ]);
     assert.equal(r.resultado.presupuestoGemini.disponible < 0, true);
     // estado guardado en carpeta anidada creada por el script
