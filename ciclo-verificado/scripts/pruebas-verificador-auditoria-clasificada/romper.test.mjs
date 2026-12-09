@@ -55,7 +55,7 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
     assert.deepEqual(clases(accesos), ['fuera', 'fuera', 'fuera']);
   });
 
-  test('mv escribe en todas sus rutas y cp solo en la ultima', () => {
+  test('mv y cp llevan la marca de escritura con cualquiera de sus rutas fuera', () => {
     // mv: la primera ruta dentro, la segunda fuera: escribe fuera.
     assert.deepEqual(comando('mv src/a ../../otra/b', { workdir: REPO }).map((a) => a.escritura), [true]);
     // mv con la ultima ruta dentro y la primera fuera tambien escribe.
@@ -132,7 +132,7 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
     assert.deepEqual(comando('git status'), []);
   });
 
-  test('par de Claude Code: las tres listas vacias y sin lineas de auditoria', () => {
+  test('par de Claude Code: las cuatro listas vacias y sin lineas de auditoria', () => {
     const rutaClaudeFalso = path.join(DIR_AQUI, '..', 'pruebas', 'claude-falso.mjs');
     const rutaCiclo = path.join(DIR_AQUI, '..', 'ciclo.mjs');
     const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'verif-rompe-claude-'));
@@ -212,6 +212,7 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
       assert.deepEqual(resultado.accesosFuera, []);
       assert.deepEqual(resultado.accesosTemporal, []);
       assert.deepEqual(resultado.accesosNegados, []);
+      assert.deepEqual(resultado.accesosVariable, []);
       assert.equal(res.stderr.includes('auditoria:'), false);
     } finally {
       fs.rmSync(raiz, { recursive: true, force: true });

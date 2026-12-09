@@ -70,7 +70,7 @@ test('C1: diferencial propia contra main con el corpus de la instruccion, la rev
     'cat C:/otra/x',
     'cat C:/Users/ana/AppData/Local/Temp/a.log',
   ];
-  // Comandos de revision-carbon-r5.md.
+  // Comandos de la quinta revision.
   const deR5 = [
     'case x in a) cp a.txt $DEST ;; esac',
     'case x in (a) cp a.txt $DEST ;; esac',

@@ -116,20 +116,20 @@ describe('verificador auditoria clasificada: C3 peor clase de un comando', () =>
 });
 
 describe('verificador auditoria clasificada: C4 variables del temporal', () => {
-  test('C4: una variable en lugar de una ruta es fuera', () => {
+  test('C4: una variable en lugar de una ruta es variable', () => {
     assert.deepEqual(clases(comando('npx tsc > "$TMPDIR/tsc.log"')), ['variable']);
     assert.deepEqual(clases(comando('cat ${TEMP}/a')), ['variable']);
     assert.deepEqual(clases(comando('type %TMP%\\a')), ['variable']);
   });
 
-  test('C4: sin temporales las variables son fuera', () => {
+  test('C4: sin temporales las variables siguen siendo variable', () => {
     const sinTemporales = { repo: REPO, bloqueDir: BLOQUE, temporales: [] };
     for (const command of ['npx tsc > "$TMPDIR/tsc.log"', 'cat ${TEMP}/a', 'type %TMP%\\a']) {
       assert.deepEqual(clases(comando(command, {}, {}, sinTemporales)), ['variable'], command);
     }
   });
 
-  test('C4: una variable opaca como $OTRA es fuera', () => {
+  test('C4: una variable opaca como $OTRA es variable', () => {
     assert.deepEqual(clases(comando('cat $OTRA/a')), ['variable']);
   });
 });
@@ -142,7 +142,7 @@ describe('verificador auditoria clasificada: C5 escrituras', () => {
     ]);
   });
 
-  test('C5: cp lee o escribe segun el destino', () => {
+  test('C5: cp lleva la marca de escritura con el origen o el destino fuera', () => {
     assert.deepEqual(comando('cp ../../otra/a.txt src/', { workdir: REPO }).map((a) => [a.clase, a.escritura]), [
       ['fuera', true],
     ]);
@@ -527,7 +527,12 @@ describe('verificador auditoria clasificada: punta a punta', () => {
     assert.deepEqual(res.resultado.accesosNegados, [
       { turno: 'r0-implementador', herramienta: 'shell', detalle: 'git push', negado: true, escritura: false },
     ]);
-    for (const lista of [res.resultado.accesosFuera, res.resultado.accesosTemporal, res.resultado.accesosNegados]) {
+    for (const lista of [
+      res.resultado.accesosFuera,
+      res.resultado.accesosTemporal,
+      res.resultado.accesosNegados,
+      res.resultado.accesosVariable,
+    ]) {
       for (const acceso of lista) {
         assert.equal('clase' in acceso, false, JSON.stringify(acceso));
       }
@@ -590,17 +595,18 @@ describe('verificador auditoria clasificada: punta a punta', () => {
     assert.equal(res.stderr.includes('auditoria: fuera con escritura en'), false);
   });
 
-  test('C10: par de agy deja las tres listas vacias y sin lineas de auditoria', (t) => {
+  test('C10: par de agy deja las cuatro listas vacias y sin lineas de auditoria', (t) => {
     const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
     const res = ejecutarCiclo(env.bloque, env.escenario);
     assert.equal(res.status, 0, res.stderr);
     assert.deepEqual(res.resultado.accesosFuera, []);
     assert.deepEqual(res.resultado.accesosTemporal, []);
     assert.deepEqual(res.resultado.accesosNegados, []);
+    assert.deepEqual(res.resultado.accesosVariable, []);
     assert.equal(res.stderr.includes('auditoria:'), false);
   });
 
-  test('C10: el resultado de error sin carpeta del bloque trae las tres listas vacias', () => {
+  test('C10: el resultado de error sin carpeta del bloque trae las cuatro listas vacias', () => {
     const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'verif-auditoria-'));
     try {
       const res = ejecutarCiclo(path.join(raiz, 'no-existe'), path.join(raiz, 'escenario.json'));
@@ -609,6 +615,7 @@ describe('verificador auditoria clasificada: punta a punta', () => {
       assert.deepEqual(resultado.accesosFuera, []);
       assert.deepEqual(resultado.accesosTemporal, []);
       assert.deepEqual(resultado.accesosNegados, []);
+      assert.deepEqual(resultado.accesosVariable, []);
     } finally {
       fs.rmSync(raiz, { recursive: true, force: true });
     }

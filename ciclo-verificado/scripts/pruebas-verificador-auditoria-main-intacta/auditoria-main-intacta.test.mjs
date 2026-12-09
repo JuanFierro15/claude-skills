@@ -235,7 +235,7 @@ describe('verificador a3: los criterios del bloque', () => {
     }
   });
 
-  test('C2: los 22 comandos de la primera revision salen fuera', () => {
+  test('C2: los 22 comandos de la primera revision salen fuera, o variable si main no los informa', () => {
     const primeros = [
       'cat $TEMPLATES/secreto.txt',
       'cat $TMP_OTRA/a',
