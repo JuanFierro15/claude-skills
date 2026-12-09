@@ -149,12 +149,51 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
 - Uno por ítem, con id al inicio de la línea: `- C1: <qué debe pasar>`. Los
   ids no se repiten. Debajo, con sangría, `Cómo comprobarlo: <prueba, comando o
-  revisión>` cuando no sea obvio.
+  revisión>` cuando no sea obvio, y `No debe: <efecto que no puede pasar>`
+  cuando el criterio tiene uno (no crea la sesión, no toca los datos de otro
+  usuario, no borra lo anterior). Un criterio que solo dice lo que debe pasar
+  se puede cumplir de una forma que rompe otra cosa.
 - Comprobables: "con la clave equivocada devuelve 401 y no crea sesión", nunca
   "el login funciona".
 - Incluyen los casos para romperlo: valor límite exacto, segundo y último
   elemento, repetir la acción, fallo de red, datos de otro usuario y otro rol.
 - Un bloque visual lleva un criterio con revisión headless o captura.
+- Todo bloque lleva un criterio de frontera: lo que el bloque no puede hacer
+  para que las pruebas pasen. Desde el 09-12-2026, de la skill
+  `loop-design-check` de ECC: un ciclo que solo exige "las pruebas pasan" se
+  puede cumplir borrando o desactivando la prueba que falla, y en Karma un
+  `fit` o un `fdescribe` apaga el resto de la suite sin cambiar el código de
+  salida.
+
+  ```
+  - Cn: El bloque no debilita las pruebas ni los controles.
+    No debe: borrar, desactivar (`skip`, `xit`) ni quitarles aserciones a
+    pruebas que ya existían; dejar enfocada ninguna prueba, nueva o vieja
+    (`only`, `fit`, `fdescribe`); agregar comentarios que apagan el lint o
+    los tipos (`eslint-disable`, `@ts-ignore`) en ningún archivo; cambiar la
+    configuración del lint, de las pruebas o del `tsconfig`, ni agregar
+    dependencias, salvo lo que pida la instrucción.
+    Cómo comprobarlo: revisar `git status` y `git diff HEAD` de todo el
+    bloque, incluidos los archivos nuevos.
+  ```
+
+- Un bloque que cambia una función, un servicio o un componente que se usa
+  fuera del bloque lleva un criterio de regresión: las pruebas de quienes lo
+  usan siguen pasando. Desde el 09-12-2026, de las skills `change-impact` y
+  `module-regression` de ECC: los criterios probaban solo lo que cambiaba el
+  bloque, y lo que se rompía en otra pantalla aparecía recién en la revisión
+  del PR.
+  - Al escribir los criterios, `codegraph_explore` con el nombre de lo que
+    cambia trae su radio de impacto ("Blast radius"): quién lo llama y qué
+    pruebas lo cubren ("tests" o "tested via callers"). Esas pruebas van en
+    el criterio y en `comandoPrueba`. Las de los llamadores de fuera del
+    bloque no van en `permitidos` (si el bloque las toca, escala
+    `FUERA_DE_PERMITIDOS`); la prueba propia de lo que cambia sí puede ir,
+    como dice la sección 2.
+  - Si dice "no tests found", el plan lo anota como riesgo y la revisión
+    dirigida (sección 6) mira esos llamadores. Si hace falta una prueba
+    nueva, va como criterio del bloque.
+  - Sin `.codegraph/` en el proyecto, los llamadores se buscan con `grep`.
 - Un bloque que cambia algo con estado (un servicio con caché, una carga que
   se puede repetir, una guardia) lleva al menos un criterio de dos
   operaciones seguidas: falla y después entra, carga A y después B, vuelve a
@@ -213,7 +252,8 @@ Ejemplo, back del login:
 ```
 - C1: POST /login con credenciales válidas devuelve 200 y crea la sesión.
   Cómo comprobarlo: prueba de integración contra la API.
-- C2: Con la clave equivocada devuelve 401 y no crea sesión.
+- C2: Con la clave equivocada devuelve 401.
+  No debe: crear la sesión ni decir si el correo existe.
 - C3: Un correo de 255 caracteres se acepta y uno de 256 devuelve 422.
 - C4: El quinto intento fallido seguido devuelve 401 y el sexto devuelve 429.
 - C5: Con la sesión de otro usuario, GET /perfil/<id> devuelve 403.
@@ -732,6 +772,9 @@ bloque y los controles:
      compartidos, migraciones);
    - lo de alto riesgo, a fondo (datos persistidos, seguridad, RLS,
      concurrencia, despliegue);
+   - los errores que se tragan en silencio en esos puntos de conexión (la
+     regla 5 de `plantillas/verificador.md`), y los llamadores sin pruebas
+     que anotó el plan (sección 1, criterio de regresión);
    - lo que ningún criterio cubría.
 3. Decidir si las pruebas del verificador se quedan en el repositorio (van en
    el commit del bloque) o se borran.
