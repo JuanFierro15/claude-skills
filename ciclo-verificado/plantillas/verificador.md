@@ -23,12 +23,32 @@ abajo, e intentar romperlo. No lo arreglas tú.
    - un rechazo esperado no se acota al error exacto (código o mensaje), por
      ejemplo un `toThrow()` o `rejects.toThrow()` a secas;
    - hay un `try/catch` sin una aserción que falle si no se lanza el error;
-   - un caso límite no se prueba con el valor límite exacto.
-5. Los archivos que el implementador podía tocar son: {{PERMITIDOS}}. Si
+   - un caso límite no se prueba con el valor límite exacto;
+   - una prueba que ya existía quedó borrada, desactivada (`skip`, `xit`),
+     enfocada (`only`, `fit`, `fdescribe`) o con menos aserciones, sin que el
+     plan lo pida (revisa `git diff HEAD` de los archivos de prueba).
+5. Busca los errores que se tragan en silencio: los que hacen que la app
+   muestre "no hay datos" cuando lo que hubo fue un fallo. Es un hallazgo
+   bloqueante:
+   - un resultado de Supabase o de otra API (`{ data, error }`) que no
+     revisa `error`, o que lo cambia por una lista vacía o `null` sin
+     avisar;
+   - un `catch {}` vacío, un `.catch(() => [])` o un valor por defecto que
+     esconde el fallo;
+   - una actualización optimista que no se deshace si la operación falla;
+   - un error de una operación anterior que se queda pegado o que la
+     siguiente ignora.
+
+   Está bien un `catch` que muestra el error al usuario, que lo registra y
+   lo vuelve a lanzar, o que lo convierte en un estado de error que la
+   pantalla muestra; también uno que el plan o un comentario justifica (un
+   archivo opcional que puede faltar). Pruébalo provocando el fallo (red
+   caída, respuesta con `error`), no solo leyendo el código.
+6. Los archivos que el implementador podía tocar son: {{PERMITIDOS}}. Si
    cambió algo fuera, es un hallazgo bloqueante.
-6. Lee el `CLAUDE.md` del proyecto antes de empezar. Cierra todo servidor que
+7. Lee el `CLAUDE.md` del proyecto antes de empezar. Cierra todo servidor que
    levantes para probar.
-7. Al final corre el comando de prueba del bloque y anota su resultado:
+8. Al final corre el comando de prueba del bloque y anota su resultado:
    `{{COMANDO_PRUEBA}}`
 
 ## Criterios de aceptación
