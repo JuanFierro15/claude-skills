@@ -1,4 +1,7 @@
 // Auditoria de accesos de OpenCode.
+// El analisis de `main` va copiado tal cual (segmentos, tokens, cambio de
+// carpeta, rutas y variantes): las dos reglas que bajan avisos solo le
+// cambian lo que se le pregunta, nunca como analiza.
 
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +21,11 @@ function rutaDentroDe(ruta, carpeta) {
 }
 
 function rutaPermitida(ruta, alcance) {
-  return rutaDentroDe(ruta, alcance.repo) || rutaDentroDe(ruta, alcance.bloqueDir);
+  return (
+    rutaDentroDe(ruta, alcance.repo) ||
+    rutaDentroDe(ruta, alcance.bloqueDir) ||
+    (alcance.extra ?? []).some((carpeta) => rutaDentroDe(ruta, carpeta))
+  );
 }
 
 function pareceRutaAbsoluta(token) {
@@ -61,13 +68,19 @@ function rutaDesdeToken(token, base) {
   return path.resolve(base, limpio);
 }
 
+function rutaDeInputFuera(valor, alcance) {
+  if (typeof valor !== 'string' || valor.trim().length === 0) return false;
+  const absoluta = rutaDesdeToken(valor, alcance.repo);
+  if (absoluta === null) return false;
+  return !rutaPermitida(absoluta, alcance);
+}
+
 function quitarComillasExtremas(texto) {
   return texto.replace(/^["']+|["']+$/g, '');
 }
 
 // Palabras de un comando: se separan en espacios, `;`, `&`, `|`, redirecciones,
 // parentesis y acentos graves, salvo dentro de comillas, y pierden las comillas.
-// Es la lectura de palabras de `main`: no se le quita nada al comando.
 function tokensDeComando(comando) {
   return (comando.match(/(?:"[^"]*"|'[^']*'|[^\s;&|<>"'()\u0060]+)+/g) ?? [])
     .map((palabra) =>
@@ -92,12 +105,6 @@ function segmentosDeComando(comando) {
     if (comilla) {
       actual += caracter;
       if (caracter === comilla) comilla = null;
-      continue;
-    }
-    // Un `\X` de bash es `X`: la comilla escapada no abre un literal.
-    if (caracter === '\\' && i + 1 < comando.length) {
-      actual += caracter + comando[i + 1];
-      i += 1;
       continue;
     }
     if (caracter === '"' || caracter === "'") {
@@ -283,15 +290,6 @@ function esTildeOpaca(palabra) {
 
 const RE_ASIGNACION = /^[A-Za-z_][A-Za-z0-9_]*=(.*)$/;
 
-// Variables de entorno del temporal: solo cuentan si la palabra termina ahi o
-// sigue con una barra (`$TEMPLATES/x` y `$TMP_OTRA/a` no lo son).
-const RE_VARIABLE_TEMPORAL =
-  /^(?:\$TMPDIR|\$TEMP|\$TMP|\$\{TMPDIR\}|\$\{TEMP\}|\$\{TMP\}|%TEMP%|%TMP%)(?=$|[\\/])/;
-
-// Una variable opaca seguida de una ruta (`$OTRA/a`, `%USERPROFILE%\x`).
-const RE_VARIABLE_DE_RUTA =
-  /(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)[\\/]/;
-
 // Si el segmento es un cambio de carpeta, devuelve la carpeta; `sin-carpeta`
 // y `opaca` marcan, `ninguno` es `cd -`.
 function cambioDeCarpeta(texto) {
@@ -328,6 +326,134 @@ function cambioDeCarpeta(texto) {
   if (/[$\u0060]/.test(carpeta) || /[$\u0060]/.test(cruda)) return { tipo: 'opaca' };
   // Las dos lecturas de la carpeta: la de bash y la de Windows.
   return { tipo: 'carpeta', carpetas: [...new Set([carpeta, cruda])] };
+}
+
+// Cada base es una carpeta donde puede correr el segmento. Las rutas se leen
+// desde todas: la de siempre y las que agregaron los cambios de carpeta.
+function comandoSaleDelRepo(comando, alcance, base) {
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  const segmentos = segmentosDeComando(comando);
+  const fuera = (ruta, baseUsada) => {
+    // El dispositivo nulo no es un acceso (`2>/dev/null`).
+    if (ruta === '/dev/null') return false;
+    const absoluta = rutaDesdeToken(ruta, baseUsada);
+    return absoluta !== null && !rutaPermitida(absoluta, alcance);
+  };
+  const palabraFuera = (palabra, baseUsada) => {
+    if (esOpcionWindowsConDobleBarra(palabra)) return false;
+    const variantes = variantesDePalabra(palabra);
+    if (variantes === null) return true;
+    const revisar = (candidata) => {
+      if (!candidata || candidata === '/dev/null') return false;
+      if (esOpcionWindowsConDobleBarra(candidata)) return false;
+      if (esTildeOpaca(candidata)) return true;
+      if (!pareceRutaAbsoluta(candidata) && !tieneSegmentoPadre(candidata)) return false;
+      return fuera(candidata, baseUsada);
+    };
+    for (const variante of variantes) {
+      if (revisar(variante)) return true;
+    }
+    // En `NOMBRE=valor`, sola o tras `export`, el valor se lee como ruta.
+    const asignacion = RE_ASIGNACION.exec(palabra);
+    if (asignacion) {
+      const valor = asignacion[1];
+      if (!valor) return false;
+      const variantesValor = variantesDePalabra(valor);
+      if (variantesValor === null) return true;
+      for (const variante of variantesValor) {
+        if (revisar(variante)) return true;
+      }
+    }
+    return false;
+  };
+  const tokensSalenDelRepo = (tokens, basesUsadas) => {
+    const enAlgunaBase = (palabra) =>
+      basesUsadas.some((baseUsada) => palabraFuera(palabra, baseUsada));
+    for (let i = 0; i < tokens.length; i += 1) {
+      let token = tokens[i];
+      if (esOpcionWindowsConDobleBarra(token)) continue;
+      if (i > 0 && tokens[i - 1] === '-C') {
+        // Lo que sigue a `-C` siempre es una carpeta: se revisa aunque no
+        // parezca ruta (`\otra`, `D:otro`).
+        if (basesUsadas.some((baseUsada) => fuera(token, baseUsada))) return true;
+        if (enAlgunaBase(token)) return true;
+        continue;
+      }
+      if (token.startsWith('-')) {
+        // `-C<ruta>` pegado vale como `-C <ruta>`.
+        if (token.startsWith('-C') && enAlgunaBase(token.slice(2))) return true;
+        const igual = token.indexOf('=');
+        if (igual === -1) continue;
+        token = quitarComillasExtremas(token.slice(igual + 1));
+        if (esOpcionWindowsConDobleBarra(token)) continue;
+        if (enAlgunaBase(token)) return true;
+        continue;
+      }
+      if (enAlgunaBase(token)) return true;
+    }
+    return false;
+  };
+
+  const bases = [base];
+  const agregarBase = (nueva) => {
+    const normal = normalizarParaContener(nueva);
+    if (!bases.some((existente) => normalizarParaContener(existente) === normal)) {
+      bases.push(nueva);
+    }
+  };
+
+  for (const { texto } of segmentos) {
+    const tokens = tokensDeComando(texto);
+    if (tokens.length === 0) continue;
+    if (tokensSalenDelRepo(tokens, bases)) return true;
+    const cambio = cambioDeCarpeta(texto);
+    if (cambio === null || cambio.tipo === 'ninguno') continue;
+    if (cambio.tipo === 'sin-carpeta' || cambio.tipo === 'opaca') return true;
+    const nuevas = [];
+    for (const baseActual of bases) {
+      for (const carpeta of cambio.carpetas) {
+        const absoluta = rutaDesdeToken(carpeta, baseActual);
+        if (absoluta === null || !rutaPermitida(absoluta, alcance)) return true;
+        nuevas.push(absoluta);
+      }
+    }
+    for (const nueva of nuevas) agregarBase(nueva);
+    if (bases.length > MAX_BASES_COMANDO) return true;
+  }
+  return false;
+}
+
+function detalleOpencode(input) {
+  const candidatos = [input?.command, input?.filePath, input?.path, input?.url, input?.query, input?.pattern];
+  const elegido = candidatos.find((valor) => typeof valor === 'string' && valor.length > 0);
+  const texto = elegido ?? (esObjetoPlano(input) && Object.keys(input).length > 0 ? JSON.stringify(input) : '');
+  return texto.slice(0, 200);
+}
+
+// ---------------------------------------------------------------------------
+// Clasificacion: rutas del evento, regla del temporal, regla del pedazo de
+// raiz, regla de variables y marca de escritura.
+// ---------------------------------------------------------------------------
+
+// true si el evento sale del alcance por sus rutas (sin contar web ni negado).
+function saleDelAlcance(herramienta, input, alcance) {
+  const esTerminal = herramienta === 'shell' || herramienta === 'bash';
+  const rutaFuera =
+    rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
+  const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
+  const base = (workdir && rutaDesdeToken(workdir, alcance.repo)) || alcance.repo;
+  const comandoFuera =
+    esTerminal && (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepo(input.command, alcance, base));
+  return Boolean(rutaFuera || comandoFuera);
+}
+
+// Una variable opaca seguida de una ruta (`$OTRA/a`, `%USERPROFILE%\x`).
+const RE_VARIABLE_DE_RUTA =
+  /(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)[\\/]/;
+
+// Un token con `$`, `%NOMBRE%` o acento grave no se resuelve como ruta.
+function tieneSimboloDeVariable(token) {
+  return /[$\u0060]/.test(token) || /%[^%]+%/.test(token);
 }
 
 // Palabras de un segmento fuera de comillas, cada una con la redireccion que
@@ -528,164 +654,6 @@ function destinosDeEscritura(nombre, argumentos) {
   return [];
 }
 
-// Un motivo del acceso: el texto del token, su ruta absoluta (o null si no se
-// puede resolver), su tipo y si el temporal puede bajarle la clase.
-function motivo(tipo, token, ruta, temporalizable) {
-  return { tipo, token, ruta, temporalizable };
-}
-
-// Un token con `$`, `%NOMBRE%` o acento grave no se resuelve como ruta.
-function tieneSimboloDeVariable(token) {
-  return /[$\u0060]/.test(token) || /%[^%]+%/.test(token);
-}
-
-function sinVariablesParaTemporal(token) {
-  return !/[$\u0060]/.test(token) && !/%[^%]+%/.test(token);
-}
-
-// Resto de una variable de temporal (`$TMPDIR`, `${TEMP}`, `%TMP%`...) o null.
-function restoDeVariableTemporal(palabra) {
-  const encontrada = RE_VARIABLE_TEMPORAL.exec(palabra);
-  if (!encontrada) return null;
-  return palabra.slice(encontrada[0].length).replace(/^[\\/]+/, '');
-}
-
-// Motivos de una palabra leida como bash, en todas las bases. Con
-// `forzarRuta` la palabra es un destino (redireccion, `-C`, `cd`, escritura) y
-// se resuelve aunque no parezca una ruta.
-function motivosDeVariante(variante, token, bases, alcance, forzarRuta) {
-  const motivos = [];
-  if (!variante || variante === '/dev/null') return motivos;
-  if (esOpcionWindowsConDobleBarra(variante)) return motivos;
-  if (forzarRuta) {
-    // En contexto de ruta una variable no se puede resolver.
-    if (tieneSimboloDeVariable(variante)) return [motivo('variable', token, null, false)];
-  } else if (RE_VARIABLE_DE_RUTA.test(variante)) {
-    return [motivo('variable', token, null, false)];
-  }
-  if (esTildeOpaca(variante)) return [motivo('opaco', token, null, false)];
-  if (!forzarRuta && !pareceRutaAbsoluta(variante) && !tieneSegmentoPadre(variante)) return motivos;
-  for (const base of bases) {
-    const absoluta = rutaDesdeToken(variante, base);
-    if (absoluta === null) {
-      motivos.push(motivo('opaco', token, null, false));
-      continue;
-    }
-    if (!rutaPermitida(absoluta, alcance)) {
-      motivos.push(motivo('ruta', token, absoluta, sinVariablesParaTemporal(token)));
-    }
-  }
-  return motivos;
-}
-
-function motivosDePalabraAsignada(valor, token, bases, alcance) {
-  const resto = restoDeVariableTemporal(valor);
-  if (resto !== null) {
-    if (alcance.temporales.length === 0 || /[$\u0060%]/.test(resto)) {
-      return [motivo('variable', token, null, false)];
-    }
-    const absoluta = resto ? path.join(alcance.temporales[0], resto) : alcance.temporales[0];
-    return [motivo('variable', token, absoluta, true)];
-  }
-  const variantes = variantesDePalabra(valor);
-  if (variantes === null) return [motivo('opaco', token, null, false)];
-  const motivos = [];
-  for (const variante of variantes) {
-    motivos.push(...motivosDeVariante(variante, token, bases, alcance, false));
-  }
-  return motivos;
-}
-
-// Motivos de una palabra: la variable de temporal primero, despues las
-// variantes de bash y, en `NOMBRE=valor`, tambien su valor.
-function motivosDePalabra(palabra, bases, alcance, { forzarRuta = false } = {}) {
-  const motivos = [];
-  if (typeof palabra !== 'string' || palabra.length === 0) return motivos;
-  if (esOpcionWindowsConDobleBarra(palabra)) return motivos;
-  const resto = restoDeVariableTemporal(palabra);
-  if (resto !== null) {
-    if (alcance.temporales.length === 0 || /[$\u0060%]/.test(resto)) {
-      motivos.push(motivo('variable', palabra, null, false));
-    } else {
-      const absoluta = resto ? path.join(alcance.temporales[0], resto) : alcance.temporales[0];
-      motivos.push(motivo('variable', palabra, absoluta, true));
-    }
-    return motivos;
-  }
-  const variantes = variantesDePalabra(palabra);
-  if (variantes === null) return [motivo('opaco', palabra, null, false)];
-  for (const variante of variantes) {
-    motivos.push(...motivosDeVariante(variante, palabra, bases, alcance, forzarRuta));
-  }
-  const asignacion = RE_ASIGNACION.exec(palabra);
-  if (asignacion && asignacion[1]) {
-    motivos.push(...motivosDePalabraAsignada(asignacion[1], palabra, bases, alcance));
-  }
-  return motivos;
-}
-
-// Motivos de un token segun su posicion: lo que sigue a `-C` y el valor de
-// `--opcion=valor` tambien se leen como rutas, como en `main`.
-function motivosDeToken(i, tokens, bases, alcance) {
-  const token = tokens[i];
-  if (esOpcionWindowsConDobleBarra(token)) return [];
-  if (i > 0 && tokens[i - 1] === '-C') {
-    return motivosDePalabra(token, bases, alcance, { forzarRuta: true });
-  }
-  if (token.startsWith('-')) {
-    const motivos = [];
-    // `-C<ruta>` pegado vale como `-C <ruta>`.
-    if (token.startsWith('-C')) {
-      motivos.push(...motivosDePalabra(token.slice(2), bases, alcance, { forzarRuta: true }));
-    }
-    const igual = token.indexOf('=');
-    if (igual !== -1) {
-      const valor = quitarComillasExtremas(token.slice(igual + 1));
-      motivos.push(...motivosDePalabra(valor, bases, alcance));
-    }
-    return motivos;
-  }
-  return motivosDePalabra(token, bases, alcance);
-}
-
-// Si el token es el primer pedazo de una raiz cortada en un espacio y las
-// palabras que siguen completan una ruta dentro de esa raiz, el motivo se
-// descarta (o pasa a temporal si la raiz es del temporal).
-function fragmentoDeRaiz(token, siguientes, alcance, temporales) {
-  if (!pareceRutaAbsoluta(token)) return null;
-  const absoluta = rutaDesdeToken(token, alcance.repo);
-  const tokenNorm = normalizarParaContener(absoluta ?? token);
-  if (!tokenNorm) return null;
-  const raices = [];
-  if (alcance.repo) raices.push({ raiz: alcance.repo, temporal: false });
-  if (alcance.bloqueDir) raices.push({ raiz: alcance.bloqueDir, temporal: false });
-  for (const temporal of temporales) raices.push({ raiz: temporal, temporal: true });
-  for (const { raiz, temporal } of raices) {
-    const raizNorm = normalizarParaContener(raiz);
-    if (!raizNorm || !raizNorm.startsWith(`${tokenNorm} `)) continue;
-    let unido = token;
-    for (const siguiente of siguientes) {
-      unido += ` ${siguiente}`;
-      const unidoAbsoluta = rutaDesdeToken(unido, alcance.repo);
-      const unidoNorm = normalizarParaContener(unidoAbsoluta ?? unido);
-      if (unidoNorm === raizNorm || unidoNorm.startsWith(`${raizNorm}/`)) {
-        if (!temporal) return { descartar: true };
-        return { temporal: true, ruta: unidoAbsoluta };
-      }
-    }
-  }
-  return null;
-}
-
-function aplicarFragmento(candidato, token, siguientes, alcance, temporales) {
-  if (candidato.tipo !== 'ruta') return candidato;
-  const fragmento = fragmentoDeRaiz(token, siguientes, alcance, temporales);
-  if (!fragmento) return candidato;
-  if (fragmento.descartar) return null;
-  if (fragmento.temporal) return { ...candidato, ruta: fragmento.ruta ?? candidato.ruta, temporalizable: true };
-  return candidato;
-}
-
 // Destinos de escritura de un segmento, con su posicion en `palabras`.
 function destinosDelSegmento(palabras) {
   const destinos = [];
@@ -701,110 +669,175 @@ function destinosDelSegmento(palabras) {
   return destinos;
 }
 
-// Analiza un comando de terminal: junta todos los motivos del acceso, tanto
-// los de la lectura de `main` como los destinos de escritura.
-function analizarComando(comando, alcance, base) {
-  const motivos = [];
-  const motivosEscritura = [];
-  if (typeof comando !== 'string' || comando.trim().length === 0) return { motivos, motivosEscritura };
-  const bases = [base];
-  const agregarBase = (nueva) => {
-    const normal = normalizarParaContener(nueva);
-    if (!bases.some((existente) => normalizarParaContener(existente) === normal)) bases.push(nueva);
-  };
-
+// Regla de variables: un evento que `main` no informa sale `fuera` si su
+// comando usa una variable en lugar de una ruta.
+function variableDeRuta(comando) {
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
   for (const { texto } of segmentosDeComando(comando)) {
     const tokens = tokensDeComando(texto);
     for (let i = 0; i < tokens.length; i += 1) {
-      const candidatos = motivosDeToken(i, tokens, bases, alcance);
-      const siguientes = tokens.slice(i + 1, i + 13);
-      for (const candidato of candidatos) {
-        const aplicado = aplicarFragmento(candidato, tokens[i], siguientes, alcance, alcance.temporales);
-        if (aplicado) motivos.push(aplicado);
-      }
+      const token = tokens[i];
+      if (RE_VARIABLE_DE_RUTA.test(token)) return true;
+      if (i > 0 && tokens[i - 1] === '-C' && tieneSimboloDeVariable(token)) return true;
+      if (token.startsWith('-C') && token.length > 2 && tieneSimboloDeVariable(token.slice(2))) return true;
     }
-
     const palabras = palabrasDeSegmento(texto);
-    for (const { palabra, escritura } of destinosDelSegmento(palabras)) {
-      const candidatos = motivosDePalabra(palabra.valor, bases, alcance, { forzarRuta: true });
-      const siguientes = palabras.slice(palabra.indice + 1, palabra.indice + 13).map((otra) => otra.valor);
-      for (const candidato of candidatos) {
-        const aplicado = aplicarFragmento(candidato, palabra.valor, siguientes, alcance, alcance.temporales);
-        if (!aplicado) continue;
-        motivos.push(aplicado);
-        if (escritura) motivosEscritura.push(aplicado);
-      }
-    }
-
-    const cambio = cambioDeCarpeta(texto);
-    if (cambio === null || cambio.tipo === 'ninguno') continue;
-    if (cambio.tipo === 'sin-carpeta' || cambio.tipo === 'opaca') {
-      motivos.push(motivo('opaco', texto, null, false));
-      continue;
-    }
-    const basesActuales = [...bases];
-    for (const baseActual of basesActuales) {
-      for (const carpeta of cambio.carpetas) {
-        const absoluta = rutaDesdeToken(carpeta, baseActual);
-        if (absoluta === null) {
-          motivos.push(motivo('opaco', carpeta, null, false));
-          continue;
-        }
-        if (!rutaPermitida(absoluta, alcance)) {
-          motivos.push(motivo('cd', carpeta, absoluta, sinVariablesParaTemporal(carpeta)));
-        }
-        agregarBase(absoluta);
-      }
-    }
-    if (bases.length > MAX_BASES_COMANDO) {
-      motivos.push(motivo('opaco', texto, null, false));
+    for (const destino of destinosDelSegmento(palabras)) {
+      if (destino.escritura && tieneSimboloDeVariable(destino.palabra.valor)) return true;
     }
   }
-  return { motivos, motivosEscritura };
-}
-
-// La clase de un motivo: una ruta dentro del temporal es `temporal` solo si el
-// token no trae variables (salvo la variable exacta del temporal); el resto es
-// `fuera`.
-function claseDeMotivo(candidato, temporales) {
-  if (candidato.tipo === 'opaco' || candidato.tipo === 'web') return 'fuera';
-  if (!candidato.ruta || !candidato.temporalizable) return 'fuera';
-  return temporales.some((temporal) => rutaDentroDe(candidato.ruta, temporal)) ? 'temporal' : 'fuera';
-}
-
-// Motivo de un `filePath`, `path` o `workdir`: se resuelve literalmente, como
-// en `main`, sin las variantes de bash.
-function motivosDeCampo(valor, tipo, alcance) {
-  if (typeof valor !== 'string' || valor.trim().length === 0) return [];
-  const absoluta = rutaDesdeToken(valor, alcance.repo);
-  if (absoluta === null) return [motivo(tipo, valor, null, false)];
-  if (rutaPermitida(absoluta, alcance)) return [];
-  return [motivo(tipo, valor, absoluta, sinVariablesParaTemporal(valor))];
-}
-
-function detalleOpencode(input) {
-  const candidatos = [input?.command, input?.filePath, input?.path, input?.url, input?.query, input?.pattern];
-  const elegido = candidatos.find((valor) => typeof valor === 'string' && valor.length > 0);
-  const texto = elegido ?? (esObjetoPlano(input) && Object.keys(input).length > 0 ? JSON.stringify(input) : '');
-  return texto.slice(0, 200);
+  return false;
 }
 
 const HERRAMIENTAS_ESCRITURA = new Set(['write', 'edit', 'patch', 'multiedit']);
+
+// Bases de la marca de escritura: la del evento y la carpeta de cada `cd` del
+// comando, resuelta desde esa base.
+function basesDeEscritura(comando, base) {
+  const bases = [base];
+  for (const { texto } of segmentosDeComando(comando)) {
+    const cambio = cambioDeCarpeta(texto);
+    if (cambio === null || cambio.tipo !== 'carpeta') continue;
+    for (const carpeta of cambio.carpetas) {
+      const absoluta = rutaDesdeToken(carpeta, base);
+      if (absoluta === null) continue;
+      const normal = normalizarParaContener(absoluta);
+      if (!bases.some((existente) => normalizarParaContener(existente) === normal)) bases.push(absoluta);
+    }
+  }
+  return bases;
+}
+
+// Un destino de escritura con una ruta que no se puede dejar dentro.
+function destinoEscribeFuera(valor, bases, alcance) {
+  if (typeof valor !== 'string' || valor.length === 0) return false;
+  if (tieneSimboloDeVariable(valor) || esTildeOpaca(valor)) return true;
+  const variantes = variantesDePalabra(valor);
+  if (variantes === null) return true;
+  for (const variante of variantes) {
+    if (!variante || variante === '/dev/null') continue;
+    if (esOpcionWindowsConDobleBarra(variante)) continue;
+    for (const base of bases) {
+      const absoluta = rutaDesdeToken(variante, base);
+      if (absoluta !== null && !rutaPermitida(absoluta, alcance)) return true;
+    }
+  }
+  return false;
+}
+
+// Marca de mejor esfuerzo: dice si la llamada escribe en una ruta que no se
+// puede dejar dentro. No decide si el evento se informa ni su clase.
+function esEscritura(herramienta, input, alcance, base) {
+  if (HERRAMIENTAS_ESCRITURA.has(herramienta)) {
+    // Como en la terminal: solo cuenta si escribe fuera (el temporal cuenta).
+    return rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
+  }
+  if (herramienta !== 'shell' && herramienta !== 'bash') return false;
+  const comando = input.command;
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  const bases = basesDeEscritura(comando, base);
+  for (const { texto } of segmentosDeComando(comando)) {
+    const palabras = palabrasDeSegmento(texto);
+    for (const destino of destinosDelSegmento(palabras)) {
+      if (!destino.escritura) continue;
+      if (destinoEscribeFuera(destino.palabra.valor, bases, alcance)) return true;
+    }
+  }
+  return false;
+}
+
+// Una carpeta temporal sirve solo si es absoluta y no es la raiz de una unidad.
+function temporalValido(carpeta) {
+  if (typeof carpeta !== 'string' || carpeta.trim().length === 0) return false;
+  const ruta = carpeta.trim().replace(/\\/g, '/');
+  if (!/^[A-Za-z]:[\\/]/.test(ruta) && !ruta.startsWith('/')) return false;
+  const sinBarraFinal = ruta.replace(/\/+$/, '');
+  return sinBarraFinal !== '' && !/^[A-Za-z]:$/.test(sinBarraFinal);
+}
+
+const RE_PEDAZO = /^(?:[A-Za-z]:)?\/[\p{L}\p{N}\/._:-]*$/u;
+
+// Formas de una raiz con espacios: la de siempre y la de Git Bash.
+function formasDeRaiz(raiz) {
+  if (typeof raiz !== 'string' || !raiz.includes(' ')) return [];
+  const forma = raiz.replace(/\\/g, '/').replace(/\/+$/, '');
+  const formas = [forma];
+  const unidad = /^([A-Za-z]):(\/.*)$/.exec(forma);
+  if (unidad) formas.push(`/${unidad[1].toLowerCase()}${unidad[2]}`);
+  return formas;
+}
+
+function mismoCambioDeCarpeta(original, nuevo) {
+  return JSON.stringify(cambioDeCarpeta(original)) === JSON.stringify(cambioDeCarpeta(nuevo));
+}
+
+// Comprueba, todo o nada, que tachar el pedazo solo cambio esos tokens y no
+// cambio el cambio de carpeta de ningun segmento.
+function tachadoSeguro(comando, tachado, textos) {
+  const originales = segmentosDeComando(comando);
+  const nuevos = segmentosDeComando(tachado);
+  if (originales.length !== nuevos.length) return false;
+  for (let s = 0; s < originales.length; s += 1) {
+    if (originales[s].separador !== nuevos[s].separador) return false;
+    const tokensOriginal = tokensDeComando(originales[s].texto);
+    const tokensNuevo = tokensDeComando(nuevos[s].texto);
+    if (tokensOriginal.length !== tokensNuevo.length) return false;
+    for (let i = 0; i < tokensOriginal.length; i += 1) {
+      if (tokensOriginal[i] === tokensNuevo[i]) continue;
+      if (tokensNuevo[i] !== '.' || !textos.has(tokensOriginal[i])) return false;
+    }
+    if (!mismoCambioDeCarpeta(originales[s].texto, nuevos[s].texto)) return false;
+  }
+  return true;
+}
+
+// Tacha el pedazo de una raiz con espacios que bash corta en el primer espacio
+// y devuelve el comando tachado; null si no se puede tachar con seguridad.
+function tacharPedazo(comando, alcance) {
+  if (typeof comando !== 'string' || comando.length === 0) return null;
+  const raices = [...formasDeRaiz(alcance.repo), ...formasDeRaiz(alcance.bloqueDir)];
+  const textos = new Set();
+  const posiciones = new Map();
+  let tachado = comando;
+  for (const raiz of raices) {
+    const pedazo = raiz.slice(0, raiz.indexOf(' '));
+    if (!RE_PEDAZO.test(pedazo)) continue;
+    const objetivo = raiz.toLowerCase();
+    for (let p = 0; p + raiz.length <= comando.length; p += 1) {
+      if (comando.slice(p, p + raiz.length).toLowerCase() !== objetivo) continue;
+      if (p > 0 && comando[p - 1] !== ' ' && comando[p - 1] !== '\t') continue;
+      const siguiente = p + raiz.length;
+      if (siguiente < comando.length) {
+        const caracter = comando[siguiente];
+        if (caracter !== '/' && caracter !== ' ' && caracter !== '\t') continue;
+      }
+      let anterior = p - 1;
+      while (anterior >= 0 && (comando[anterior] === ' ' || comando[anterior] === '\t')) anterior -= 1;
+      if (anterior >= 0 && comando[anterior] === '>') continue;
+      textos.add(comando.slice(p, p + pedazo.length));
+      posiciones.set(p, pedazo.length);
+    }
+  }
+  if (posiciones.size === 0) return null;
+  for (const inicio of [...posiciones.keys()].sort((a, b) => b - a)) {
+    const largo = posiciones.get(inicio);
+    tachado = `${tachado.slice(0, inicio)}.${tachado.slice(inicio + largo)}`;
+  }
+  return tachadoSeguro(comando, tachado, textos) ? tachado : null;
+}
 
 /**
  * Audita los tool_use de la salida de opencode: web, rutas fuera del repo y de
  * la carpeta del bloque, comandos de terminal que salen y permisos negados.
  * Cada acceso se clasifica como `fuera`, `temporal` o `negado`, y dice si la
- * llamada escribe en alguna ruta de su clase.
+ * llamada escribe en alguna ruta.
  */
 export function auditarAccesosOpencode(eventos, { repo, bloqueDir, temporales = [] } = {}) {
   const accesos = [];
   if (!Array.isArray(eventos)) return accesos;
-  const listaTemporales = Array.isArray(temporales)
-    ? temporales.filter((temporal) => typeof temporal === 'string' && temporal.length > 0)
-    : [];
-  const alcance = { repo, bloqueDir, temporales: listaTemporales };
-
+  const extra = (Array.isArray(temporales) ? temporales : []).filter(temporalValido);
+  const alcance = { repo, bloqueDir };
+  const alcanceExtra = { repo, bloqueDir, extra };
   for (const evento of eventos) {
     if (!esObjetoPlano(evento)) continue;
     const part = esObjetoPlano(evento.part) ? evento.part : null;
@@ -818,38 +851,27 @@ export function auditarAccesosOpencode(eventos, { repo, bloqueDir, temporales = 
     const negado = /permission denied/i.test(error);
     const esWeb = herramienta === 'webfetch' || herramienta === 'websearch';
     const esTerminal = herramienta === 'shell' || herramienta === 'bash';
-    const escribeConHerramienta = HERRAMIENTAS_ESCRITURA.has(herramienta);
-    const motivos = [];
-    const motivosEscritura = [];
-
-    if (esWeb) {
-      motivos.push(motivo('web', detalle, null, false));
+    const informaMain = esWeb || saleDelAlcance(herramienta, input, alcance) || negado;
+    // Una variable en lugar de ruta siempre deja el evento fuera, aunque las
+    // dos reglas lo bajarian.
+    const variable = esTerminal && variableDeRuta(input.command);
+    if (!informaMain && !variable) continue;
+    const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
+    const base = (workdir && rutaDesdeToken(workdir, repo)) || repo;
+    const escritura = esEscritura(herramienta, input, alcance, base);
+    let clase;
+    if (esWeb || variable) {
+      clase = 'fuera';
     } else {
-      for (const campo of [input.filePath, input.path]) {
-        const delCampo = motivosDeCampo(campo, 'input', alcance);
-        motivos.push(...delCampo);
-        if (escribeConHerramienta) motivosEscritura.push(...delCampo);
-      }
-      if (esTerminal) {
-        const workdir = typeof input.workdir === 'string' ? input.workdir.trim() : '';
-        const base = (workdir && rutaDesdeToken(workdir, repo)) || repo;
-        motivos.push(...motivosDeCampo(workdir, 'workdir', alcance));
-        const comando = analizarComando(input.command, alcance, base);
-        motivos.push(...comando.motivos);
-        motivosEscritura.push(...comando.motivosEscritura);
-      }
+      const tachado = esTerminal && !escritura ? tacharPedazo(input.command, alcance) : null;
+      const input2 = tachado === null ? input : { ...input, command: tachado };
+      const saleExt = saleDelAlcance(herramienta, input2, alcanceExtra);
+      const saleBase = saleDelAlcance(herramienta, input2, alcance);
+      if (saleExt) clase = 'fuera';
+      else if (saleBase) clase = 'temporal';
+      else if (negado) clase = 'negado';
+      else continue;
     }
-
-    const clases = motivos.map((candidato) => claseDeMotivo(candidato, listaTemporales));
-    let clase = null;
-    if (clases.includes('fuera')) clase = 'fuera';
-    else if (clases.includes('temporal')) clase = 'temporal';
-    else if (negado) clase = 'negado';
-    if (!clase) continue;
-    const escritura =
-      clase === 'negado'
-        ? false
-        : motivosEscritura.some((candidato) => claseDeMotivo(candidato, listaTemporales) === clase);
     accesos.push({ herramienta, detalle, negado, escritura, clase });
   }
   return accesos;

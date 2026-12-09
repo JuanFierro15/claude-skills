@@ -80,7 +80,7 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
       ['negado'],
     );
     // Un negado que toca fuera y temporal a la vez es fuera con negado.
-    const mezcla = comando('cat "${TEMP1}/a.log" ../../otra/x', { workdir: REPO }, {
+    const mezcla = comando(`cat "${TEMP1}/a.log" ../../otra/x`, { workdir: REPO }, {
       status: 'error',
       error: 'Permission denied',
     });
@@ -126,8 +126,9 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
     );
   });
 
-  test('una variable del temporal sola cuenta como ruta del primer temporal', () => {
-    assert.deepEqual(clases(comando('echo $TMPDIR')), ['temporal']);
+  test('una variable del temporal sola no es una ruta y no se informa', () => {
+    assert.deepEqual(comando('echo $TMPDIR'), []);
+    assert.deepEqual(clases(comando('cat $TMPDIR/x')), ['fuera']);
     assert.deepEqual(comando('git status'), []);
   });
 

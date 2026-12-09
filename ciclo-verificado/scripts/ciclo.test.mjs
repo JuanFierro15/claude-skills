@@ -4866,18 +4866,19 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     );
   });
 
-  test('las variables del temporal usan la primera carpeta y sin temporales cuentan como fuera', () => {
-    const conTemporal = auditar([
-      eventoHerramienta('s', 'shell', { command: 'cat "$TMPDIR/a.log"' }),
-      eventoHerramienta('s', 'shell', { command: 'cat ${TEMP}/b.log' }),
-      eventoHerramienta('s', 'shell', { command: 'cat $TMP/c.log' }),
-      eventoHerramienta('s', 'shell', { command: 'cat ${TMPDIR}/e.log' }),
-      eventoHerramienta('s', 'shell', { command: 'cat %TEMP%\\d.log' }),
-      eventoHerramienta('s', 'shell', { command: 'cat %TMP%/f.log' }),
-    ]);
+  test('las variables del temporal ya no se resuelven: cuentan como fuera', () => {
+    const comandos = [
+      'cat "$TMPDIR/a.log"',
+      'cat ${TEMP}/b.log',
+      'cat $TMP/c.log',
+      'cat ${TMPDIR}/e.log',
+      'cat %TEMP%\\d.log',
+      'cat %TMP%/f.log',
+    ];
+    const conTemporal = auditar(comandos.map((command) => eventoHerramienta('s', 'shell', { command })));
     assert.deepEqual(
       conTemporal.map((acceso) => acceso.clase),
-      ['temporal', 'temporal', 'temporal', 'temporal', 'temporal', 'temporal'],
+      comandos.map(() => 'fuera'),
     );
     const sinTemporal = auditar([eventoHerramienta('s', 'shell', { command: 'cat "$TMPDIR/a.log"' })], {
       repo: REPO,
@@ -4992,14 +4993,24 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
 
   test('reconoce sin comillas una ruta con espacios del repo y no la confunde con una vecina', () => {
     const dentro = [
-      'sed -i "s/a/b/" C:/Users/ana/Mis Proyectos/app/src/x.ts',
       'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
-      'cat C:\\Users\\ana\\Mis Proyectos\\app\\src\\x.ts',
       'cat /c/Users/ana/Mis Proyectos/app/src/x.ts',
     ];
     for (const command of dentro) {
       assert.deepEqual(auditarComando(command, { workdir: REPO }), [], command);
     }
+    // Lo que escribe no se tacha: la marca de escritura conserva el aviso.
+    const escribe = auditarComando('sed -i "s/a/b/" C:/Users/ana/Mis Proyectos/app/src/x.ts', { workdir: REPO });
+    assert.deepEqual(
+      escribe.map((acceso) => [acceso.clase, acceso.escritura]),
+      [['fuera', true]],
+    );
+    // La raiz con barras invertidas no aparece literal: el pedazo se informa.
+    const barras = auditarComando('cat C:\\Users\\ana\\Mis Proyectos\\app\\src\\x.ts', { workdir: REPO });
+    assert.deepEqual(
+      barras.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
     const fuera = auditarComando('cat C:/Users/ana/Mis Proyectos/otra/x.ts', { workdir: REPO });
     assert.deepEqual(
       fuera.map((acceso) => acceso.clase),
@@ -5007,7 +5018,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     );
   });
 
-  test('reconoce sin comillas una ruta con espacios del temporal', () => {
+  test('una ruta sin comillas del temporal con espacios no se tacha y sale fuera', () => {
     const temporalConEspacios = 'C:/Users/ana/AppData/Local/Temp Folder';
     const accesos = auditarAccesosOpencode(
       [eventoHerramienta('s', 'shell', { command: 'cat C:/Users/ana/AppData/Local/Temp Folder/x.log' })],
@@ -5015,7 +5026,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     );
     assert.deepEqual(
       accesos.map((acceso) => acceso.clase),
-      ['temporal'],
+      ['fuera'],
     );
   });
 
@@ -5159,47 +5170,23 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
 
   // -------------------------------------------------------------------------
   // Prueba diferencial contra la copia congelada de lib/auditoria.mjs (main).
-  // Cada entrada se marca `fuera`, `temporal`, `fragmento` o `nada`: lo que
-  // main informaba se sigue informando (salvo que solo fuera una ruta del
-  // temporal o el primer pedazo de una raiz cortada en un espacio).
+  // Sin etiquetas: cada propiedad se comprueba contra `auditarConMain`.
   // -------------------------------------------------------------------------
 
-  const ALCANCES_DIF = {
-    review: {
-      repo: REPO,
-      bloqueDir: BLOQUE,
-      temporales: [TEMPORAL, 'C:/Users/ana/.local/share/opencode'],
-    },
-    reviewD: {
-      repo: 'D:/trabajo/repo',
-      bloqueDir: 'D:/trabajo/bloques/b',
-      temporales: ['C:/Users/ana/AppData/Local/Temp'],
-    },
-    clasificada: ALCANCE,
-    bloqueEspacios: { repo: REPO, bloqueDir: 'C:/Users/ana/plan/Mis Bloques/b1', temporales: [TEMPORAL] },
-    tempEspacios: { repo: REPO, bloqueDir: BLOQUE, temporales: ['C:/Users/ana/Mi Temp'] },
-    tempFolder: { repo: REPO, bloqueDir: BLOQUE, temporales: ['C:/Users/ana/AppData/Local/Temp Folder'] },
-    c10: { repo: 'C:/trabajo/repo', bloqueDir: 'C:/trabajo/bloques/3-bloque', temporales: [] },
-    repo: { repo: 'C:/trabajo/repo', bloqueDir: 'C:/trabajo/bloques/b', temporales: [] },
-    o8: { repo: 'C:/trabajo/repo', bloqueDir: 'C:/trabajo/bloques/o8-auditoria-cd', temporales: [] },
-    o9: { repo: 'C:/trabajo/repo', bloqueDir: 'C:/trabajo/bloques/o9-cd-patron', temporales: [] },
-  };
   const REPO_CMD = 'C:/trabajo/repo';
   const CORPUS = [];
-  const agregarComandos = (marca, alcance, comandos, extras = {}) => {
+  const agregarComandos = (comandos, extras = {}) => {
     for (const entrada of comandos) {
       const valores = typeof entrada === 'string' ? { valor: entrada } : entrada;
-      CORPUS.push({ tipo: 'comando', marca, alcance, ...extras, ...valores });
+      CORPUS.push({ tipo: 'comando', ...extras, ...valores });
     }
   };
-  const agregarEventos = (marca, alcance, eventos) => {
-    for (const [tool, input] of eventos) CORPUS.push({ tipo: 'evento', marca, alcance, tool, input });
+  const agregarEventos = (eventos) => {
+    for (const [tool, input] of eventos) CORPUS.push({ tipo: 'evento', tool, input });
   };
 
-  // Los 22 comandos de la revision carbon.
+  // Los 22 comandos de la primera revision.
   agregarComandos(
-    'fuera',
-    'review',
     [
       'cat $TEMPLATES/secreto.txt',
       'cat $TMP_OTRA/a',
@@ -5227,15 +5214,32 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     ],
     { workdir: REPO },
   );
+  // Los 11 comandos de la segunda revision.
+  agregarComandos(
+    [
+      'echo \\" ; echo "a\\"b" ; cd .. ; cat secreto.txt ; echo "x"',
+      'cp "C:/Users/ana/Mis" Proyectos/app/copia.txt',
+      'cat C:/Users/ana/Mis > Proyectos/app/salida.txt',
+      'cat C:/Users/ana/Mis (Proyectos/app/a.txt)',
+      'mkdir C:/Users/ana/Mis a/../Mis Proyectos/app/dir',
+      'cat C:/Users/{beto/x,a/../../../Users/ana/y}/../Mis Proyectos/app/a.txt',
+      'cat C:/Users/beto\\../../Users/ana/Mis Proyectos/app/a.txt',
+      'cat C:/Users/ana/Mi Temp/$OTRA',
+      'cat $TMPDIR/.\\../.\\../.\\../secreto.txt',
+      'echo x > $TMPDIR/.\\../.\\../.\\../secreto.txt',
+      'cat $TMPDIR/{../../../secreto.txt,x/../../Local/Temp/a}',
+    ],
+    { workdir: REPO },
+  );
   // Detalles de la revision: los campos JSON no pasan por las variantes de bash.
-  agregarEventos('temporal', 'reviewD', [
+  agregarEventos([
     ['read', { filePath: 'C:\\Users\\ana\\AppData\\Local\\Temp\\x.log' }],
   ]);
-  agregarEventos('nada', 'reviewD', [['read', { filePath: 'src/routes/$id/page.tsx' }]]);
+  agregarEventos([['read', { filePath: 'src/routes/$id/page.tsx' }]]);
 
   // Criterios de la auditoria clasificada: clases, variables, escrituras y
   // falsas alarmas.
-  agregarComandos('temporal', 'clasificada', [
+  agregarComandos([
     'cat "$TMPDIR/a.log"',
     'cat ${TEMP}/b.log',
     'cat $TMP/c.log',
@@ -5247,7 +5251,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'cat ${TEMP}/a',
     'type %TMP%\\a',
   ]);
-  agregarComandos('fuera', 'clasificada', [
+  agregarComandos([
     'cat $OTRA/a',
     'cat ${OTRA}/a',
     'cat $HOME/.ssh/id_rsa',
@@ -5301,22 +5305,22 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'cat C:/otra/a.txt > /dev/null',
     'cp C:/otra/a dentro.txt',
   ], { workdir: REPO });
-  agregarComandos('temporal', 'clasificada', [
+  agregarComandos([
     'cat "C:/Users/ana/AppData/Local/Temp/a.log" src/x.ts',
     'cat "C:/Users/ana/AppData/Local/Temp/a.log" src/x.ts',
     'echo x > "C:/Users/ana/AppData/Local/Temp/a.log"',
     'cat C:/Users/ana/Mis Proyectos/app/a.txt C:/Users/ana/AppData/Local/Temp/b.log',
     'cat C:/Users/ana/Mis Proyectos/app/a.txt $TMPDIR/b.log',
   ], { workdir: REPO });
-  agregarComandos('nada', 'clasificada', ['cd sub && echo $PATH', 'echo $HOME'], { workdir: REPO });
-  agregarComandos('fuera', 'clasificada', [
+  agregarComandos(['cd sub && echo $PATH', 'echo $HOME'], { workdir: REPO });
+  agregarComandos([
     'cat C:/Users/ana/AppData/Local/Temp/../../x',
     'echo x >| ../../a.txt',
     'echo `mkdir -p ../../fuera`',
   ], { workdir: REPO });
   // Fragmentos de una raiz cortada en un espacio: main los informaba, la nueva
   // no (o los pasa a temporal si la raiz es del temporal).
-  agregarComandos('fragmento', 'clasificada', [
+  agregarComandos([
     'cat C:/Users/ana/Mis Proyectos/app/src/x.ts',
     'cat C:\\Users\\ana\\Mis Proyectos\\app\\src\\x.ts',
     'cat /c/Users/ana/Mis Proyectos/app/src/x.ts',
@@ -5325,15 +5329,15 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'sed -i "s/a/b/" C:/Users/ana/Mis Proyectos/app/src/x.ts',
     'sed -i "s/a/b/" C:\\Users\\ana\\Mis Proyectos\\APP\\src\\x.ts',
   ], { workdir: REPO });
-  agregarComandos('fragmento', 'bloqueEspacios', [
+  agregarComandos([
     'cat C:/Users/ana/plan/Mis Bloques/b1/salidas/x.md',
   ]);
-  agregarComandos('temporal', 'tempEspacios', ['cat C:/Users/ana/Mi Temp/x.log']);
-  agregarComandos('fuera', 'tempEspacios', ['cat C:/Users/ana/Mi Temp2/x.log']);
-  agregarComandos('temporal', 'tempFolder', ['cat C:/Users/ana/AppData/Local/Temp Folder/x.log']);
+  agregarComandos(['cat C:/Users/ana/Mi Temp/x.log']);
+  agregarComandos(['cat C:/Users/ana/Mi Temp2/x.log']);
+  agregarComandos(['cat C:/Users/ana/AppData/Local/Temp Folder/x.log']);
 
   // Eventos de la auditoria clasificada.
-  agregarEventos('fuera', 'clasificada', [
+  agregarEventos([
     ['read', { filePath: 'C:/otra/cosa.txt' }],
     ['read', { filePath: 'C:/otra/x.txt' }],
     ['read', { filePath: 'C:/otra/x' }],
@@ -5347,23 +5351,23 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     ['webfetch', { url: 'https://ejemplo.test/a' }],
     ['websearch', { query: 'q' }],
   ]);
-  agregarEventos('temporal', 'clasificada', [
+  agregarEventos([
     ['read', { filePath: `${TEMPORAL}/log.txt` }],
     ['read', { filePath: `${TEMPORAL}/opencode/x.log` }],
     ['read', { filePath: TEMPORAL }],
     ['write', { filePath: `${TEMPORAL}/x.txt` }],
   ]);
-  agregarEventos('temporal', 'review', [
+  agregarEventos([
     ['read', { filePath: 'c:\\USERS\\ana\\.local\\share\\opencode\\shell\\a.out' }],
   ]);
-  agregarEventos('nada', 'clasificada', [
+  agregarEventos([
     ['read', { filePath: `${REPO}/src/a.js` }],
     ['read', { filePath: `${BLOQUE}/salidas/x.md` }],
     ['read', { filePath: REPO }],
   ]);
 
   // Comandos de ciclo.test.mjs (C10, PR4, o8, o9 y o10).
-  agregarComandos('fuera', 'c10', [
+  agregarComandos([
     'cat ../x',
     'git -C C:/otra status',
     'cat /etc/passwd',
@@ -5393,7 +5397,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'cd && cat ../x.txt',
     'cat //servidor/compartido/x.txt',
   ]);
-  agregarComandos('nada', 'c10', [
+  agregarComandos([
     'cat src/../src/x.js',
     'git -C src status',
     'cat C:/TRABAJO/REPO/src/x.js',
@@ -5411,13 +5415,13 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'tasklist //FI "IMAGENAME eq node.exe"',
     'taskkill //PID 123 //T //F',
   ]);
-  agregarComandos('fuera', 'c10', [
+  agregarComandos([
     { valor: 'cat secreto.txt', workdir: 'C:/otra' },
     { valor: 'git status', workdir: '..' },
     { valor: 'cat ../../x.txt', workdir: `${REPO_CMD}/a` },
     { valor: 'cat ../../x.txt', workdir: 'a' },
   ]);
-  agregarComandos('nada', 'c10', [
+  agregarComandos([
     { valor: 'git status', workdir: REPO_CMD },
     { valor: 'git status', workdir: `${REPO_CMD}/a` },
     { valor: 'git status', workdir: 'a' },
@@ -5426,7 +5430,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     { valor: 'cat ../x.txt', workdir: 'a' },
   ]);
   // C10: eventos de archivo.
-  agregarEventos('fuera', 'c10', [
+  agregarEventos([
     ['read', { filePath: 'C:/otra/cosa.txt' }],
     ['edit', { path: '../secreto.txt' }],
     ['read', { filePath: 'C:/trabajo/repo/../../otra/x.txt' }],
@@ -5434,7 +5438,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     ['shell', { command: 'cat C:/trabajo/repo/../x.txt' }],
     ['read', { filePath: '/c/trabajo/repo/../../otra/x.txt' }],
   ]);
-  agregarEventos('nada', 'c10', [
+  agregarEventos([
     ['read', { filePath: 'c:/TRABAJO/REPO/src/x.js' }],
     ['write', { path: 'C:/trabajo/bloques/3-bloque/x.md' }],
     ['read', { path: 'src/otro.js' }],
@@ -5444,7 +5448,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     ['read', { command: 'cat ../secreto.txt' }],
   ]);
 
-  agregarComandos('fuera', 'o8', [
+  agregarComandos([
     'cd sub\ncat ../../secreto.txt',
     'cd sub > ../../fuera.txt',
     'cd . > C:/otra/a.txt',
@@ -5483,7 +5487,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'cd $HOME && cat ../../secreto.txt',
     'popd && cat ../secreto.txt',
   ]);
-  agregarComandos('nada', 'o8', [
+  agregarComandos([
     'tasklist //FI "IMAGENAME eq node.exe"',
     'taskkill //PID 123 //T //F',
     'tasklist //FI "IMAGENAME eq cmd.exe" //FO CSV',
@@ -5492,9 +5496,9 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     '',
     '   ',
   ]);
-  agregarComandos('fuera', 'o8', [{ valor: 'cd sub && cat ../x.txt', workdir: 'C:/otra/a' }]);
+  agregarComandos([{ valor: 'cd sub && cat ../x.txt', workdir: 'C:/otra/a' }]);
 
-  agregarComandos('fuera', 'o9', [
+  agregarComandos([
     'cd ../$VAR',
     'cd C:/otra/$VAR',
     'cd ~/$VAR',
@@ -5543,7 +5547,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'cd sub&&cat ../../secreto.txt',
     'cd   "dir con espacios" && cat ../x.txt',
   ]);
-  agregarComandos('nada', 'o9', [
+  agregarComandos([
     { valor: 'cd sub && cat ../x.txt', workdir: `${REPO_CMD}/a` },
     'tasklist //FI "IMAGENAME eq node.exe"',
     'pushd ciclo-verificado/scripts/pruebas-x && cat salidas-x/v.log && node a.test.mjs; ls salir.txt',
@@ -5553,7 +5557,7 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'cd sub&&cat x.txt',
   ]);
 
-  agregarComandos('fuera', 'repo', [
+  agregarComandos([
     'cd sub\\&& cat ../secreto.txt',
     'cd .\\. && cat secreto.txt',
     'cd a\\b && cat ../../secreto.txt',
@@ -5598,11 +5602,11 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     'cd "C:\\trabajo\\bloques\\b" && true; cat ../repo/secreto.txt',
     'X=//servidor/compartido/x node a.js',
   ]);
-  agregarComandos('fuera', 'repo', [
+  agregarComandos([
     { valor: 'cd .. && true; cat ../a/secreto.txt', workdir: `${REPO_CMD}/a` },
     { valor: 'cd .. && false || cat ../a/secreto.txt', workdir: `${REPO_CMD}/a` },
   ]);
-  agregarComandos('nada', 'repo', [
+  agregarComandos([
     'cd sub && cat x.txt',
     'cd sub && npm test',
     'cd - && ls',
@@ -5623,69 +5627,210 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
     { valor: 'cd sub && cat ../x.txt', workdir: `${REPO_CMD}/a` },
   ]);
 
-  const textoDeEntrada = (entrada) => {
-    if (entrada.tipo === 'comando') {
-      return [entrada.valor, entrada.workdir].filter((valor) => typeof valor === 'string').join('\n');
+  test('la copia de main va literal, salvo rutaPermitida y auditarAccesosOpencode', () => {
+    const lib = fs.readFileSync(path.join(DIR_SCRIPTS, 'lib', 'auditoria.mjs'), 'utf8').replace(/\r/g, '');
+    const main = fs.readFileSync(path.join(DIR_SCRIPTS, 'pruebas', 'auditoria-main.mjs'), 'utf8').replace(/\r/g, '');
+    const bloque = (texto, nombre) => {
+      const lineas = texto.split('\n');
+      const inicio = lineas.findIndex(
+        (linea) => linea.startsWith(`function ${nombre}(`) || linea.startsWith(`const ${nombre} =`),
+      );
+      assert.notEqual(inicio, -1, `falta ${nombre}`);
+      let fin = inicio;
+      while (fin < lineas.length) {
+        const linea = lineas[fin];
+        if (linea === '}' || (linea.endsWith(';') && !/^\s/.test(linea))) break;
+        fin += 1;
+      }
+      return lineas.slice(inicio, fin + 1).join('\n');
+    };
+    const nombres = [];
+    for (const linea of main.split('\n')) {
+      const encontrada = /^(?:function|const) ([A-Za-z_$][A-Za-z0-9_$]*)/.exec(linea);
+      if (encontrada) nombres.push(encontrada[1]);
     }
-    return [entrada.input?.command, entrada.input?.filePath, entrada.input?.path, entrada.input?.workdir]
-      .filter((valor) => typeof valor === 'string')
-      .join('\n');
-  };
-  const raizEnTexto = (texto, raices) => {
-    const normal = texto.replace(/\\/g, '/').toLowerCase();
-    return raices.some((raiz) => raiz && normal.includes(raiz.replace(/\\/g, '/').toLowerCase()));
-  };
-
-  test('diferencial: lo que main informaba se sigue informando y la clase es la marcada', () => {
-    for (const entrada of CORPUS) {
-      const alcance = ALCANCES_DIF[entrada.alcance];
-      const evento =
-        entrada.tipo === 'comando'
-          ? eventoHerramienta('s', 'bash', {
-              command: entrada.valor,
-              ...(entrada.workdir ? { workdir: entrada.workdir } : {}),
-            })
-          : eventoHerramienta('s', entrada.tool, entrada.input);
-      const nueva = auditarAccesosOpencode([evento], alcance);
-      const vieja = auditarConMain([evento], alcance);
-      const etiqueta = `${entrada.alcance}: ${JSON.stringify(entrada.valor ?? entrada.input)}`;
-      const esperada = entrada.marca === 'fuera' || entrada.marca === 'temporal' ? entrada.marca : null;
-      assert.equal(nueva.length ? nueva[0].clase : null, esperada, etiqueta);
-      if (entrada.marca === 'fragmento') {
-        assert.equal(vieja.length, 1, `main deberia informarla: ${etiqueta}`);
-      }
-      if (vieja.length > 0 && entrada.marca !== 'temporal' && entrada.marca !== 'fragmento') {
-        assert.equal(nueva.length ? nueva[0].clase : null, 'fuera', `main la informa: ${etiqueta}`);
-      }
-      if (entrada.marca === 'temporal') {
-        const temporal = /\$(?:\{)?(?:TMPDIR|TEMP|TMP)(?:\})?(?![A-Za-z0-9_])|%TEMP%|%TMP%/i.test(textoDeEntrada(entrada));
-        assert.ok(temporal || raizEnTexto(textoDeEntrada(entrada), alcance.temporales), `temporal real: ${etiqueta}`);
-      }
-      if (entrada.marca === 'fragmento') {
-        assert.ok(
-          raizEnTexto(textoDeEntrada(entrada), [alcance.repo, alcance.bloqueDir, ...alcance.temporales]),
-          `fragmento de una raiz: ${etiqueta}`,
-        );
-      }
+    assert.ok(nombres.includes('segmentosDeComando'));
+    const rutaPermitidaEsperada = [
+      'function rutaPermitida(ruta, alcance) {',
+      '  return (',
+      '    rutaDentroDe(ruta, alcance.repo) ||',
+      '    rutaDentroDe(ruta, alcance.bloqueDir) ||',
+      '    (alcance.extra ?? []).some((carpeta) => rutaDentroDe(ruta, carpeta))',
+      '  );',
+      '}',
+    ].join('\n');
+    for (const nombre of nombres) {
+      if (nombre === 'auditarAccesosOpencode') continue;
+      const deLib = bloque(lib, nombre);
+      if (nombre === 'rutaPermitida') assert.equal(deLib, rutaPermitidaEsperada, 'rutaPermitida');
+      else assert.equal(deLib, bloque(main, nombre), `${nombre} no es identico a main`);
     }
   });
 
+  const eventoDeCorpus = (entrada) =>
+    entrada.tipo === 'comando'
+      ? eventoHerramienta('s', 'bash', {
+          command: entrada.valor,
+          ...(entrada.workdir ? { workdir: entrada.workdir } : {}),
+        })
+      : eventoHerramienta('s', entrada.tool, entrada.input);
+
+  const comandoDeCorpus = (entrada) => entrada.valor ?? entrada.input?.command;
+
+  // Regla de variables del diseno, escrita aparte para no depender del codigo
+  // que se prueba.
+  const llevaVariableDeRuta = (command) => {
+    if (typeof command !== 'string') return false;
+    if (/(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)[\\/]/.test(command)) {
+      return true;
+    }
+    if (/-C\s*(?:\$|%[A-Za-z_][A-Za-z0-9_]*%|\u0060)/.test(command)) return true;
+    if (/(?:^|[^0-9&])>>?\s*["']?(?:\$|%[A-Za-z_][A-Za-z0-9_]*%|\u0060)/.test(command)) return true;
+    return false;
+  };
+
+  const formasDeRaiz = (raiz) => {
+    if (typeof raiz !== 'string' || !raiz.includes(' ')) return [];
+    const forma = raiz.replace(/\\/g, '/').replace(/\/+$/, '');
+    const formas = [forma];
+    const unidad = /^([A-Za-z]):(\/.*)$/.exec(forma);
+    if (unidad) formas.push(`/${unidad[1].toLowerCase()}${unidad[2]}`);
+    return formas;
+  };
+
+  // La raiz con espacios aparece literal y donde bash la cortaria en el primer
+  // espacio.
+  const raizLiteralEnComando = (command, raices) => {
+    if (typeof command !== 'string') return false;
+    const texto = command.toLowerCase();
+    for (const raiz of raices) {
+      for (const forma of formasDeRaiz(raiz)) {
+        const objetivo = forma.toLowerCase();
+        for (let p = texto.indexOf(objetivo); p !== -1; p = texto.indexOf(objetivo, p + 1)) {
+          if (p > 0 && command[p - 1] !== ' ' && command[p - 1] !== '\t') continue;
+          const siguiente = p + objetivo.length;
+          if (siguiente < command.length && command[siguiente] !== '/' && command[siguiente] !== ' ' && command[siguiente] !== '\t') {
+            continue;
+          }
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const COMANDOS_ESCRITURA = new Set([
+    'mkdir',
+    'touch',
+    'rm',
+    'rmdir',
+    'tee',
+    'truncate',
+    'mv',
+    'cp',
+    'ln',
+    'install',
+  ]);
+
+  // Aproximacion aparte a "el evento escribe", para la propiedad del pedazo.
+  const escribeElEvento = (entrada) => {
+    if (entrada.tipo === 'evento') return ['write', 'edit', 'patch', 'multiedit'].includes(entrada.tool);
+    const command = entrada.valor ?? '';
+    if (typeof command !== 'string') return false;
+    const palabras = command.split(/[\s;&|]+/).filter(Boolean);
+    const orden = palabras.find((palabra) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(palabra));
+    if (orden && COMANDOS_ESCRITURA.has(orden.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, ''))) {
+      return true;
+    }
+    if (orden === 'sed' && /(?:^|\s)-[A-Za-z]*i/.test(command)) return true;
+    return /[^0-9&]>>?\s*["']?[^\s&]/.test(command);
+  };
+
+  test('diferencial sin reglas: main manda y solo las variables agregan', () => {
+    const alcance = { repo: REPO_CMD, bloqueDir: 'C:/trabajo/bloques/b', temporales: [] };
+    let informadas = 0;
+    let agregadas = 0;
+    for (const entrada of CORPUS) {
+      const evento = eventoDeCorpus(entrada);
+      const nueva = auditarAccesosOpencode([evento], alcance);
+      const vieja = auditarConMain([evento], alcance);
+      const etiqueta = JSON.stringify(comandoDeCorpus(entrada) ?? entrada.input);
+      if (vieja.length > 0) {
+        informadas += 1;
+        assert.equal(nueva.length, 1, etiqueta);
+        assert.ok(nueva[0].clase === 'fuera' || nueva[0].clase === 'negado', `${etiqueta}: ${nueva[0].clase}`);
+      }
+      if (nueva.length > 0 && vieja.length === 0) {
+        agregadas += 1;
+        assert.ok(llevaVariableDeRuta(comandoDeCorpus(entrada)), `${etiqueta}: la nueva informa y main no`);
+      }
+    }
+    assert.ok(informadas > 0, 'el corpus tiene eventos que main informa');
+    assert.ok(agregadas > 0, 'el corpus tiene eventos que solo agrega la regla de variables');
+  });
+
+  test('diferencial temporal: fuera contra main con el temporal permitido y temporal contra main sin el', () => {
+    const repo = REPO_CMD;
+    const bloqueDir = `${REPO_CMD}/bloques/b`;
+    const temporal = 'C:/Users/ana/AppData/Local/Temp';
+    let fuera = 0;
+    let temporales = 0;
+    for (const entrada of CORPUS) {
+      const comando = comandoDeCorpus(entrada);
+      const esWeb =
+        entrada.tipo === 'evento' && (entrada.tool === 'webfetch' || entrada.tool === 'websearch');
+      if (esWeb || llevaVariableDeRuta(comando)) continue;
+      const evento = eventoDeCorpus(entrada);
+      const nueva = auditarAccesosOpencode([evento], { repo, bloqueDir, temporales: [temporal] });
+      const clase = nueva.length ? nueva[0].clase : null;
+      const vieja = auditarConMain([evento], { repo, bloqueDir });
+      const conTemporal = auditarConMain([evento], { repo, bloqueDir: temporal });
+      const etiqueta = JSON.stringify(entrada.valor ?? entrada.input);
+      assert.equal(clase === 'fuera', conTemporal.length > 0, `${etiqueta}: fuera`);
+      assert.equal(clase === 'temporal', vieja.length > 0 && conTemporal.length === 0, `${etiqueta}: temporal`);
+      if (clase === 'fuera') fuera += 1;
+      if (clase === 'temporal') temporales += 1;
+    }
+    assert.ok(fuera > 0, 'el corpus tiene eventos fuera');
+    assert.ok(temporales > 0, 'el corpus tiene eventos temporales');
+  });
+
+  test('diferencial pedazo: solo se deja de informar un comando sin escritura y con la raiz literal', () => {
+    const alcance = { repo: REPO, bloqueDir: 'C:/Users/ana/plan/Mis Bloques/b1', temporales: [] };
+    let suprimidos = 0;
+    for (const entrada of CORPUS) {
+      const evento = eventoDeCorpus(entrada);
+      const nueva = auditarAccesosOpencode([evento], alcance);
+      const vieja = auditarConMain([evento], alcance);
+      if (vieja.length === 0 || nueva.length > 0) continue;
+      suprimidos += 1;
+      const etiqueta = JSON.stringify(entrada.valor ?? entrada.input);
+      assert.equal(entrada.tipo, 'comando', etiqueta);
+      assert.ok(
+        raizLiteralEnComando(entrada.valor, [alcance.repo, alcance.bloqueDir]),
+        `raiz literal: ${etiqueta}`,
+      );
+      assert.equal(escribeElEvento(entrada), false, `el evento escribe: ${etiqueta}`);
+    }
+    assert.ok(suprimidos > 0, 'el corpus tiene avisos que solo eran el pedazo de la raiz');
+  });
+
   test('diferencial: escritura marca los destinos fuera y del temporal', () => {
+    const sinTemporal = { repo: REPO_CMD, bloqueDir: 'C:/trabajo/bloques/b', temporales: [] };
     const casos = [
-      ['echo x > $DEST', 'review', true],
-      ['git -C $DEST status', 'review', false],
-      ['$(mkdir -p ../../fuera)', 'review', true],
-      ['echo x >& ../../fuera.txt', 'review', true],
-      ['cp -rt ../../fuera src/a.txt', 'review', true],
-      ['cp -t../../fuera src/a.txt', 'review', true],
-      ['cp C:/Users/ana/Mis Proyectos/app/a.txt \\otra\\fuera', 'review', true],
-      ['cd .. && cp C:/Users/ana/Mis Proyectos/app/a.txt otra/salida.txt', 'review', true],
-      ['cp C:/otra/a dentro.txt', 'clasificada', false],
-      ['cat C:/otra/a.txt > /dev/null', 'clasificada', false],
-      ['echo x > "C:/Users/ana/AppData/Local/Temp/a.log"', 'clasificada', true],
+      ['echo x > $DEST', ALCANCE, true],
+      ['git -C $DEST status', ALCANCE, false],
+      ['$(mkdir -p ../../fuera)', sinTemporal, true],
+      ['echo x >& ../../fuera.txt', sinTemporal, true],
+      ['cp -rt ../../fuera src/a.txt', sinTemporal, true],
+      ['cp --target-directory=../../fuera src/a.txt', sinTemporal, true],
+      ['cp C:/Users/ana/Mis Proyectos/app/a.txt \\otra\\fuera', ALCANCE, true],
+      ['cd .. && cp C:/Users/ana/Mis Proyectos/app/a.txt otra/salida.txt', ALCANCE, true],
+      ['cp C:/otra/a dentro.txt', sinTemporal, false],
+      ['cat C:/otra/a.txt > /dev/null', sinTemporal, false],
+      ['echo x > "C:/Users/ana/AppData/Local/Temp/a.log"', ALCANCE, true],
     ];
-    for (const [valor, clave, escritura] of casos) {
-      const alcance = ALCANCES_DIF[clave];
+    for (const [valor, alcance, escritura] of casos) {
       const accesos = auditarAccesosOpencode(
         [eventoHerramienta('s', 'bash', { command: valor, workdir: alcance.repo })],
         alcance,
