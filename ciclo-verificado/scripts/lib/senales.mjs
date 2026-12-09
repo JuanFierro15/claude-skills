@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { normalizarRuta } from './comun.mjs';
+import { normalizarRuta, quitarBom } from './comun.mjs';
 import { ejecutarGit, tomarInstantanea } from './archivos.mjs';
 
 // Regla 2: nombre de archivo de prueba con extension JS/TS.
@@ -21,6 +21,27 @@ const REGEX_GO_TEST_SUFIJO = /_test\.go$/i;
 // Regla 2: carpetas cuyo contenido cuenta como prueba.
 const CARPETAS_PRUEBA = new Set(['test', 'tests', '__tests__', 'spec', 'e2e']);
 
+// Regla 2: por la carpeta solo cuentan los archivos con extension de codigo de
+// pruebas; un README.md, un .json o un .snap no son pruebas.
+const EXTENSIONES_PRUEBA_CARPETA = new Set([
+  '.js',
+  '.jsx',
+  '.ts',
+  '.tsx',
+  '.mjs',
+  '.cjs',
+  '.mts',
+  '.cts',
+  '.py',
+  '.go',
+]);
+
+// Regla 6: el foco solo se busca en archivos de prueba JS/TS.
+const REGEX_EXTENSION_JS_TS = /\.[cm]?[jt]sx?$/i;
+
+// Regla 6: nombres base de las funciones de suite y de prueba.
+const NOMBRES_PRUEBA = 'describe|it|test|context|suite|specify';
+
 // Regla 33: no se revisa un archivo de mas de 2 MB ni uno con un byte \0 en
 // sus primeros 8000 bytes.
 const LIMITE_TAMANO_BYTES = 2 * 1024 * 1024;
@@ -28,14 +49,41 @@ const LIMITE_TAMANO_BYTES = 2 * 1024 * 1024;
 const BYTES_INSPECCION_BINARIO = 8000;
 
 // Regla 6: una linea agregada enfoca la suite si empieza con fdescribe, fit,
-// ftest o <x>.only, con espacios opcionales antes del parentesis.
-const REGEX_FOCO =
-  /^\s*(?:fdescribe\s*\(|fit\s*\(|ftest\s*\(|(?:describe|it|test|context|suite|specify)\s*\.\s*only\s*\()/;
+// ftest o <x>.only, con espacios opcionales antes del parentesis; tambien con
+// los modificadores de Playwright (describe.serial / describe.parallel),
+// Jest y Vitest (concurrent.only, only.each con parentesis o plantilla).
+const REGEX_FOCO = new RegExp(
+  '^\\s*(?:' +
+    [
+      'fdescribe\\s*\\(',
+      'fit\\s*\\(',
+      'ftest\\s*\\(',
+      `(?:${NOMBRES_PRUEBA})\\s*\\.\\s*only\\s*\\(`,
+      `(?:${NOMBRES_PRUEBA})\\s*\\.\\s*only\\s*\\.\\s*each\\s*[(\\x60]`,
+      `(?:test|it|describe)\\s*\\.\\s*describe\\s*\\.\\s*(?:(?:serial|parallel)\\s*\\.\\s*)?only\\s*\\(`,
+      `(?:test|it|describe)\\s*\\.\\s*concurrent\\s*\\.\\s*only\\s*\\(`,
+    ].join('|') +
+    ')',
+);
 
 // Regla 6: una linea agregada omite una prueba si empieza con xdescribe, xit,
-// xtest, xcontext o <x>.skip / <x>.todo.
-const REGEX_OMITIDA_INICIO =
-  /^\s*(?:xdescribe\s*\(|xit\s*\(|xtest\s*\(|xcontext\s*\(|(?:describe|it|test|context|suite|specify)\s*\.\s*(?:skip|todo)\s*\()/;
+// xtest, xcontext, <x>.skip / <x>.todo o las variantes encadenadas de
+// Playwright, Jest y Vitest (describe.skip, fixme, skip.each, concurrent.skip).
+const REGEX_OMITIDA_INICIO = new RegExp(
+  '^\\s*(?:' +
+    [
+      'xdescribe\\s*\\(',
+      'xit\\s*\\(',
+      'xtest\\s*\\(',
+      'xcontext\\s*\\(',
+      `(?:${NOMBRES_PRUEBA})\\s*\\.\\s*(?:skip|todo)\\s*\\(`,
+      `(?:${NOMBRES_PRUEBA})\\s*\\.\\s*skip\\s*\\.\\s*each\\s*\\(`,
+      `(?:test|it|describe)\\s*\\.\\s*describe\\s*\\.\\s*(?:skip|fixme)\\s*\\(`,
+      `(?:test|it|describe)\\s*\\.\\s*concurrent\\s*\\.\\s*skip\\s*\\(`,
+      'test\\s*\\.\\s*fixme\\s*\\(',
+    ].join('|') +
+    ')',
+);
 
 // Regla 6: decoradores de pytest y unittest que omiten una prueba.
 const REGEX_OMITIDA_DECORADOR = /^\s*@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip)/;
@@ -73,6 +121,7 @@ function esArchivoDePrueba(ruta) {
   if (REGEX_PY_TEST_PREFIJO.test(nombre)) return true;
   if (REGEX_PY_TEST_SUFIJO.test(nombre)) return true;
   if (REGEX_GO_TEST_SUFIJO.test(nombre)) return true;
+  if (!EXTENSIONES_PRUEBA_CARPETA.has(path.extname(nombre).toLowerCase())) return false;
   return segmentos.slice(0, -1).some((segmento) => CARPETAS_PRUEBA.has(segmento.toLowerCase()));
 }
 
@@ -176,6 +225,7 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
   for (const archivo of instantanea.keys()) {
     const rutaAbs = path.join(repo, archivo);
     const esPrueba = esArchivoDePrueba(archivo);
+    const buscarFoco = esPrueba && REGEX_EXTENSION_JS_TS.test(archivo);
     const head = leerContenidoHead(repo, archivo);
     const enDisco = esArchivoEnDisco(rutaAbs);
 
@@ -199,15 +249,16 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     }
     if (!esTextoRevisable(bufferHoy)) continue;
 
-    const textoHoy = bufferHoy.toString('utf8');
+    const textoHoy = quitarBom(bufferHoy.toString('utf8'));
+    const textoHead = head.existe ? quitarBom(head.buffer.toString('utf8')) : '';
     const lineasHoy = dividirLineas(textoHoy);
-    const lineasHead = head.existe ? dividirLineas(head.buffer.toString('utf8')) : [];
+    const lineasHead = head.existe ? dividirLineas(textoHead) : [];
     const agregadas = calcularLineasAgregadas(lineasHoy, lineasHead);
 
     for (const { linea, texto } of agregadas) {
       const detalle = texto.trim().slice(0, 200);
       if (esPrueba) {
-        if (REGEX_FOCO.test(texto)) {
+        if (buscarFoco && REGEX_FOCO.test(texto)) {
           senales.push({ tipo: 'foco', archivo, linea, detalle });
         }
         if (REGLAS_OMITIDA.some((regla) => regla.test(texto))) {
@@ -220,7 +271,7 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     }
 
     if (esPrueba && head.existe && esTextoRevisable(head.buffer)) {
-      const antes = contarAserciones(head.buffer.toString('utf8'));
+      const antes = contarAserciones(textoHead);
       const ahora = contarAserciones(textoHoy);
       if (ahora < antes) {
         senales.push({

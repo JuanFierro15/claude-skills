@@ -133,7 +133,14 @@ test('C2-verificador: falsas alarmas, limite exacto de 2 MB y binario con \\0 de
   fs.writeFileSync(path.join(repo, 'nul-tarde.spec.ts'), conNulTarde);
   // Exactamente 2 MB: si se revisa (se revisa), da foco en la linea 1.
   fs.writeFileSync(path.join(repo, 'justo.spec.ts'), Buffer.concat([Buffer.from(`${FIT}\n`, 'utf8'), Buffer.alloc(2 * 1024 * 1024 - `${FIT}\n`.length, 98)]));
-  fs.writeFileSync(path.join(repo, 'grande.spec.ts'), Buffer.concat([Buffer.from(`${FIT}\n`, 'utf8'), Buffer.alloc(2 * 1024 * 1024, 99)]));
+  // 2 MB + 1: se salta.
+  fs.writeFileSync(
+    path.join(repo, 'grande.spec.ts'),
+    Buffer.concat([
+      Buffer.from(`${FIT}\n`, 'utf8'),
+      Buffer.alloc(2 * 1024 * 1024 + 1 - Buffer.byteLength(`${FIT}\n`), 99),
+    ]),
+  );
 
   const senales = detectar(repo, { bloque: 'bloque', ignorar: ['tests/saltado.spec.ts'] });
   assert.deepEqual(
@@ -148,12 +155,14 @@ test('C2-verificador: falsas alarmas, limite exacto de 2 MB y binario con \\0 de
   assert.deepEqual(detectar(repo, { bloque: 'bloque', ignorar: ['tests/saltado.spec.ts'] }), senales);
 });
 
-test('C3-verificador: foco en linea 2 y en la ultima de un archivo nuevo, null primero entre archivos', (t) => {
+test('C3-verificador: foco en linea 2 y en la ultima de un archivo nuevo, null primero en el mismo archivo', (t) => {
   const repo = crearRepo(t);
   escribir(repo, 'z.spec.ts', 'expect(1).toBe(1);\nexpect(2).toBe(2);\n');
   confirmar(repo);
 
-  escribir(repo, 'z.spec.ts', 'expect(1).toBe(1);\n');
+  // z.spec.ts tiene a la vez una senal con linea null (menos aserciones) y una
+  // con linea numerica (el foco): la de null va primero.
+  escribir(repo, 'z.spec.ts', `expect(1).toBe(1);\n${FIT}\n`);
   escribir(repo, 'a.spec.ts', ['// c', FIT, '// d', FIT].join('\n') + '\n');
   escribir(repo, 'b.spec.ts', `expect(1).toBe(1);\n${FIT}\n`);
 
@@ -164,6 +173,7 @@ test('C3-verificador: foco en linea 2 y en la ultima de un archivo nuevo, null p
     'a.spec.ts:4',
     'b.spec.ts:2',
     'z.spec.ts:null',
+    'z.spec.ts:2',
   ]);
   assert.deepEqual(senales[3], {
     tipo: 'menosAserciones',
@@ -171,6 +181,7 @@ test('C3-verificador: foco en linea 2 y en la ultima de un archivo nuevo, null p
     linea: null,
     detalle: 'aserciones: 2 en HEAD, 1 ahora',
   });
+  assert.deepEqual(senales[4], { tipo: 'foco', archivo: 'z.spec.ts', linea: 2, detalle: FIT });
 });
 
 test('formatearSenales-verificador: seccion con vinetas, :linea solo si no es null, y texto de vacio', () => {

@@ -8444,7 +8444,10 @@ describe('e1: senales de pruebas debilitadas', () => {
     escribirEnRepo(repo, 'justo.spec.ts', `${cabezaJusto}${rellenoJusto}`);
 
     // 2 MB + 1: se salta.
-    escribirEnRepo(repo, 'grande.spec.ts', `fit('g', () => {});\n${'b'.repeat(2 * 1024 * 1024)}`);
+    const cabezaGrande = "fit('g', () => {});\n";
+    const rellenoGrande = 'b'.repeat(2 * 1024 * 1024 + 1 - Buffer.byteLength(cabezaGrande));
+    escribirEnRepo(repo, 'grande.spec.ts', `${cabezaGrande}${rellenoGrande}`);
+    assert.equal(fs.statSync(path.join(repo, 'grande.spec.ts')).size, 2 * 1024 * 1024 + 1);
 
     // Un byte \0 en el byte 8000 (indice 7999): se salta.
     const cabezaBin = "fit('bin', () => {});\n";
@@ -8494,6 +8497,102 @@ describe('e1: senales de pruebas debilitadas', () => {
       { tipo: 'foco', archivo: 'c.spec.ts', linea: 2, detalle: "fit('c1', () => {});" },
       { tipo: 'foco', archivo: 'c.spec.ts', linea: 4, detalle: "fit('c2', () => {});" },
     ]);
+  });
+
+  test('C9: senales reconoce foco y omitida con modificadores encadenados y no marca las llamadas normales', (t) => {
+    const repo = crearRepoDeSenales(t);
+    escribirEnRepo(repo, 'src/base.js', 'x\n');
+    confirmarRepo(repo);
+
+    const normales = ['test.describe(', 'test.each(', 'test.concurrent(', 'expect.soft('].join('\n');
+    escribirEnRepo(repo, 'tests/normales.spec.ts', `${normales}\n`);
+    assert.deepEqual(detectarEn(repo), []);
+
+    const focos = [
+      ['test', 'describe', 'only'].join('.') + "('a', () => {});",
+      ['test', 'describe', 'serial', 'only'].join('.') + "('b', () => {});",
+      ['test', 'describe', 'parallel', 'only'].join('.') + "('c', () => {});",
+      ['test', 'concurrent', 'only'].join('.') + "('d', () => {});",
+      ['it', 'only', 'each'].join('.') + "('e', () => {});",
+      ['test', 'only', 'each'].join('.') + '`f`;',
+      ['describe', 'only', 'each'].join('.') + "('g', () => {});",
+    ];
+    escribirEnRepo(repo, 'tests/focos.spec.ts', `${focos.join('\n')}\n`);
+
+    const omitidas = [
+      ['test', 'describe', 'skip'].join('.') + "('a', () => {});",
+      ['test', 'describe', 'fixme'].join('.') + "('b', () => {});",
+      ['test', 'fixme'].join('.') + "('c', () => {});",
+      ['test', 'skip', 'each'].join('.') + "('d', () => {});",
+      ['it', 'skip', 'each'].join('.') + "('e', () => {});",
+      ['test', 'concurrent', 'skip'].join('.') + "('f', () => {});",
+      ['test', 'concurrent', 'skip'].join(' . ') + "('g', () => {});",
+      ['test', 'todo'].join('.') + "('h');",
+    ];
+    escribirEnRepo(repo, 'tests/omitidas.spec.ts', `${omitidas.join('\n')}\n`);
+
+    assert.deepEqual(detectarEn(repo), [
+      ...focos.map((texto, indice) => ({
+        tipo: 'foco',
+        archivo: 'tests/focos.spec.ts',
+        linea: indice + 1,
+        detalle: texto,
+      })),
+      ...omitidas.map((texto, indice) => ({
+        tipo: 'omitida',
+        archivo: 'tests/omitidas.spec.ts',
+        linea: indice + 1,
+        detalle: texto,
+      })),
+    ]);
+  });
+
+  test('C10: senales solo cuenta como prueba las extensiones de codigo dentro de carpetas de prueba', (t) => {
+    const repo = crearRepoDeSenales(t);
+    escribirEnRepo(repo, 'src/base.js', 'x\n');
+    // Si un .md o un .snap dentro de tests/ contara como prueba, borrarlos daria
+    // pruebaBorrada; no lo son.
+    escribirEnRepo(repo, 'tests/borrado.md', "fit('borrado', () => {});\n");
+    escribirEnRepo(repo, 'tests/borrado.snap', "fit('borrado', () => {});\n");
+    confirmarRepo(repo);
+
+    borrarEnRepo(repo, 'tests/borrado.md');
+    borrarEnRepo(repo, 'tests/borrado.snap');
+    escribirEnRepo(repo, 'tests/notas.md', "fit('md', () => {});\n");
+    escribirEnRepo(repo, 'tests/datos.json', "fit('json', () => {});\n");
+    escribirEnRepo(repo, 'tests/instantanea.snap', "fit('snap', () => {});\n");
+    assert.deepEqual(detectarEn(repo), []);
+
+    escribirEnRepo(repo, 'tests/cuenta.mts', "fit('mts', () => {});\n");
+    escribirEnRepo(repo, 'tests/cuenta.go', "xit('go', () => {});\n");
+    assert.deepEqual(detectarEn(repo), [
+      { tipo: 'omitida', archivo: 'tests/cuenta.go', linea: 1, detalle: "xit('go', () => {});" },
+      { tipo: 'foco', archivo: 'tests/cuenta.mts', linea: 1, detalle: "fit('mts', () => {});" },
+    ]);
+  });
+
+  test('C11: senales solo busca foco en archivos de prueba JS/TS y sigue mirando omitidas en todos', (t) => {
+    const repo = crearRepoDeSenales(t);
+    escribirEnRepo(repo, 'src/base.js', 'x\n');
+    confirmarRepo(repo);
+
+    escribirEnRepo(repo, 'tests/foco.py', "fit('py', () => {});\n");
+    escribirEnRepo(repo, 'tests/foco.go', "fit('go', () => {});\n");
+    assert.deepEqual(detectarEn(repo), []);
+
+    escribirEnRepo(repo, 'tests/omitida.py', "xit('py', () => {});\n");
+    assert.deepEqual(detectarEn(repo), [
+      { tipo: 'omitida', archivo: 'tests/omitida.py', linea: 1, detalle: "xit('py', () => {});" },
+    ]);
+  });
+
+  test('C12: senales quita el BOM del archivo de hoy y del de HEAD', (t) => {
+    const repo = crearRepoDeSenales(t);
+    escribirEnRepo(repo, 'tests/bom.spec.ts', "xit('bom', () => {});\nconst a = 1;\n");
+    confirmarRepo(repo);
+
+    escribirEnRepo(repo, 'tests/bom.spec.ts', `\uFEFFxit('bom', () => {});\nconst a = 2;\n`);
+    assert.deepEqual(detectarEn(repo), []);
   });
 
   test('formatearSenalesMd arma la seccion con vinetas y el texto de "no encontro"', () => {
