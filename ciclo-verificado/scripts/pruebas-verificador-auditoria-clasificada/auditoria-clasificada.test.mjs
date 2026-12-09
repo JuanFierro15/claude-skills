@@ -117,20 +117,20 @@ describe('verificador auditoria clasificada: C3 peor clase de un comando', () =>
 
 describe('verificador auditoria clasificada: C4 variables del temporal', () => {
   test('C4: una variable en lugar de una ruta es fuera', () => {
-    assert.deepEqual(clases(comando('npx tsc > "$TMPDIR/tsc.log"')), ['fuera']);
-    assert.deepEqual(clases(comando('cat ${TEMP}/a')), ['fuera']);
-    assert.deepEqual(clases(comando('type %TMP%\\a')), ['fuera']);
+    assert.deepEqual(clases(comando('npx tsc > "$TMPDIR/tsc.log"')), ['variable']);
+    assert.deepEqual(clases(comando('cat ${TEMP}/a')), ['variable']);
+    assert.deepEqual(clases(comando('type %TMP%\\a')), ['variable']);
   });
 
   test('C4: sin temporales las variables son fuera', () => {
     const sinTemporales = { repo: REPO, bloqueDir: BLOQUE, temporales: [] };
     for (const command of ['npx tsc > "$TMPDIR/tsc.log"', 'cat ${TEMP}/a', 'type %TMP%\\a']) {
-      assert.deepEqual(clases(comando(command, {}, {}, sinTemporales)), ['fuera'], command);
+      assert.deepEqual(clases(comando(command, {}, {}, sinTemporales)), ['variable'], command);
     }
   });
 
   test('C4: una variable opaca como $OTRA es fuera', () => {
-    assert.deepEqual(clases(comando('cat $OTRA/a')), ['fuera']);
+    assert.deepEqual(clases(comando('cat $OTRA/a')), ['variable']);
   });
 });
 
@@ -144,7 +144,7 @@ describe('verificador auditoria clasificada: C5 escrituras', () => {
 
   test('C5: cp lee o escribe segun el destino', () => {
     assert.deepEqual(comando('cp ../../otra/a.txt src/', { workdir: REPO }).map((a) => [a.clase, a.escritura]), [
-      ['fuera', false],
+      ['fuera', true],
     ]);
     assert.deepEqual(comando('cp src/a.txt ../../otra/', { workdir: REPO }).map((a) => [a.clase, a.escritura]), [
       ['fuera', true],
@@ -171,10 +171,22 @@ describe('verificador auditoria clasificada: C5 escrituras', () => {
     assert.deepEqual(comando('LANG=C /usr/bin/mv src/a ../../otra/', { workdir: REPO }).map((a) => a.escritura), [
       true,
     ]);
+    assert.deepEqual(
+      comando('C:\\Windows\\System32\\robocopy.exe src ../../otra', { workdir: REPO }).map((a) => a.escritura),
+      [true],
+    );
     assert.deepEqual(comando('sed -i "s/a/b/" ../../otra/a.txt', { workdir: REPO }).map((a) => a.escritura), [true]);
     assert.deepEqual(comando('sed -i.bak "s/a/b/" ../../otra/a.txt', { workdir: REPO }).map((a) => a.escritura), [
       true,
     ]);
+    assert.deepEqual(
+      comando('sed --in-place=.bak s/a/b/ ../../otra/a.txt', { workdir: REPO }).map((a) => a.escritura),
+      [true],
+    );
+    assert.deepEqual(
+      comando('sed -n 1p ../../otra/a.txt | grep -i x', { workdir: REPO }).map((a) => a.escritura),
+      [false],
+    );
     assert.deepEqual(comando('sed -n 1p ../../otra/a.txt', { workdir: REPO }).map((a) => [a.clase, a.escritura]), [
       ['fuera', false],
     ]);
@@ -521,13 +533,19 @@ describe('verificador auditoria clasificada: punta a punta', () => {
       }
     }
     assert.ok(
-      res.stderr.includes('r0 implementador: accesos fuera 2 (1 escrituras), temporal 1, negados dentro 1'),
+      res.stderr.includes(
+        'r0 implementador: accesos fuera 2 (1 escrituras), temporal 1, negados dentro 1, con variable 0',
+      ),
       res.stderr,
     );
-    assert.ok(res.stderr.includes('auditoria: accesos fuera 2 (1 escrituras), temporal 1, negados dentro 1'));
     assert.ok(
       res.stderr.includes(
-        'auditoria: escritura fuera en r0-implementador (shell): mkdir -p C:/Users/ana/plan/fuera-carpeta',
+        'auditoria: accesos fuera 2 (1 escrituras), temporal 1, negados dentro 1, con variable 0',
+      ),
+    );
+    assert.ok(
+      res.stderr.includes(
+        'auditoria: fuera con escritura en r0-implementador (shell): mkdir -p C:/Users/ana/plan/fuera-carpeta',
       ),
     );
   });
@@ -560,10 +578,16 @@ describe('verificador auditoria clasificada: punta a punta', () => {
     ]);
     assert.deepEqual(res.resultado.accesosTemporal.map((a) => a.turno), ['r0-verificador']);
     assert.deepEqual(res.resultado.accesosNegados.map((a) => a.turno), ['r0-verificador']);
-    assert.ok(res.stderr.includes('r0 implementador: accesos fuera 1 (0 escrituras), temporal 0, negados dentro 0'));
-    assert.ok(res.stderr.includes('r0 verificador: accesos fuera 1 (0 escrituras), temporal 1, negados dentro 1'));
-    assert.ok(res.stderr.includes('auditoria: accesos fuera 2 (0 escrituras), temporal 1, negados dentro 1'));
-    assert.equal(res.stderr.includes('auditoria: escritura fuera en'), false);
+    assert.ok(
+      res.stderr.includes('r0 implementador: accesos fuera 1 (0 escrituras), temporal 0, negados dentro 0, con variable 0'),
+    );
+    assert.ok(
+      res.stderr.includes('r0 verificador: accesos fuera 1 (0 escrituras), temporal 1, negados dentro 1, con variable 0'),
+    );
+    assert.ok(
+      res.stderr.includes('auditoria: accesos fuera 2 (0 escrituras), temporal 1, negados dentro 1, con variable 0'),
+    );
+    assert.equal(res.stderr.includes('auditoria: fuera con escritura en'), false);
   });
 
   test('C10: par de agy deja las tres listas vacias y sin lineas de auditoria', (t) => {

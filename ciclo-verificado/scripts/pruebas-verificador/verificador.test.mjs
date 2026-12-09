@@ -499,6 +499,7 @@ describe('Verificacion independiente C3..C13', () => {
       'accesosFuera',
       'accesosNegados',
       'accesosTemporal',
+      'accesosVariable',
       'archivosImplementador',
       'archivosVerificador',
       'bloque',

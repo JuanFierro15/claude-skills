@@ -60,8 +60,8 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
     assert.deepEqual(comando('mv src/a ../../otra/b', { workdir: REPO }).map((a) => a.escritura), [true]);
     // mv con la ultima ruta dentro y la primera fuera tambien escribe.
     assert.deepEqual(comando('mv ../../otra/a src/b', { workdir: REPO }).map((a) => a.escritura), [true]);
-    // cp: destino (ultima ruta) dentro, origen fuera: no escribe fuera.
-    assert.deepEqual(comando('cp ../../otra/a src/b', { workdir: REPO }).map((a) => a.escritura), [false]);
+    // cp: siempre marca escritura, tambien cuando el origen es de fuera.
+    assert.deepEqual(comando('cp ../../otra/a src/b', { workdir: REPO }).map((a) => a.escritura), [true]);
   });
 
   test('cp --target-directory= y tee con varias rutas', () => {
@@ -126,9 +126,9 @@ describe('verificador rompe: orden, repetidos y bordes', () => {
     );
   });
 
-  test('una variable del temporal sola no es una ruta y no se informa', () => {
-    assert.deepEqual(comando('echo $TMPDIR'), []);
-    assert.deepEqual(clases(comando('cat $TMPDIR/x')), ['fuera']);
+  test('una variable del temporal sola no es una ruta y va a su clase', () => {
+    assert.deepEqual(clases(comando('echo $TMPDIR')), ['variable']);
+    assert.deepEqual(clases(comando('cat $TMPDIR/x')), ['variable']);
     assert.deepEqual(comando('git status'), []);
   });
 

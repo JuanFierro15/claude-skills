@@ -1,8 +1,9 @@
 // Auditoria de accesos de OpenCode.
 // El analisis de `main` va copiado tal cual (segmentos, tokens, cambio de
 // carpeta, rutas y variantes): todo evento que informa `main` se informa
-// tambien aqui. La regla del temporal solo cambia la clase, la de variables
-// agrega avisos y la marca de escritura no decide que se informa.
+// tambien aqui. Encima de eso, dos reglas leen el texto crudo del comando: una
+// variable lo informa como `variable` y la marca de escritura dice si la
+// llamada contiene alguna escritura.
 
 import os from 'node:os';
 import path from 'node:path';
@@ -434,10 +435,11 @@ function detalleOpencode(input) {
 // ---------------------------------------------------------------------------
 // Clasificacion: rutas del evento, regla del temporal, regla de variables y
 // marca de escritura. Todo evento que informa `main` se informa: la regla del
-// temporal solo cambia la clase y la de variables agrega avisos.
+// temporal solo cambia la clase y la de variables agrega la clase `variable`.
 // ---------------------------------------------------------------------------
 
 // true si el evento sale del alcance por sus rutas (sin contar web ni negado).
+// El llamador protege el caso sin `repo`, donde una ruta relativa no tiene base.
 function saleDelAlcance(herramienta, input, alcance) {
   const esTerminal = herramienta === 'shell' || herramienta === 'bash';
   const rutaFuera =
@@ -449,452 +451,117 @@ function saleDelAlcance(herramienta, input, alcance) {
   return Boolean(rutaFuera || comandoFuera);
 }
 
-// Una variable opaca seguida de una ruta (`$OTRA/a`, `%USERPROFILE%\x`).
-const RE_VARIABLE_DE_RUTA =
-  /(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)[\\/]/;
+// Seccion 1: una variable es `$` seguido de una letra, `_`, `{` o `(`;
+// `%NOMBRE%` (`%` + letra o `_` + letras, digitos o `_` + `%`); o un acento
+// grave. Se mira el texto crudo, con comillas y comentarios incluidos.
+const RE_VARIABLE = /\$[A-Za-z_{(]|%[A-Za-z_][A-Za-z0-9_]*%|\u0060/;
 
-// Un token con `$`, `%NOMBRE%` o acento grave no se resuelve como ruta.
-function tieneSimboloDeVariable(token) {
-  return /[$\u0060]/.test(token) || /%[^%]+%/.test(token);
+function contieneVariable(comando) {
+  return typeof comando === 'string' && RE_VARIABLE.test(comando);
 }
 
-// Palabras de un comando fuera de comillas, cada una con la redireccion que
-// la precede (`escritura` para `>`, `>>`, `>|`, `&>`, `1>`, `2>`, `>& archivo`;
-// `lectura` para `<`) y con la orden simple a la que pertenece (`orden`):
-// `;`, `&`, `|`, el salto de linea y una `{` suelta (sin comillas ni nada
-// pegado; `{}`, `{a,b}`, `${X}` y `'{'` no cuentan) abren una orden nueva en el
-// mismo nivel: el cuerpo de la funcion o del grupo no se une a lo de antes de
-// la llave. `(`, `$(` y el acento grave abren una orden interior y `)` la
-// cierra. Lee el comando entero: sirve para buscar destinos de escritura; el
-// analisis de rutas usa la lectura de `main`.
-function palabrasDeComando(texto) {
-  const palabras = [];
-  let actual = '';
-  let comilla = null;
-  let pendiente = null;
-  // Pila de ordenes abiertas: la base y las interiores de `(...)` y de `` ` ``.
-  const pila = [{ orden: 0, tipo: 'base' }];
-  let siguienteOrden = 1;
-  const cerrar = () => {
-    if (actual.length > 0) {
-      const textoCrudo = actual;
-      const crudo = actual.replace(/"([^"]*)"|'([^']*)'/g, (_, dobles, simples) => dobles ?? simples);
-      const valor = quitarComillasExtremas(crudo);
-      if (valor.length > 0) {
-        palabras.push({
-          valor,
-          redir: pendiente,
-          orden: pila[pila.length - 1].orden,
-          indice: palabras.length,
-        });
-      }
-      pendiente = null;
-      actual = '';
-      // Una `{` suelta pertenece a esta orden y abre otra: lo que sigue es el
-      // cuerpo de la funcion o del grupo, no argumentos de lo anterior.
-      if (textoCrudo === '{') cortarOrden();
-    }
-  };
-  // Cierra la orden actual y abre otra del mismo nivel de la pila.
-  const cortarOrden = () => {
-    const cima = pila[pila.length - 1];
-    pila[pila.length - 1] = { orden: siguienteOrden, tipo: cima.tipo };
-    siguienteOrden += 1;
-  };
-  const abrirOrden = (tipo) => {
-    pila.push({ orden: siguienteOrden, tipo });
-    siguienteOrden += 1;
-  };
-  let i = 0;
-  while (i < texto.length) {
-    const caracter = texto[i];
-    // Dentro de comillas dobles `\X` escapa: `"a\"b"` no cierra en el `\"`.
-    if (comilla === '"' && caracter === '\\' && i + 1 < texto.length) {
-      actual += caracter + texto[i + 1];
-      i += 2;
-      continue;
-    }
-    if (comilla) {
-      actual += caracter;
-      if (caracter === comilla) comilla = null;
-      i += 1;
-      continue;
-    }
-    if (caracter === '"' || caracter === "'") {
-      comilla = caracter;
-      actual += caracter;
-      i += 1;
-      continue;
-    }
-    // Un `\X` de bash es `X`: la comilla escapada no abre un literal.
-    if (caracter === '\\' && i + 1 < texto.length) {
-      actual += caracter + texto[i + 1];
-      i += 2;
-      continue;
-    }
-    // `#` comenta solo al principio del texto o tras un separador; pegado a
-    // otra cosa (`$(true)#`, `>#log`) es parte de la palabra. El comentario
-    // termina en el siguiente salto de linea, no en el final del comando.
-    if (caracter === '#') {
-      const anterior = i === 0 ? '' : texto[i - 1];
-      const puedeComentar =
-        anterior === '' ||
-        anterior === ' ' ||
-        anterior === '\t' ||
-        anterior === '\n' ||
-        anterior === '\r' ||
-        anterior === ';' ||
-        anterior === '&' ||
-        anterior === '|' ||
-        anterior === '(';
-      if (puedeComentar) {
-        const fin = texto.indexOf('\n', i);
-        i = fin === -1 ? texto.length : fin;
-        continue;
-      }
-    }
-    if (caracter === ' ' || caracter === '\t') {
-      cerrar();
-      i += 1;
-      continue;
-    }
-    // `;`, `&`, `|` y el salto de linea cierran la palabra y abren un comando.
-    // El `|` de `>|` y el `&` de `>&` los consume la redireccion de abajo.
-    if (caracter === ';' || caracter === '\n' || caracter === '\r' || caracter === '|') {
-      cerrar();
-      pendiente = null;
-      cortarOrden();
-      i += 1;
-      continue;
-    }
-    // `&>` escribe: el `&` no separa y el `>` se lee como redireccion.
-    if (caracter === '&' && texto[i + 1] === '>') {
-      i += 1;
-      continue;
-    }
-    if (caracter === '&') {
-      cerrar();
-      pendiente = null;
-      cortarOrden();
-      i += 1;
-      continue;
-    }
-    // `(` y el `(` de `$(` abren una orden interior; `)` la cierra y vuelve a
-    // la de afuera. El acento grave abre una orden interior y la cierra.
-    if (caracter === '(') {
-      cerrar();
-      abrirOrden('parentesis');
-      i += 1;
-      continue;
-    }
-    if (caracter === ')') {
-      cerrar();
-      if (pila.length > 1) pila.pop();
-      i += 1;
-      continue;
-    }
-    if (caracter === '\u0060') {
-      cerrar();
-      if (pila[pila.length - 1].tipo === 'backtick') pila.pop();
-      else abrirOrden('backtick');
-      i += 1;
-      continue;
-    }
-    if (caracter === '>' || caracter === '<') {
-      // Un descriptor pegado (`2>`, `&>`) no es una palabra.
-      if (/^[0-9]+$/.test(actual) || actual === '&') actual = '';
-      else cerrar();
-      let j = i + 1;
-      if (texto[j] === caracter) j += 1;
-      // Here-string `<<<`.
-      if (caracter === '<' && texto[j] === '<') j += 1;
-      // `>|` escribe igual que `>`.
-      if (caracter === '>' && texto[j] === '|') j += 1;
-      if (texto[j] === '&') {
-        let k = j + 1;
-        while (k < texto.length && /[0-9-]/.test(texto[k])) k += 1;
-        if (k > j + 1) {
-          // Duplicacion de descriptor: `2>&1`, `>&2`; no escribe un archivo.
-          pendiente = null;
-          i = k;
-          continue;
-        }
-        // `>& archivo` escribe stdout y stderr en el archivo.
-        pendiente = caracter === '>' ? 'escritura' : 'lectura';
-        i = j + 1;
-        continue;
-      }
-      pendiente = caracter === '>' ? 'escritura' : 'lectura';
-      i = j;
-      continue;
-    }
-    actual += caracter;
-    i += 1;
+// Seccion 2: ordenes de escritura que cuentan como palabra, sin distinguir
+// mayusculas. Se permite `.exe` pegado al final.
+const NOMBRES_ESCRITURA = [
+  'mkdir',
+  'touch',
+  'rmdir',
+  'rm',
+  'tee',
+  'truncate',
+  'mv',
+  'cp',
+  'ln',
+  'install',
+  'del',
+  'erase',
+  'copy',
+  'move',
+  'xcopy',
+  'robocopy',
+  'md',
+  'rd',
+  'New-Item',
+  'Remove-Item',
+  'Copy-Item',
+  'Move-Item',
+  'Set-Content',
+  'Add-Content',
+  'Out-File',
+];
+
+// Una orden de escritura cuenta como palabra si antes hay un inicio de texto,
+// un espacio, `;`, `&`, `|`, `(`, `{`, un acento grave, una comilla o una
+// barra (`/usr/bin/mv`, `C:\Windows\System32\robocopy.exe`), y despues un fin
+// de texto, un espacio, `;`, `&`, `|`, `)`, un acento grave o una comilla.
+const RE_ORDEN_ESCRITURA = new RegExp(
+  `(?:^|[\\s;&|({\u0060"'/\\\\])(?:${NOMBRES_ESCRITURA.join('|')})(?:\\.exe)?(?=$|[\\s;&|)\u0060"'])`,
+  'i',
+);
+
+// `sed` como palabra; la opcion en sitio (`-i`, `-<letras>i<letras>` o
+// `--in-place`, con o sin sufijo de respaldo: `-i.bak`, `--in-place=.bak`) se
+// busca en la misma orden, antes de un salto de linea, `;`, `&` o `|`.
+const RE_SED = /(?:^|[\s;&|({\u0060"'])sed(?=$|[\s;&|)\u0060"'])/i;
+const RE_OPCION_SED_EN_SITIO =
+  /(?:^|[\s;&|({\u0060"'])(?:--in-place(?:=[^\s;&|)\u0060"']*)?|-[A-Za-z]*i[^\s;&|)\u0060"']*)(?=$|[\s;&|)\u0060"'])/;
+
+function sedEscribeEnSitio(comando) {
+  // Cada `sed` se revisa en su propia orden: una opcion `-i` de otra orden no
+  // cuenta, y un `sed` posterior con `-i` si.
+  const buscar = new RegExp(RE_SED.source, 'gi');
+  let sed = buscar.exec(comando);
+  while (sed !== null) {
+    const resto = comando.slice(sed.index + sed[0].length);
+    const fin = resto.search(/[\n;&|]/);
+    const orden = fin === -1 ? resto : resto.slice(0, fin);
+    if (RE_OPCION_SED_EN_SITIO.test(orden)) return true;
+    sed = buscar.exec(comando);
   }
-  cerrar();
-  return palabras;
+  return false;
 }
 
-// Palabras que pueden abrir un comando sin ser la orden (`then mkdir ...`,
-// `do touch ...`): se saltan al buscar el nombre.
-const PALABRAS_DE_INICIO = new Set([
-  'if',
-  'then',
-  'else',
-  'elif',
-  'while',
-  'until',
-  'do',
-  '!',
-  'time',
-  'exec',
-  'nohup',
-]);
+// Redireccion de salida `>`, `>>`, `>|`, `&>` o `N>`: no cuenta si forma
+// parte de `=>`, `->` o `<>`, si va seguida de `&` (`2>&1`) o si el destino es
+// `/dev/null` o `nul`.
+const RE_FIN_DESTINO = /[\s;&|]/;
+const DESTINOS_NULOS = new Set(['/dev/null', 'nul']);
 
-// Comandos de un comando: cada orden simple aporta a lo sumo un comando, con
-// las palabras de su propio grupo como argumentos (nunca las de otra orden).
-function comandosDePalabras(palabras) {
-  const comandos = [];
-  const apertura = /^(?:\$\(|[({\u0060])+/;
-  const grupos = new Map();
-  for (const palabra of palabras) {
-    if (!grupos.has(palabra.orden)) grupos.set(palabra.orden, []);
-    grupos.get(palabra.orden).push(palabra);
-  }
-  for (const grupo of grupos.values()) {
-    let nombre = null;
-    let indiceNombre = -1;
-    for (let j = 0; j < grupo.length; j += 1) {
-      const palabra = grupo[j];
-      if (palabra.redir) continue;
-      const limpia = palabra.valor.replace(apertura, '');
-      if (limpia.length === 0 || limpia === '$') continue;
-      if (
-        limpia === 'builtin' ||
-        limpia === 'command' ||
-        PALABRAS_DE_INICIO.has(limpia) ||
-        RE_ASIGNACION.test(limpia)
-      ) {
-        continue;
-      }
-      nombre = limpia.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
-      indiceNombre = j;
-      break;
+function tieneRedireccionDeSalida(comando) {
+  for (let i = 0; i < comando.length; i += 1) {
+    if (comando[i] !== '>') continue;
+    const anterior = i > 0 ? comando[i - 1] : '';
+    if (anterior === '=' || anterior === '-' || anterior === '<') continue;
+    let j = i + 1;
+    if (comando[j] === '>' || comando[j] === '|') j += 1;
+    if (comando[j] === '&') continue;
+    let k = j;
+    while (k < comando.length && (comando[k] === ' ' || comando[k] === '\t')) k += 1;
+    let destino = '';
+    while (k < comando.length && !RE_FIN_DESTINO.test(comando[k])) {
+      destino += comando[k];
+      k += 1;
     }
-    if (nombre === null) continue;
-    comandos.push({ nombre, argumentos: grupo.slice(indiceNombre + 1) });
-  }
-  return comandos;
-}
-
-const COMANDOS_ESCRITURA_TODO = new Set(['mkdir', 'touch', 'rm', 'rmdir', 'tee', 'truncate', 'mv']);
-
-const COMANDOS_ESCRITURA_DESTINO = new Set(['cp', 'ln', 'install']);
-
-function argumentosSinOpciones(argumentos) {
-  const salida = [];
-  let finDeOpciones = false;
-  for (const palabra of argumentos) {
-    if (palabra.redir) continue;
-    const valor = palabra.valor;
-    if (!finDeOpciones && valor === '--') {
-      finDeOpciones = true;
-      continue;
-    }
-    if (!finDeOpciones && valor.startsWith('-') && valor !== '-') continue;
-    salida.push(palabra);
-  }
-  return salida;
-}
-
-// Palabras en las que escribe un comando de terminal segun la tabla de la
-// auditoria; el resto de los argumentos solo se leen.
-function destinosDeEscritura(nombre, argumentos) {
-  if (!nombre) return [];
-  if (COMANDOS_ESCRITURA_TODO.has(nombre)) return argumentosSinOpciones(argumentos);
-  if (COMANDOS_ESCRITURA_DESTINO.has(nombre)) {
-    for (let i = 0; i < argumentos.length; i += 1) {
-      const palabra = argumentos[i];
-      if (palabra.redir) continue;
-      const valor = palabra.valor;
-      if (valor === '-t' || valor === '--target-directory') {
-        const siguiente = argumentos.slice(i + 1).find((candidata) => !candidata.redir);
-        return siguiente ? [siguiente] : [];
-      }
-      if (valor.startsWith('--target-directory=')) {
-        return [{ valor: valor.slice('--target-directory='.length), indice: palabra.indice }];
-      }
-      // `-t<dir>` pegado y las opciones agrupadas con `t` (`-rt <dir>`).
-      if (/^-[A-Za-z]*t/.test(valor) && valor.length > 2) {
-        const pegado = valor.slice(valor.indexOf('t') + 1);
-        if (pegado.length > 0) return [{ valor: pegado, indice: palabra.indice }];
-        const siguiente = argumentos.slice(i + 1).find((candidata) => !candidata.redir);
-        return siguiente ? [siguiente] : [];
-      }
-    }
-    const sinOpciones = argumentosSinOpciones(argumentos);
-    return sinOpciones.length > 0 ? [sinOpciones[sinOpciones.length - 1]] : [];
-  }
-  if (nombre === 'sed') {
-    const enSitio = argumentos.some(
-      (palabra) => !palabra.redir && (/^-[A-Za-z]*i/.test(palabra.valor) || /^--in-place(?:=|$)/.test(palabra.valor)),
-    );
-    if (!enSitio) return [];
-    // El primer argumento posicional es el guion de `sed`, salvo que venga
-    // con `-e`/`--expression` o `-f`/`--file`.
-    const posicionales = [];
-    let guionAparte = false;
-    for (let i = 0; i < argumentos.length; i += 1) {
-      const palabra = argumentos[i];
-      if (palabra.redir) continue;
-      const valor = palabra.valor;
-      if (valor === '-e' || valor === '-f' || valor === '--expression' || valor === '--file') {
-        guionAparte = true;
-        i += 1;
-        continue;
-      }
-      if (/^--(?:expression|file)=/.test(valor)) {
-        guionAparte = true;
-        continue;
-      }
-      if (valor.startsWith('-') && valor !== '-') continue;
-      posicionales.push(palabra);
-    }
-    if (!guionAparte) posicionales.shift();
-    return posicionales;
-  }
-  return [];
-}
-
-// Destinos de escritura de un comando, con su posicion en `palabras`.
-function destinosDelSegmento(palabras) {
-  const destinos = [];
-  for (const { nombre, argumentos } of comandosDePalabras(palabras)) {
-    for (const palabra of destinosDeEscritura(nombre, argumentos)) {
-      destinos.push({ palabra, escritura: true });
-    }
-  }
-  for (const palabra of palabras) {
-    if (palabra.redir === 'escritura') destinos.push({ palabra, escritura: true });
-    if (palabra.redir === 'lectura') destinos.push({ palabra, escritura: false });
-  }
-  return destinos;
-}
-
-// Regla de variables: un evento que `main` no informa sale `fuera` si su
-// comando usa una variable en lugar de una ruta.
-function variableDeRuta(comando) {
-  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
-  for (const { texto } of segmentosDeComando(comando)) {
-    const tokens = tokensDeComando(texto);
-    for (let i = 0; i < tokens.length; i += 1) {
-      const token = tokens[i];
-      if (RE_VARIABLE_DE_RUTA.test(token)) return true;
-      if (i > 0 && tokens[i - 1] === '-C' && tieneSimboloDeVariable(token)) return true;
-      if (token.startsWith('-C') && token.length > 2 && tieneSimboloDeVariable(token.slice(2))) return true;
-    }
-  }
-  // La lectura por palabras respeta las comillas y las ordenes del comando.
-  const palabras = palabrasDeComando(comando);
-  for (let i = 0; i < palabras.length; i += 1) {
-    const palabra = palabras[i];
-    if (palabra.redir) continue;
-    if (RE_VARIABLE_DE_RUTA.test(palabra.valor)) return true;
-    if (palabra.valor === '-C') {
-      const siguiente = palabras
-        .slice(i + 1)
-        .find((candidata) => candidata.orden === palabra.orden && !candidata.redir);
-      if (siguiente && tieneSimboloDeVariable(siguiente.valor)) return true;
-    }
-    if (
-      palabra.valor.startsWith('-C') &&
-      palabra.valor.length > 2 &&
-      tieneSimboloDeVariable(palabra.valor.slice(2))
-    ) {
-      return true;
-    }
-  }
-  for (const destino of destinosDelSegmento(palabras)) {
-    if (destino.escritura && tieneSimboloDeVariable(destino.palabra.valor)) return true;
+    destino = destino.replace(/^["']+|["']+$/g, '');
+    if (DESTINOS_NULOS.has(destino.toLowerCase())) continue;
+    return true;
   }
   return false;
 }
 
 const HERRAMIENTAS_ESCRITURA = new Set(['write', 'edit', 'patch', 'multiedit']);
 
-// Bases de la marca de escritura: la del evento y la carpeta de cada `cd` del
-// comando, resuelta desde todas las bases que ya hay. Un `cd` sin carpeta o con
-// destino opaco deja la base como desconocida, igual que pasarse de bases.
-function basesDeEscritura(comando, base) {
-  // Sin una base de texto (evento sin `repo`), la base es desconocida.
-  if (typeof base !== 'string') return { bases: [], desconocida: true };
-  const bases = [base];
-  let desconocida = false;
-  for (const { texto } of segmentosDeComando(comando)) {
-    const cambio = cambioDeCarpeta(texto);
-    if (cambio === null || cambio.tipo === 'ninguno') continue;
-    if (cambio.tipo === 'sin-carpeta' || cambio.tipo === 'opaca') {
-      desconocida = true;
-      continue;
-    }
-    const nuevas = [];
-    for (const baseActual of bases) {
-      for (const carpeta of cambio.carpetas) {
-        const absoluta = rutaDesdeToken(carpeta, baseActual);
-        if (absoluta === null) {
-          desconocida = true;
-          continue;
-        }
-        nuevas.push(absoluta);
-      }
-    }
-    for (const nueva of nuevas) {
-      const normal = normalizarParaContener(nueva);
-      if (!bases.some((existente) => normalizarParaContener(existente) === normal)) bases.push(nueva);
-    }
-    if (bases.length > MAX_BASES_COMANDO) {
-      desconocida = true;
-      break;
-    }
-  }
-  return { bases, desconocida };
-}
-
-// Un destino de escritura con una ruta que no se puede dejar dentro. Con base
-// desconocida, todo destino relativo cuenta como fuera.
-function destinoEscribeFuera(valor, bases, desconocida, alcance) {
-  if (typeof valor !== 'string' || valor.length === 0) return false;
-  if (tieneSimboloDeVariable(valor) || esTildeOpaca(valor)) return true;
-  const variantes = variantesDePalabra(valor);
-  if (variantes === null) return true;
-  for (const variante of variantes) {
-    if (!variante || variante === '/dev/null') continue;
-    if (esOpcionWindowsConDobleBarra(variante)) continue;
-    if (desconocida && !pareceRutaAbsoluta(variante)) return true;
-    for (const base of bases) {
-      const absoluta = rutaDesdeToken(variante, base);
-      if (absoluta !== null && !rutaPermitida(absoluta, alcance)) return true;
-    }
-  }
-  return false;
-}
-
-// Marca de mejor esfuerzo: dice si la llamada escribe en una ruta que no se
-// puede dejar dentro. No decide si el evento se informa ni su clase.
-function esEscritura(herramienta, input, alcance, base) {
-  if (HERRAMIENTAS_ESCRITURA.has(herramienta)) {
-    // Como en la terminal: solo cuenta si escribe fuera (el temporal cuenta).
-    return rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
-  }
+// Marca de escritura: las herramientas de escritura siempre; la terminal si su
+// texto crudo tiene una orden de escritura, un `sed` en sitio o una
+// redireccion de salida. No depende del alcance ni de los `cd`.
+function esEscritura(herramienta, input) {
+  if (HERRAMIENTAS_ESCRITURA.has(herramienta)) return true;
   if (herramienta !== 'shell' && herramienta !== 'bash') return false;
   const comando = input.command;
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
-  const { bases, desconocida } = basesDeEscritura(comando, base);
-  for (const destino of destinosDelSegmento(palabrasDeComando(comando))) {
-    if (!destino.escritura) continue;
-    if (destinoEscribeFuera(destino.palabra.valor, bases, desconocida, alcance)) return true;
-  }
-  return false;
+  if (RE_ORDEN_ESCRITURA.test(comando)) return true;
+  if (sedEscribeEnSitio(comando)) return true;
+  return tieneRedireccionDeSalida(comando);
 }
 
 // Una carpeta temporal sirve solo si es absoluta y no es la raiz de una unidad.
@@ -909,8 +576,8 @@ function temporalValido(carpeta) {
 /**
  * Audita los tool_use de la salida de opencode: web, rutas fuera del repo y de
  * la carpeta del bloque, comandos de terminal que salen y permisos negados.
- * Cada acceso se clasifica como `fuera`, `temporal` o `negado`, y dice si la
- * llamada escribe en alguna ruta.
+ * Cada acceso se clasifica como `fuera`, `temporal`, `negado` o `variable`, y
+ * dice si la llamada contiene alguna escritura.
  */
 export function auditarAccesosOpencode(eventos, { repo, bloqueDir, temporales = [] } = {}) {
   const accesos = [];
@@ -918,6 +585,9 @@ export function auditarAccesosOpencode(eventos, { repo, bloqueDir, temporales = 
   const extra = (Array.isArray(temporales) ? temporales : []).filter(temporalValido);
   const alcance = { repo, bloqueDir };
   const alcanceExtra = { repo, bloqueDir, extra };
+  // Sin `repo` de texto no hay base para rutas relativas: la regla del
+  // temporal no se aplica y lo que se informa por rutas sale `fuera`.
+  const tieneRepo = typeof repo === 'string' && repo.trim().length > 0;
   for (const evento of eventos) {
     if (!esObjetoPlano(evento)) continue;
     const part = esObjetoPlano(evento.part) ? evento.part : null;
@@ -931,18 +601,28 @@ export function auditarAccesosOpencode(eventos, { repo, bloqueDir, temporales = 
     const negado = /permission denied/i.test(error);
     const esWeb = herramienta === 'webfetch' || herramienta === 'websearch';
     const esTerminal = herramienta === 'shell' || herramienta === 'bash';
-    const saleBase = saleDelAlcance(herramienta, input, alcance);
+    // Sin base (evento sin `repo`) una ruta relativa no se puede resolver: se
+    // informa como fuera en lugar de lanzar.
+    const saleSeguro = (alcanceUsado) => {
+      try {
+        return saleDelAlcance(herramienta, input, alcanceUsado);
+      } catch {
+        return true;
+      }
+    };
+    const saleBase = saleSeguro(alcance);
     const informaMain = esWeb || saleBase || negado;
-    // Una variable en lugar de ruta deja el evento fuera aunque main no lo informe.
-    const variable = esTerminal && variableDeRuta(input.command);
+    // Una variable en el texto crudo del comando informa el evento como
+    // `variable` aunque `main` no lo informe.
+    const variable = esTerminal && contieneVariable(input.command);
     if (!informaMain && !variable) continue;
-    const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
-    const base = (workdir && rutaDesdeToken(workdir, repo)) || repo;
-    const escritura = esEscritura(herramienta, input, alcance, base);
+    const saleConTemporales = tieneRepo ? saleSeguro(alcanceExtra) : saleBase;
+    const escritura = esEscritura(herramienta, input);
     let clase;
-    if (esWeb || variable || saleDelAlcance(herramienta, input, alcanceExtra)) clase = 'fuera';
+    if (esWeb || saleConTemporales) clase = 'fuera';
     else if (saleBase) clase = 'temporal';
-    else clase = 'negado';
+    else if (negado) clase = 'negado';
+    else clase = 'variable';
     accesos.push({ herramienta, detalle, negado, escritura, clase });
   }
   return accesos;

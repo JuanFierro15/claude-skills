@@ -188,26 +188,26 @@ test('diferencial propio: main manda sobre los comandos de las pruebas y los ext
 
 test('escritura: los destinos fuera del criterio llevan la marca', () => {
   const casos = [
-    ['echo x &> $DEST', 'fuera', true],
-    ['mkdir $DEST', 'fuera', true],
-    ['cp a $DEST', 'fuera', true],
-    ['cat $HOME/x', 'fuera', false],
-    ['git -C $DEST status', 'fuera', false],
+    ['echo x &> $DEST', 'variable', true],
+    ['mkdir $DEST', 'variable', true],
+    ['cp a $DEST', 'variable', true],
+    ['cat $HOME/x', 'variable', false],
+    ['git -C $DEST status', 'variable', false],
     ['cd C:/otra && echo x > salida.txt', 'fuera', true],
     ['mkdir -p ../../fuera', 'fuera', true],
     ['cp a ../../otra/', 'fuera', true],
     ['echo $(mkdir -p ../../fuera)', 'fuera', true],
-    ['echo hola # ; mkdir ../../fuera', 'fuera', false],
-    ['cat ../../otra/x > salida.txt', 'fuera', false],
-    ['cp ../../otra/a b', 'fuera', false],
+    ['echo hola # ; mkdir ../../fuera', 'fuera', true],
+    ['cat ../../otra/x > salida.txt', 'fuera', true],
+    ['cp ../../otra/a b', 'fuera', true],
   ];
   for (const [command, clase, escritura] of casos) {
     const accesos = comando(command, ALCANCE_REVISION);
     assert.deepEqual(clases(accesos), [clase], command);
     assert.equal(accesos[0].escritura, escritura, command);
   }
-  assert.deepEqual(comando('echo $HOME', ALCANCE_REVISION), []);
-  assert.deepEqual(comando('for f in *.js; do echo $f; done', ALCANCE_REVISION), []);
+  assert.deepEqual(clases(comando('echo $HOME', ALCANCE_REVISION)), ['variable']);
+  assert.deepEqual(clases(comando('for f in *.js; do echo $f; done', ALCANCE_REVISION)), ['variable']);
 });
 
 test('temporal y negado y web: la clase no cambia y nada queda oculto', () => {
@@ -218,7 +218,7 @@ test('temporal y negado y web: la clase no cambia y nada queda oculto', () => {
   );
   assert.deepEqual(clases(temporalLeido), ['temporal']);
   assert.deepEqual(clases(comando('cat C:/Users/ana/AppData/Local/Temp/../secreto', ALCANCE_REVISION)), ['fuera']);
-  assert.deepEqual(clases(comando('cat $TMPDIR/a.log', ALCANCE_REVISION)), ['fuera']);
+  assert.deepEqual(clases(comando('cat $TMPDIR/a.log', ALCANCE_REVISION)), ['variable']);
   const negado = comando('cat a.txt', ALCANCE_REVISION, {}, { status: 'error', error: 'permission denied' });
   assert.deepEqual(clases(negado), ['negado']);
   const negadoTemporal = comando(

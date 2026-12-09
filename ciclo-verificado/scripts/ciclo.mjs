@@ -113,6 +113,7 @@ export async function main() {
       accesosFuera: [],
       accesosTemporal: [],
       accesosNegados: [],
+      accesosVariable: [],
       procesosCerrados: [],
       cupoNan: null,
     };
@@ -147,6 +148,7 @@ export async function main() {
     accesosFuera: [],
     accesosTemporal: [],
     accesosNegados: [],
+    accesosVariable: [],
     procesosCerrados: [],
     cupoNan: null,
   };
@@ -182,6 +184,7 @@ export async function main() {
     accesosFuera: estadoCiclo.accesosFuera,
     accesosTemporal: estadoCiclo.accesosTemporal,
     accesosNegados: estadoCiclo.accesosNegados,
+    accesosVariable: estadoCiclo.accesosVariable,
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
   });
@@ -211,10 +214,10 @@ export async function main() {
     if (usoOpencode) {
       const escriturasFuera = estadoCiclo.accesosFuera.filter((acceso) => acceso.escritura);
       log(
-        `auditoria: accesos fuera ${estadoCiclo.accesosFuera.length} (${escriturasFuera.length} escrituras), temporal ${estadoCiclo.accesosTemporal.length}, negados dentro ${estadoCiclo.accesosNegados.length}`,
+        `auditoria: accesos fuera ${estadoCiclo.accesosFuera.length} (${escriturasFuera.length} escrituras), temporal ${estadoCiclo.accesosTemporal.length}, negados dentro ${estadoCiclo.accesosNegados.length}, con variable ${estadoCiclo.accesosVariable.length}`,
       );
       for (const acceso of escriturasFuera) {
-        log(`auditoria: escritura fuera en ${acceso.turno} (${acceso.herramienta}): ${acceso.detalle}`);
+        log(`auditoria: fuera con escritura en ${acceso.turno} (${acceso.herramienta}): ${acceso.detalle}`);
       }
     }
     const res = construirResultado(estado, codigo, motivo);
@@ -575,7 +578,7 @@ export async function main() {
             ? process.env.CICLO_TEMPORALES.split(path.delimiter).filter((carpeta) => carpeta.length > 0)
             : [os.tmpdir(), path.join(os.homedir(), '.local', 'share', 'opencode')];
         const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir, temporales });
-        const porClase = { fuera: [], temporal: [], negado: [] };
+        const porClase = { fuera: [], temporal: [], negado: [], variable: [] };
         for (const acceso of accesos) {
           const { clase, ...resto } = acceso;
           porClase[clase].push({ turno: logBase, ...resto });
@@ -583,10 +586,11 @@ export async function main() {
         estadoCiclo.accesosFuera.push(...porClase.fuera);
         estadoCiclo.accesosTemporal.push(...porClase.temporal);
         estadoCiclo.accesosNegados.push(...porClase.negado);
+        estadoCiclo.accesosVariable.push(...porClase.variable);
         if (accesos.length > 0) {
           const escrituras = porClase.fuera.filter((acceso) => acceso.escritura).length;
           log(
-            `r${ronda} ${rol}: accesos fuera ${porClase.fuera.length} (${escrituras} escrituras), temporal ${porClase.temporal.length}, negados dentro ${porClase.negado.length}`,
+            `r${ronda} ${rol}: accesos fuera ${porClase.fuera.length} (${escrituras} escrituras), temporal ${porClase.temporal.length}, negados dentro ${porClase.negado.length}, con variable ${porClase.variable.length}`,
           );
         }
       } else {

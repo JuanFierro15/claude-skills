@@ -225,7 +225,7 @@ describe('V-o. auditarAccesosOpencode (C10)', () => {
       }),
     ]);
     assert.deepEqual(accesos, [
-      { herramienta: 'edit', detalle: 'C:/trabajo/repo/src/a.js', negado: true, escritura: false, clase: 'negado' },
+      { herramienta: 'edit', detalle: 'C:/trabajo/repo/src/a.js', negado: true, escritura: true, clase: 'negado' },
       { herramienta: 'webfetch', detalle: 'https://ejemplo.test', negado: true, escritura: false, clase: 'fuera' },
     ]);
   });

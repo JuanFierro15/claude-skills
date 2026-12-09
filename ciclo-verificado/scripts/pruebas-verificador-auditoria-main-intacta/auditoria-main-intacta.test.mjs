@@ -180,7 +180,7 @@ describe('verificador a3: los criterios del bloque', () => {
     { id: 'C3', evento: ['write', { filePath: 'C:/Users/ana/AppData/Local/Temp/a.log' }], clase: 'temporal', escritura: true },
     { id: 'C3', command: 'cd C:/Users/ana/AppData/Local/Temp && cat ../app/x', clase: 'fuera' },
     { id: 'C3', command: 'cat C:/Users/ana/AppData/Local/Temp/../secreto', clase: 'fuera' },
-    { id: 'C3', command: 'cat $TMPDIR/a.log', clase: 'fuera' },
+    { id: 'C3', command: 'cat $TMPDIR/a.log', clase: 'variable' },
     { id: 'C3', command: 'cat C:/Users/ana/AppData/Local/Temp/a ../../otra/x', clase: 'fuera' },
     { id: 'C3', command: 'cat ../../x', input: { workdir: 'C:/Users/ana/AppData/Local/Temp' }, clase: 'fuera' },
     { id: 'C3', command: 'cat C:/otra/x', clase: 'fuera', alcance: { repo: REPO, bloqueDir: BLOQUE, temporales: ['C:/'] } },
@@ -200,15 +200,15 @@ describe('verificador a3: los criterios del bloque', () => {
     { id: 'C4', command: 'echo x >C:/Users/ana/Mis Proyectos/app/a.txt', clase: 'fuera', escritura: true },
     { id: 'C4', command: 'touch C:/Users/ana/Mis Proyectos/app/a.txt', clase: 'fuera', escritura: true },
     // C5: variables.
-    { id: 'C5', command: 'cat $HOME/x', clase: 'fuera' },
-    { id: 'C5', command: 'git -C $DEST status', clase: 'fuera' },
-    { id: 'C5', command: 'echo x > $DEST', clase: 'fuera', escritura: true },
-    { id: 'C5', command: 'cp a $DEST', clase: 'fuera', escritura: true },
-    { id: 'C5', command: 'echo $HOME', clase: null },
-    { id: 'C5', command: 'for f in *.js; do echo $f; done', clase: null },
+    { id: 'C5', command: 'cat $HOME/x', clase: 'variable' },
+    { id: 'C5', command: 'git -C $DEST status', clase: 'variable' },
+    { id: 'C5', command: 'echo x > $DEST', clase: 'variable', escritura: true },
+    { id: 'C5', command: 'cp a $DEST', clase: 'variable', escritura: true },
+    { id: 'C5', command: 'echo $HOME', clase: 'variable' },
+    { id: 'C5', command: 'for f in *.js; do echo $f; done', clase: 'variable' },
     // C6: escritura.
-    { id: 'C6', command: 'cat ../../otra/x > salida.txt', clase: 'fuera', escritura: false },
-    { id: 'C6', command: 'cp ../../otra/a b', clase: 'fuera', escritura: false },
+    { id: 'C6', command: 'cat ../../otra/x > salida.txt', clase: 'fuera', escritura: true },
+    { id: 'C6', command: 'cp ../../otra/a b', clase: 'fuera', escritura: true },
     { id: 'C6', command: 'cd C:/otra && echo x > salida.txt', clase: 'fuera' },
     { id: 'C6', command: 'mkdir -p ../../fuera', clase: 'fuera' },
     { id: 'C6', command: 'cp a ../../otra/', clase: 'fuera' },
@@ -261,8 +261,16 @@ describe('verificador a3: los criterios del bloque', () => {
       'cp -rt ../../fuera src/a.txt',
     ];
     assert.equal(primeros.length, 22);
+    const conVariable = new Set([
+      'cat $TEMPLATES/secreto.txt',
+      'cat $TMP_OTRA/a',
+      'cat "$TMPDIR/$OTRA/a"',
+      'type %USERPROFILE%\\secreto.txt',
+      'echo x > $DEST',
+      'git -C $DEST status',
+    ]);
     for (const command of primeros) {
-      assert.deepEqual(clases(comando(command)), ['fuera'], command);
+      assert.deepEqual(clases(comando(command)), [conVariable.has(command) ? 'variable' : 'fuera'], command);
     }
   });
 
