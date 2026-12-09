@@ -13,6 +13,14 @@ function esNumero(valor) {
   return typeof valor === 'number' && Number.isFinite(valor);
 }
 
+function textoNoVacioOnull(valor) {
+  return typeof valor === 'string' && valor.length > 0 ? valor : null;
+}
+
+function enteroOnull(valor) {
+  return Number.isInteger(valor) && valor >= 0 ? valor : null;
+}
+
 function sumarTokens(turno, campo) {
   return esNumero(turno?.[campo]) ? turno[campo] : 0;
 }
@@ -24,7 +32,7 @@ function claveModelo(turno) {
 }
 
 function acumularModelo(destino, clave, turno) {
-  const actual = destino[clave] ?? {
+  const actual = destino.get(clave) ?? {
     turnos: 0,
     tokensEntrada: 0,
     tokensCache: 0,
@@ -37,12 +45,12 @@ function acumularModelo(destino, clave, turno) {
   actual.tokensSalida += sumarTokens(turno, 'tokensSalida');
   const costo = numeroOnull(turno?.costoUsd);
   if (costo !== null) actual.costoUsd = (actual.costoUsd ?? 0) + costo;
-  destino[clave] = actual;
+  destino.set(clave, actual);
 }
 
 function fusionarPorModelo(destino, origen) {
   for (const [clave, datos] of Object.entries(origen ?? {})) {
-    const actual = destino[clave] ?? {
+    const actual = destino.get(clave) ?? {
       turnos: 0,
       tokensEntrada: 0,
       tokensCache: 0,
@@ -54,7 +62,7 @@ function fusionarPorModelo(destino, origen) {
     actual.tokensCache += datos.tokensCache;
     actual.tokensSalida += datos.tokensSalida;
     if (datos.costoUsd !== null) actual.costoUsd = (actual.costoUsd ?? 0) + datos.costoUsd;
-    destino[clave] = actual;
+    destino.set(clave, actual);
   }
 }
 
@@ -111,7 +119,8 @@ function elegirFinal(validos) {
 
 function construirBloque(nombre, validos) {
   const final = elegirFinal(validos);
-  const porModelo = {};
+  const datosFinal = final ? final.datos : {};
+  const porModelo = new Map();
   let tokensEntrada = 0;
   let tokensCache = 0;
   let tokensSalida = 0;
@@ -122,7 +131,8 @@ function construirBloque(nombre, validos) {
     const datos = archivo.datos;
     const consumo = Array.isArray(datos.consumo) ? datos.consumo : [];
     for (const crudo of consumo) {
-      const turno = esObjetoPlano(crudo) ? crudo : {};
+      if (!esObjetoPlano(crudo)) continue;
+      const turno = crudo;
       tokensEntrada += sumarTokens(turno, 'tokensEntrada');
       tokensCache += sumarTokens(turno, 'tokensCache');
       tokensSalida += sumarTokens(turno, 'tokensSalida');
@@ -135,28 +145,32 @@ function construirBloque(nombre, validos) {
 
   return {
     bloque: nombre,
-    estado: final ? final.datos.estado ?? null : null,
-    codigo: final ? final.datos.codigo ?? null : null,
-    parUsado: final ? final.datos.parUsado ?? null : null,
-    correcciones: final ? final.datos.correcciones ?? null : null,
-    modelos: final ? final.datos.modelos ?? null : null,
+    estado: textoNoVacioOnull(datosFinal.estado),
+    codigo: textoNoVacioOnull(datosFinal.codigo),
+    parUsado: textoNoVacioOnull(datosFinal.parUsado),
+    correcciones: enteroOnull(datosFinal.correcciones),
+    modelos: esObjetoPlano(datosFinal.modelos) ? datosFinal.modelos : null,
     intentos: validos.length,
     tokensEntrada,
     tokensCache,
     tokensSalida,
     costoUsd,
     duracionSegundos,
-    porModelo,
+    porModelo: Object.fromEntries(porModelo),
   };
 }
 
 function calcularTotales(bloques) {
+  const aprobadosPorRonda = new Map();
+  const escalados = new Map();
+  const porModelo = new Map();
   const totales = {
     bloques: bloques.length,
     aprobados: 0,
     aprobadosPorRonda: {},
     escalados: {},
     errores: 0,
+    otros: 0,
     relanzados: 0,
     tokensEntrada: 0,
     tokensCache: 0,
@@ -169,23 +183,28 @@ function calcularTotales(bloques) {
   for (const bloque of bloques) {
     if (bloque.estado === 'APROBADO') {
       totales.aprobados += 1;
-      const ronda = String(bloque.correcciones);
-      totales.aprobadosPorRonda[ronda] = (totales.aprobadosPorRonda[ronda] ?? 0) + 1;
+      const ronda = bloque.correcciones === null ? '?' : String(bloque.correcciones);
+      aprobadosPorRonda.set(ronda, (aprobadosPorRonda.get(ronda) ?? 0) + 1);
+    } else if (bloque.estado === 'ESCALADO') {
+      const codigo = bloque.codigo === null ? '?' : bloque.codigo;
+      escalados.set(codigo, (escalados.get(codigo) ?? 0) + 1);
+    } else if (bloque.estado === 'ERROR') {
+      totales.errores += 1;
+    } else {
+      totales.otros += 1;
     }
-    if (bloque.estado === 'ESCALADO') {
-      const codigo = String(bloque.codigo);
-      totales.escalados[codigo] = (totales.escalados[codigo] ?? 0) + 1;
-    }
-    if (bloque.estado === 'ERROR') totales.errores += 1;
     if (bloque.intentos > 1) totales.relanzados += 1;
     totales.tokensEntrada += bloque.tokensEntrada;
     totales.tokensCache += bloque.tokensCache;
     totales.tokensSalida += bloque.tokensSalida;
     if (bloque.costoUsd !== null) totales.costoUsd = (totales.costoUsd ?? 0) + bloque.costoUsd;
     totales.duracionSegundos += bloque.duracionSegundos;
-    fusionarPorModelo(totales.porModelo, bloque.porModelo);
+    fusionarPorModelo(porModelo, bloque.porModelo);
   }
 
+  totales.aprobadosPorRonda = Object.fromEntries(aprobadosPorRonda);
+  totales.escalados = Object.fromEntries(escalados);
+  totales.porModelo = Object.fromEntries(porModelo);
   return totales;
 }
 
@@ -208,7 +227,6 @@ export function recolectarMetricas(carpeta) {
         archivo: normalizarRuta(path.relative(rutaCarpeta, encontrado.ruta)),
         motivo: lectura.motivo,
       });
-      if (!porCarpeta.has(dir)) porCarpeta.set(dir, []);
       continue;
     }
     if (!porCarpeta.has(dir)) porCarpeta.set(dir, []);
@@ -233,13 +251,14 @@ export function recolectarMetricas(carpeta) {
 }
 
 export function formatearTokens(n) {
+  if (!esNumero(n)) return '—';
   if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace('.', ',')} M`;
   if (n >= 1000) return `${Math.round(n / 1000)} k`;
   return String(n);
 }
 
 function formatearUsd(valor) {
-  return valor === null ? '—' : valor.toFixed(2).replace('.', ',');
+  return esNumero(valor) ? valor.toFixed(2).replace('.', ',') : '—';
 }
 
 function formatearDuracion(segundos) {
@@ -257,9 +276,21 @@ function lineaEstado(bloque) {
   return `${estado} (${textoCampo(bloque.codigo)})`;
 }
 
+function ordenRondas(a, b) {
+  if (a === '?' && b === '?') return 0;
+  if (a === '?') return 1;
+  if (b === '?') return -1;
+  const numeroA = Number(a);
+  const numeroB = Number(b);
+  if (Number.isFinite(numeroA) && Number.isFinite(numeroB) && numeroA !== numeroB) {
+    return numeroA - numeroB;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function lineaAprobados(totales) {
   const rondas = Object.keys(totales.aprobadosPorRonda)
-    .sort((a, b) => Number(a) - Number(b))
+    .sort(ordenRondas)
     .map((ronda) => `r${ronda}: ${totales.aprobadosPorRonda[ronda]}`);
   const detalle = rondas.length > 0 ? ` (${rondas.join(', ')})` : '';
   return `- Aprobados: ${totales.aprobados}${detalle}`;
@@ -320,6 +351,7 @@ export function formatearMetricasMd(metricas) {
   partes.push(lineaAprobados(totales));
   partes.push(lineaEscalados(totales));
   partes.push(`- Errores: ${totales.errores}`);
+  partes.push(`- Otros: ${totales.otros}`);
   partes.push(`- Relanzados: ${totales.relanzados}`);
   partes.push(
     `- Tokens: ${formatearTokens(totales.tokensEntrada)} de entrada, ${formatearTokens(totales.tokensCache)} de caché, ${formatearTokens(totales.tokensSalida)} de salida`,
@@ -329,7 +361,7 @@ export function formatearMetricasMd(metricas) {
   partes.push('', '### Por modelo', '', tablaModelos(totales.porModelo));
 
   if (errores.length > 0) {
-    partes.push('', '### Errores', '', listaErrores(errores));
+    partes.push('', '### Archivos que no se pudieron leer', '', listaErrores(errores));
   }
 
   return partes.join('\n');

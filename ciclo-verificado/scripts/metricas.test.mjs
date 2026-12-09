@@ -276,9 +276,8 @@ test('C5: un resultado roto va a errores y los demas bloques se procesan', (t) =
   assert.ok(metricas.errores[0].motivo.length > 0);
   assert.deepEqual(
     metricas.bloques.map((bloque) => bloque.bloque),
-    ['bueno', 'no-objeto', 'roto', 'roto-con-intento'],
+    ['bueno', 'roto-con-intento'],
   );
-  assert.equal(metricas.bloques.find((bloque) => bloque.bloque === 'roto').intentos, 0);
   assert.equal(metricas.bloques.find((bloque) => bloque.bloque === 'bueno').estado, 'APROBADO');
   const conIntento = metricas.bloques.find((bloque) => bloque.bloque === 'roto-con-intento');
   assert.equal(conIntento.intentos, 1);
@@ -452,7 +451,7 @@ test('C7: el Markdown muestra el estado escalado con codigo, las rondas, los err
   assert.ok(md.includes('- Aprobados: 1 (r1: 1)'));
   assert.ok(md.includes('- Escalados: 1 (NO_CONVERGE: 1)'));
   assert.ok(md.includes('| Modelo | Turnos | Entrada | Caché | Salida | USD |'));
-  assert.ok(md.includes('### Errores'));
+  assert.ok(md.includes('### Archivos que no se pudieron leer'));
   assert.ok(md.includes('- roto/resultado.json:'));
 });
 
@@ -491,4 +490,211 @@ test('C8: --metricas no cambia la carpeta ni lanza motores', (t) => {
   for (const [archivo, contenido] of antes) {
     assert.equal(despues.get(archivo), contenido);
   }
+});
+
+test('C9: una carpeta con solo resultados invalidos no es bloque y el resumen usa ?', (t) => {
+  const raiz = crearRaiz(t);
+  escribirTexto(path.join(raiz, 'roto', 'resultado.json'), '{ roto');
+  escribirJson(path.join(raiz, 'a', 'resultado.json'), { estado: 'APROBADO', correcciones: 2 });
+  escribirJson(path.join(raiz, 'b', 'resultado.json'), { estado: 'APROBADO' });
+  escribirJson(path.join(raiz, 'c', 'resultado.json'), { estado: 'APROBADO', correcciones: 0, consumo: [null] });
+  escribirJson(path.join(raiz, 'esc', 'resultado.json'), { estado: 'ESCALADO' });
+
+  const metricas = recolectarMetricas(raiz);
+  assert.deepEqual(metricas.bloques.map((bloque) => bloque.bloque), ['a', 'b', 'c', 'esc']);
+  assert.deepEqual(metricas.errores.map((error) => error.archivo), ['roto/resultado.json']);
+  assert.ok(metricas.errores[0].motivo.startsWith('no es JSON valido: '));
+  assert.equal(metricas.totales.bloques, 4);
+  assert.equal(metricas.totales.aprobados, 3);
+  assert.deepEqual(metricas.totales.aprobadosPorRonda, { 0: 1, 2: 1, '?': 1 });
+  assert.deepEqual(metricas.totales.escalados, { '?': 1 });
+  assert.equal(metricas.totales.errores, 0);
+  assert.equal(metricas.totales.otros, 0);
+  assert.deepEqual(metricas.totales.porModelo, {});
+
+  const md = formatearMetricasMd(metricas);
+  assert.ok(md.includes('- Bloques: 4'));
+  assert.ok(md.includes('- Aprobados: 3 (r0: 1, r2: 1, r?: 1)'));
+  assert.ok(md.includes('- Escalados: 1 (?: 1)'));
+  assert.ok(md.includes('- Errores: 0'));
+  assert.ok(md.includes('- Otros: 0'));
+  assert.ok(md.includes('### Archivos que no se pudieron leer'));
+  assert.ok(md.includes('- roto/resultado.json: no es JSON valido: '));
+  assert.ok(!md.includes('?:?'));
+});
+
+test('C9: una carpeta sin resultados validos no es bloque y el Markdown avisa', (t) => {
+  const raiz = crearRaiz(t);
+  escribirTexto(path.join(raiz, 'solo-roto', 'resultado.json'), '{ roto');
+  escribirTexto(path.join(raiz, 'solo-array', 'resultado.json'), '[]');
+
+  const metricas = recolectarMetricas(raiz);
+  assert.deepEqual(metricas.bloques, []);
+  assert.equal(metricas.totales.bloques, 0);
+  assert.deepEqual(
+    metricas.errores.map((error) => error.archivo),
+    ['solo-array/resultado.json', 'solo-roto/resultado.json'],
+  );
+  assert.equal(metricas.errores[0].motivo, 'no es un objeto');
+  assert.ok(metricas.errores[1].motivo.startsWith('no es JSON valido: '));
+
+  const md = formatearMetricasMd(metricas);
+  assert.ok(md.includes(`No hay resultados de bloques en ${metricas.carpeta}.`));
+  assert.ok(md.includes('- solo-array/resultado.json: no es un objeto'));
+  assert.ok(md.includes('- solo-roto/resultado.json: no es JSON valido: '));
+
+  const raizMixta = crearRaiz(t);
+  escribirTexto(path.join(raizMixta, 'bloque', 'resultado.json'), '{ roto');
+  escribirJson(path.join(raizMixta, 'bloque', 'resultado-intento1.json'), { estado: 'APROBADO', correcciones: 0 });
+  const mixta = recolectarMetricas(raizMixta);
+  assert.equal(mixta.bloques.length, 1);
+  assert.equal(mixta.bloques[0].intentos, 1);
+  assert.deepEqual(mixta.errores.map((error) => error.archivo), ['bloque/resultado.json']);
+});
+
+test('C9: estado, codigo, parUsado, correcciones y modelos con tipo equivocado salen null', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(path.join(raiz, 'tipos', 'resultado.json'), {
+    estado: 42,
+    codigo: '',
+    parUsado: [],
+    correcciones: -1,
+    modelos: [],
+  });
+  escribirJson(path.join(raiz, 'decimal', 'resultado.json'), { estado: 'APROBADO', correcciones: 2.5 });
+  escribirJson(path.join(raiz, 'texto', 'resultado.json'), { estado: 'APROBADO', correcciones: '2' });
+  escribirJson(path.join(raiz, 'modelo-texto', 'resultado.json'), { estado: 'APROBADO', modelos: 'x' });
+
+  const bloques = new Map(recolectarMetricas(raiz).bloques.map((bloque) => [bloque.bloque, bloque]));
+  const tipos = bloques.get('tipos');
+  assert.equal(tipos.estado, null);
+  assert.equal(tipos.codigo, null);
+  assert.equal(tipos.parUsado, null);
+  assert.equal(tipos.correcciones, null);
+  assert.equal(tipos.modelos, null);
+  assert.equal(bloques.get('decimal').correcciones, null);
+  assert.equal(bloques.get('texto').correcciones, null);
+  assert.equal(bloques.get('modelo-texto').modelos, null);
+  assert.equal(bloques.get('decimal').estado, 'APROBADO');
+});
+
+test('C9: los totales usan ? y no leen propiedades heredadas', (t) => {
+  const raiz = crearRaiz(t);
+  const crear = (nombre, datos) => escribirJson(path.join(raiz, nombre, 'resultado.json'), datos);
+  crear('a', { estado: 'APROBADO', correcciones: 0 });
+  crear('b', { estado: 'APROBADO', correcciones: 2 });
+  crear('c', { estado: 'APROBADO' });
+  crear('e1', { estado: 'ESCALADO', codigo: 'toString' });
+  crear('e2', { estado: 'ESCALADO', codigo: '__proto__' });
+  crear('e3', { estado: 'ESCALADO' });
+  crear('o1', { estado: 'PENDIENTE' });
+  crear('o2', {});
+
+  const { totales } = recolectarMetricas(raiz);
+  assert.equal(totales.aprobados, 3);
+  assert.deepEqual(totales.aprobadosPorRonda, { 0: 1, 2: 1, '?': 1 });
+  assert.equal(Object.getPrototypeOf(totales.escalados), Object.prototype);
+  assert.ok(Object.prototype.hasOwnProperty.call(totales.escalados, '__proto__'));
+  assert.ok(Object.prototype.hasOwnProperty.call(totales.escalados, 'toString'));
+  assert.equal(totales.escalados.__proto__, 1);
+  assert.equal(totales.escalados.toString, 1);
+  assert.equal(totales.escalados['?'], 1);
+  assert.deepEqual(Object.keys(totales.escalados).sort(), ['?', '__proto__', 'toString']);
+  assert.equal(totales.errores, 0);
+  assert.equal(totales.otros, 2);
+  assert.equal(
+    totales.bloques,
+    totales.aprobados + Object.values(totales.escalados).reduce((acc, n) => acc + n, 0) + totales.errores + totales.otros,
+  );
+
+  const md = formatearMetricasMd(recolectarMetricas(raiz));
+  assert.ok(md.includes('- Aprobados: 3 (r0: 1, r2: 1, r?: 1)'));
+  assert.ok(md.includes('- Escalados: 3 (?: 1, __proto__: 1, toString: 1)'));
+  assert.ok(md.includes('- Otros: 2'));
+  assert.ok(!md.includes('NaN'));
+});
+
+test('C9: los elementos de consumo que no son objeto se ignoran', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(path.join(raiz, 'raro', 'resultado.json'), {
+    estado: 'APROBADO',
+    consumo: [
+      null,
+      'texto',
+      42,
+      [],
+      ['x'],
+      { motor: 'm', modelo: 'x', tokensEntrada: 7, tokensCache: 8, tokensSalida: 9, costoUsd: 1 },
+    ],
+  });
+
+  const [bloque] = recolectarMetricas(raiz).bloques;
+  assert.equal(bloque.tokensEntrada, 7);
+  assert.equal(bloque.tokensCache, 8);
+  assert.equal(bloque.tokensSalida, 9);
+  assert.equal(bloque.costoUsd, 1);
+  assert.deepEqual(Object.keys(bloque.porModelo), ['m:x']);
+  assert.equal(bloque.porModelo['m:x'].turnos, 1);
+});
+
+test('C9: formatearTokens y los USD devuelven guion largo con valores que no son numero', () => {
+  assert.equal(formatearTokens(null), '—');
+  assert.equal(formatearTokens(undefined), '—');
+  assert.equal(formatearTokens(Number.NaN), '—');
+  assert.equal(formatearTokens(999999), '1000 k');
+
+  const md = formatearMetricasMd({
+    carpeta: 'C:/resultados',
+    bloques: [
+      {
+        bloque: 'raro',
+        estado: 'APROBADO',
+        codigo: null,
+        parUsado: null,
+        correcciones: null,
+        intentos: 1,
+        tokensEntrada: Number.NaN,
+        tokensCache: undefined,
+        tokensSalida: null,
+        costoUsd: Number.NaN,
+        duracionSegundos: Number.NaN,
+        porModelo: {},
+      },
+    ],
+    totales: {
+      bloques: 1,
+      aprobados: 1,
+      aprobadosPorRonda: { '?': 1 },
+      escalados: {},
+      errores: 0,
+      otros: 0,
+      relanzados: 0,
+      tokensEntrada: Number.NaN,
+      tokensCache: undefined,
+      tokensSalida: null,
+      costoUsd: undefined,
+      duracionSegundos: Number.NaN,
+      porModelo: {},
+    },
+    errores: [],
+  });
+
+  const linea = md.split('\n').find((fila) => fila.startsWith('| raro |'));
+  assert.ok(linea.endsWith('| — | — |'));
+  assert.ok(linea.includes('| — | — | — |'));
+  assert.ok(md.includes('- Tokens: — de entrada, — de caché, — de salida'));
+  assert.ok(md.includes('- USD: —'));
+});
+
+test('C1: sin resultado.json, con los intentos 2 y 10, el final es el 10 (orden numerico)', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(path.join(raiz, 'bloque', 'resultado-intento2.json'), resultado({ estado: 'ESCALADO', codigo: 'NO_CONVERGE', correcciones: 2 }));
+  escribirJson(path.join(raiz, 'bloque', 'resultado-intento10.json'), resultado({ correcciones: 1 }));
+
+  const { bloques } = recolectarMetricas(raiz);
+  assert.equal(bloques.length, 1);
+  assert.equal(bloques[0].intentos, 2);
+  assert.equal(bloques[0].estado, 'APROBADO');
+  assert.equal(bloques[0].codigo, 'OK');
+  assert.equal(bloques[0].correcciones, 1);
 });

@@ -109,6 +109,8 @@ test('C5: los nombres limite no cuentan (intento0, sufijos y mayusculas de otro 
   escribirJson(path.join(bloque, 'resultado.json.txt'), resultado({ correcciones: 9 }));
   escribirJson(path.join(bloque, 'resultado-intento1.json.bak'), resultado({ correcciones: 9 }));
   escribirJson(path.join(bloque, 'resultado-intentoabc.json'), resultado({ correcciones: 9 }));
+  escribirJson(path.join(bloque, 'RESULTADO.JSON'), resultado({ correcciones: 9 }));
+  escribirJson(path.join(bloque, 'Resultado-intento2.json'), resultado({ correcciones: 9 }));
   escribirJson(path.join(bloque, 'resultado-intento10.json'), resultado({ correcciones: 10 }));
 
   const metricas = recolectarMetricas(raiz);
