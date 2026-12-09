@@ -8506,7 +8506,7 @@ describe('e1: senales de pruebas debilitadas', () => {
       [
         '## Señales del script',
         '',
-        'El script comparó los cambios del bloque con `HEAD` y encontró esto. Por cada señal: si el plan o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (`foco`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.',
+        'El script comparó los cambios del bloque con `HEAD` y encontró esto. Por cada señal: si la instrucción o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (`foco`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.',
         '',
         "- `foco` en `tests/a.spec.ts:12`: fit('x', () => {});",
         '- `configuracion` en `tsconfig.json`: modificado',

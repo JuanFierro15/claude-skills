@@ -246,7 +246,7 @@ export function formatearSenalesMd(senales) {
   if (lista.length === 0) {
     return `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y no encontró pruebas borradas, desactivadas, enfocadas o con menos aserciones, ni silenciadores del lint o de los tipos, ni cambios de configuración.\n`;
   }
-  const intro = `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y encontró esto. Por cada señal: si el plan o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (\`foco\`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.`;
+  const intro = `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y encontró esto. Por cada señal: si la instrucción o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (\`foco\`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.`;
   const vinetas = lista.map((senal) => {
     const ubicacion = senal.linea === null ? senal.archivo : `${senal.archivo}:${senal.linea}`;
     return `- \`${senal.tipo}\` en \`${ubicacion}\`: ${senal.detalle}`;
