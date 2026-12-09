@@ -555,6 +555,8 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
      `truncate` o `mv`, el destino de `cp`, `ln` o `install`, `sed -i` o
      una redirección de salida, también dentro de `$(...)`, de `if` o de
      `for`, y desde la carpeta de cada `cd` del comando.
+     Cada orden de un comando compuesto (separada por `;`, `&&`, `|`, un
+     salto de línea o una `{` suelta) se lee solo con sus palabras.
 
    Es una marca de mejor esfuerzo: no decide si el acceso se informa, solo
    lo resalta. Si falla (un comando de escritura que no está en la lista,
@@ -563,6 +565,8 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    Límites:
    - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o
      `cmd /c` no se analiza (issue #14);
+   - las órdenes dentro de `"$(...)"` entre comillas no se ven: la marca
+     y la regla de variables no las leen (issue #16);
    - lo que la versión anterior no veía, tampoco lo ve esta: la
      auditoría no es un aislamiento, es un aviso para revisar.
 
