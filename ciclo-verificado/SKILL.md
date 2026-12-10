@@ -24,8 +24,15 @@ cosa, manda el proyecto.
 - No se usa para explorar, para correr pruebas sueltas ni para revisar un PR
   (eso sigue la regla de revisión del PR del `CLAUDE.md`).
 - Depurar no es un bloque: Sonnet (u Opus, si se resiste) busca la causa
-  fuera del ciclo. El arreglo va como bloque del ciclo, salvo que sea un
-  cambio trivial de una o dos líneas que hace Opus.
+  fuera del ciclo, con la skill `depurar`. El arreglo va como bloque del
+  ciclo, salvo que sea un cambio trivial de una o dos líneas que hace Opus.
+  El bloque escribe primero la prueba de regresión que propuso `depurar`, y
+  su criterio es que falla sin el arreglo y pasa con él. Se comprueba como el
+  criterio de mutación (sección 1), quitando el arreglo en vez de una rama.
+  Si `depurar` no encontró un buen lugar para la prueba, el criterio es que
+  su comando rojo deja de fallar, y el plan anota el hallazgo de diseño. El
+  orquestador copia ese comando a la carpeta del bloque, que es la única de
+  fuera del repositorio a la que llega el verificador.
 
 ## Roles
 
