@@ -11,10 +11,15 @@ con el proyecto.
   glosario define 'reserva' como X, pero parece que hablas de Y. ¿Cuál es?"
 - Si un término es vago o tiene dos sentidos, proponer uno preciso: "¿'Usuario'
   es el organizador o el invitado? Son cosas distintas."
-- Cada término resuelto se anota en el momento en una sección "Glosario" del
-  `PLAN.md` de la etapa, con el formato de abajo. El `GLOSARIO.md` del
-  repositorio se actualiza en el primer PR de la etapa, como cualquier otro
-  cambio. Si no existe, ese PR lo crea.
+- Cada término resuelto se anota en el momento, con el formato de abajo, en
+  la lista de términos que va en el resumen de la entrevista.
+- Cuando Juan confirma, los términos pasan a una sección "Glosario" del
+  `PLAN.md` de la etapa, y el `GLOSARIO.md` del repositorio se actualiza en el
+  primer PR de la etapa, como cualquier otro cambio. Si no existe, ese PR lo
+  crea. Mientras ese PR no esté en `main`, la `tarea.md` de cada bloque copia
+  los términos que usa.
+- Sin etapa, los términos quedan en el resumen y Juan decide si entran al
+  glosario.
 
 ## Formato
 

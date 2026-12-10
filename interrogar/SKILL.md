@@ -6,7 +6,7 @@ description: "Usar antes de planear una etapa, un diseño o una decisión cuando
 # Interrogar
 
 Adaptada de las skills `grilling` y `domain-modeling` de Matt Pocock
-(github.com/mattpocock/skills, licencia MIT).
+(github.com/mattpocock/skills, licencia MIT: ver [LICENCIA-ORIGEN.md](LICENCIA-ORIGEN.md)).
 
 Entrevista a Juan hasta que los dos entiendan lo mismo. Sirve para un plan de
 código y para cualquier otra decisión (un trabajo, una compra).
@@ -22,25 +22,25 @@ antes de la siguiente (es la excepción a "una pregunta a la vez" del
 `CLAUDE.md` global):
 
 ```
-**P1. <título>**: <la pregunta, con sus opciones si las hay>
+**P1. <título>**: ¿<la opción recomendada>? <las otras opciones, al lado>
 → Recomiendo: <respuesta>
 
 **P2. <título>**: ...
 → Recomiendo: ...
 ```
 
-- Cada pregunta va redactada para que "sí" acepte la recomendación.
-- Cada pregunta técnica se explica en simple y en pocas líneas: qué cambia con
-  cada opción, sin jerga. La explicación completa (problema, comparación,
-  costo y alternativas) queda para aprobar un diseño, como dice el
-  `CLAUDE.md`.
+- Cada pregunta va redactada para que "sí" acepte la recomendación: "¿Usamos
+  A (en vez de B)?".
+- Cada pregunta técnica sigue "Decisiones técnicas explicadas en simple" del
+  `CLAUDE.md` global, en pocas líneas: el problema, qué hace cada opción (con
+  una comparación si ayuda), lo que cuesta y por qué se recomienda una.
 - Una pregunta que depende de otra de la misma ronda va en la siguiente.
 - Con las respuestas, recalcular la frontera: lo resuelto destapa preguntas
   nuevas.
 
 ## Datos y decisiones
 
-Los datos los busca Opus; las decisiones son de Juan. Lo que se puede
+Los datos los busca quien entrevista; las decisiones son de Juan. Lo que se puede
 averiguar en el código, los documentos o la memoria se averigua antes de la
 ronda (`codegraph_explore`; si hay que barrer mucho, un subagente `Explore`),
 y la pregunta llega con el dato ya puesto.
@@ -59,9 +59,10 @@ resueltos pasan a los criterios de aceptación del plan.
 ## Cuándo termina
 
 Termina cuando la frontera queda vacía: cada rama del árbol visitada, cada
-dato averiguado y nada asumido en silencio. Entonces se resume lo decidido y
-se espera a que Juan lo confirme antes de actuar. En una etapa, lo decidido va
-a la sección "Decisiones" del `PLAN.md`, con su porqué.
+dato averiguado y nada asumido en silencio. Entonces se resume lo decidido (y
+los términos del glosario, si los hubo) y se espera a que Juan lo confirme
+antes de actuar. En una etapa, lo decidido pasa a la sección "Decisiones" del
+`PLAN.md`, con su porqué, cuando se escribe el plan.
 
 Si Juan corta antes ("ya, resume"), se resume lo decidido y lo que quedó
 abierto.
