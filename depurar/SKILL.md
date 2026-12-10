@@ -17,7 +17,7 @@ verificado. Esta skill entrega lo que ese bloque necesita.
 - El repositorio queda como estaba: anotar `git rev-parse HEAD` y
   `git status --short` al empezar y compararlos al terminar. Sin commits.
 - Lo que se arma para depurar (scripts, copias de datos, capturas) va fuera
-  del repositorio: en `planificacion/etapas/<n>/depuracion/<bug>/` si el
+  del repositorio: en `planificacion/etapas/<n>/revision/depurar-<bug>/` si el
   proyecto tiene `planificacion/`; si no, en el temporal del sistema.
 - Los logs que se agregan al código llevan la marca `[DEBUG-xxxx]` (cuatro
   caracteres al azar, la misma en todos), para encontrarlos con un `grep`.
