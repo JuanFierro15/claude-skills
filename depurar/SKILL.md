@@ -14,13 +14,17 @@ verificado. Esta skill entrega lo que ese bloque necesita.
 
 ## Dónde se trabaja
 
-- Todo se hace en un worktree temporal sin rama, sacado del `HEAD` actual:
+- Al empezar, anotar el `HEAD` del checkout del proyecto.
+- Todo se hace en un worktree temporal sin rama, sacado de ese `HEAD`:
   `git worktree add --detach <repo>-worktrees/depurar-<bug> HEAD`, con las
   dependencias como dice "Worktrees para paralelizar" del `CLAUDE.md` global.
-  Ahí van los logs, las pruebas de paso y `git bisect`. El checkout del
-  proyecto y sus cambios sin commit no se tocan.
+  Los archivos ignorados que la app necesita para arrancar (`.env`, la
+  configuración local) se copian al worktree sin abrirlos. Ahí van los logs,
+  las pruebas de paso y `git bisect`. El checkout del proyecto y sus cambios
+  sin commit no se tocan.
 - Si el bug solo aparece con cambios sin commit del checkout, se llevan al
-  worktree con `git diff HEAD` y `git apply`.
+  worktree con `git diff HEAD --binary` y `git apply`; los archivos nuevos
+  sin seguimiento se copian aparte.
 - Lo que se conserva (el comando rojo, scripts y capturas) va en
   `planificacion/etapas/<n>/revision/depurar-<bug>/`, de la etapa en curso;
   las copias de datos reales, en `planificacion/datos/`. Sin
@@ -65,8 +69,9 @@ depurar; uno que falla el 1 %, todavía no.
 Si no se puede armar, o si solo se reproduce a mano (en el celular), se
 termina ahí con un reporte: lo que se intentó, y lo que hace falta de Juan
 (acceso al entorno donde pasa, una captura como un log, un HAR o un video con
-la hora, o los pasos numerados para reproducirlo y qué copiar de vuelta). Con
-eso se vuelve a empezar.
+la hora, o los pasos numerados para reproducirlo y qué copiar de vuelta).
+Antes, la misma limpieza de la sección 5. Con lo que traiga Juan se vuelve a
+empezar.
 
 **Listo cuando** hay un solo comando, ya corrido al menos una vez y con su
 salida a la vista, que:

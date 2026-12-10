@@ -30,7 +30,9 @@ cosa, manda el proyecto.
   su criterio es que falla sin el arreglo y pasa con él. Se comprueba como el
   criterio de mutación (sección 1), quitando el arreglo en vez de una rama.
   Si `depurar` no encontró un buen lugar para la prueba, el criterio es que
-  su comando rojo deja de fallar, y el plan anota el hallazgo de diseño.
+  su comando rojo deja de fallar, y el plan anota el hallazgo de diseño. El
+  orquestador copia ese comando a la carpeta del bloque, que es la única de
+  fuera del repositorio a la que llega el verificador.
 
 ## Roles
 
