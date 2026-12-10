@@ -32,8 +32,10 @@ antes de la siguiente (es la excepción a "una pregunta a la vez" del
 - Cada pregunta va redactada para que "sí" acepte la recomendación: "¿Usamos
   A (en vez de B)?".
 - Cada pregunta técnica sigue "Decisiones técnicas explicadas en simple" del
-  `CLAUDE.md` global, en pocas líneas: el problema, qué hace cada opción (con
-  una comparación si ayuda), lo que cuesta y por qué se recomienda una.
+  `CLAUDE.md` global, en pocas líneas: el problema, qué hace cada opción con
+  una comparación de la vida diaria, lo que cuesta y sus efectos secundarios
+  (incluido lo que deja de funcionar como antes), y por qué se recomienda
+  una.
 - Una pregunta que depende de otra de la misma ronda va en la siguiente.
 - Con las respuestas, recalcular la frontera: lo resuelto destapa preguntas
   nuevas.
