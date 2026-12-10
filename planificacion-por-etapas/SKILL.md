@@ -51,7 +51,7 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
 ## Flujo de una etapa
 
 1. **Al empezar la sesión**, leer `planificacion/README.md` y el `REPORTE.md` de la última etapa. Si una etapa quedó a medias, retomar desde el primer bloque sin terminar. No depender de marcas en los commits.
-2. **Plan.** Crear `etapas/<n>-<nombre>/` y escribir `PLAN.md` antes de tocar código. Debe incluir:
+2. **Plan.** Si el pedido deja decisiones abiertas, primero se interroga a Juan (skill `interrogar`). Crear `etapas/<n>-<nombre>/` y escribir `PLAN.md` antes de tocar código. Debe incluir:
    - qué se pidió y qué hay hoy (con rutas);
    - las decisiones, con su porqué;
    - los bloques, con quién los hace, sus rutas y las olas;
@@ -127,7 +127,8 @@ Crear `planificacion/README.md` (estructura, tabla de etapas vacía y el comando
 - no atarse a una fase concreta ("Eres el desarrollador de un bloque del proyecto", no "de la fase 1");
 - remitir a "la parte del plan que va copiada en tu tarea" y no a un archivo de plan;
 - decir qué pruebas corre el implementador: solo las de sus archivos, no la suite completa (skill `ciclo-verificado`, sección 2), y con cuántos procesos corre la suite si es pesada;
-- repetir las trampas del stack que ya costaron tiempo, como imports o comandos que fallan.
+- repetir las trampas del stack que ya costaron tiempo, como imports o comandos que fallan;
+- si el proyecto tiene `GLOSARIO.md`, pedir que los nombres del código y los textos usen sus términos (skill `interrogar`).
 
 Si cambia, anotarlo en el reporte de la etapa.
 

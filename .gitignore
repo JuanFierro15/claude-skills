@@ -3,5 +3,6 @@
 !/.gitignore
 !/ciclo-verificado/
 !/planificacion-por-etapas/
+!/interrogar/
 /ciclo-verificado/estado/
 *.bak*
