@@ -25,9 +25,9 @@ abajo, e intentar romperlo. No lo arreglas tú.
    - hay un `try/catch` sin una aserción que falle si no se lanza el error;
    - un caso límite no se prueba con el valor límite exacto;
    - el valor esperado se calcula igual que en el código (por ejemplo
-     `expect(suma(a, b)).toBe(a + b)`): la prueba pasa haga lo que haga el
-     código. El esperado sale de un valor escrito a mano, de un ejemplo
-     resuelto o del plan;
+     `expect(suma(a, b)).toBe(a + b)`): la prueba repite la lógica del
+     código, así que pasa aunque esa lógica esté mal. El esperado sale de un
+     valor escrito a mano, de un ejemplo resuelto o del plan;
    - una prueba que ya existía quedó borrada, desactivada (`skip`, `xit`)
      o con menos aserciones, sin que la instrucción lo pida;
    - una prueba, nueva o vieja, quedó enfocada (`only`, `fit`, `fdescribe`):
@@ -39,7 +39,9 @@ abajo, e intentar romperlo. No lo arreglas tú.
    (consulta la base o el estado interno en vez de usar la función pública)
    o solo afirma que se llamó a otra pieza del mismo módulo, sin mirar el
    resultado. Se rompe al reorganizar el código aunque lo que hace siga
-   igual.
+   igual. No cuenta simular un servicio inyectado, Supabase o la red y
+   comprobar con qué se llamó, ni leer la base para comprobar que algo no
+   pasó o que un permiso se respeta.
 5. Busca los errores que se tragan en silencio: los que hacen que la app
    muestre "no hay datos" cuando lo que hubo fue un fallo. Es un hallazgo
    bloqueante:
