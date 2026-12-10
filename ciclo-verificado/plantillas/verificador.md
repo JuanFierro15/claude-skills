@@ -24,11 +24,22 @@ abajo, e intentar romperlo. No lo arreglas tú.
      ejemplo un `toThrow()` o `rejects.toThrow()` a secas;
    - hay un `try/catch` sin una aserción que falle si no se lanza el error;
    - un caso límite no se prueba con el valor límite exacto;
+   - el valor esperado se calcula igual que en el código (por ejemplo
+     `expect(suma(a, b)).toBe(a + b)`): la prueba pasa haga lo que haga el
+     código. El esperado sale de un valor escrito a mano, de un ejemplo
+     resuelto o del plan;
    - una prueba que ya existía quedó borrada, desactivada (`skip`, `xit`)
      o con menos aserciones, sin que la instrucción lo pida;
    - una prueba, nueva o vieja, quedó enfocada (`only`, `fit`, `fdescribe`):
      apaga el resto de la suite. Revisa `git status` y `git diff HEAD` de
      todo el bloque, incluidos los archivos nuevos.
+
+   Es un detalle (no bloqueante) una prueba que depende de cómo está hecho
+   el código por dentro y no de lo que hace: comprueba por un costado
+   (consulta la base o el estado interno en vez de usar la función pública)
+   o solo afirma que se llamó a otra pieza del mismo módulo, sin mirar el
+   resultado. Se rompe al reorganizar el código aunque lo que hace siga
+   igual.
 5. Busca los errores que se tragan en silencio: los que hacen que la app
    muestre "no hay datos" cuando lo que hubo fue un fallo. Es un hallazgo
    bloqueante:
