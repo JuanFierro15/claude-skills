@@ -411,6 +411,7 @@ describe('V-C3/C7 reserva durante el ciclo', () => {
       'accesosTemporal',
       'accesosNegados',
       'accesosVariable',
+      'turnosSinAuditar',
       'procesosCerrados',
       'cupoNan',
       'senalesDebilitamiento',
