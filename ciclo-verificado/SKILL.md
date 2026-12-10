@@ -834,6 +834,8 @@ bloque y los controles:
    - los errores que se tragan en silencio en esos puntos de conexión (la
      regla 5 de `plantillas/verificador.md`), y los llamadores sin pruebas
      que anotó el plan (sección 1, criterio de regresión);
+   - lo que el plan no pide: abstracciones, parámetros, opciones o capas
+     para casos que no existen. Se quitan, salvo que el plan los justifique;
    - lo que ningún criterio cubría.
 3. Decidir si las pruebas del verificador se quedan en el repositorio (van en
    el commit del bloque) o se borran.
