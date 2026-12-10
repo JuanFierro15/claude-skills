@@ -1,28 +1,35 @@
 ---
 name: depurar
-description: "Usar para encontrar la causa de un bug, de una prueba que falla o de algo que se volvió lento, en cualquier proyecto de Juan: arma primero un comando que falla con ese bug, lo reduce, prueba hipótesis y entrega la causa con la prueba de regresión propuesta, sin dejar cambios en el repositorio."
+description: "Usar para encontrar la causa de un bug, de una prueba que falla o de algo que se volvió lento, en cualquier proyecto de Juan: arma primero un comando que falla con ese bug, lo reduce, prueba hipótesis y entrega la causa con la prueba de regresión propuesta, en un worktree temporal que no toca el checkout."
 ---
 
 # Depurar
 
 Adaptada de la skill `diagnosing-bugs` de Matt Pocock
-(github.com/mattpocock/skills, licencia MIT).
+(github.com/mattpocock/skills, licencia MIT: ver [LICENCIA-ORIGEN.md](LICENCIA-ORIGEN.md)).
 
 Busca la causa; el arreglo lo hace otro. Según el `CLAUDE.md` global, depura
 Sonnet `high` (Opus, si se resiste) y el arreglo va como bloque del ciclo
 verificado. Esta skill entrega lo que ese bloque necesita.
 
-## Durante todo el trabajo
+## Dónde se trabaja
 
-- El repositorio queda como estaba: anotar `git rev-parse HEAD` y
-  `git status --short` al empezar y compararlos al terminar. Sin commits.
-- Lo que se arma para depurar (scripts, copias de datos, capturas) va fuera
-  del repositorio: en `planificacion/etapas/<n>/revision/depurar-<bug>/` si el
-  proyecto tiene `planificacion/`; si no, en el temporal del sistema.
-- Los logs que se agregan al código llevan la marca `[DEBUG-xxxx]` (cuatro
-  caracteres al azar, la misma en todos), para encontrarlos con un `grep`.
-- En todo lo que se muestra, los secretos van como `<REDACTADO>`. Las claves
+- Todo se hace en un worktree temporal sin rama, sacado del `HEAD` actual:
+  `git worktree add --detach <repo>-worktrees/depurar-<bug> HEAD`, con las
+  dependencias como dice "Worktrees para paralelizar" del `CLAUDE.md` global.
+  Ahí van los logs, las pruebas de paso y `git bisect`. El checkout del
+  proyecto y sus cambios sin commit no se tocan.
+- Si el bug solo aparece con cambios sin commit del checkout, se llevan al
+  worktree con `git diff HEAD` y `git apply`.
+- Lo que se conserva (el comando rojo, scripts y capturas) va en
+  `planificacion/etapas/<n>/revision/depurar-<bug>/`, de la etapa en curso;
+  las copias de datos reales, en `planificacion/datos/`. Sin
+  `planificacion/` o sin etapa, en el temporal del sistema.
+- Los secretos van como `<REDACTADO>` en lo que se muestra y en lo que se
+  guarda (las capturas, sin tokens ni cabeceras de autorización). Las claves
   se leen del entorno; `.env` no se abre.
+- Con datos reales, toda escritura bloqueada, en cualquier forma de las de
+  abajo.
 - Los comandos largos van con `con-limite` ("Procesos colgados" del
   `CLAUDE.md` global).
 
@@ -39,16 +46,13 @@ Formas de armarlo, en este orden:
 2. Un script con `curl` o `fetch` contra el servidor de desarrollo.
 3. Un escenario sin ventana (Playwright) que navega la app real y revisa la
    pantalla, la consola o la red.
-4. Una consulta o un RPC con datos de prueba, o con datos reales y toda
-   escritura bloqueada.
+4. Una consulta o un RPC contra la base.
 5. Repetir una captura: guardar en disco una petición o un evento real y
    pasarlo por el código aislado.
 6. Un arnés mínimo: una parte del sistema, con lo demás simulado, que llama
    una sola función.
 7. Comparar dos versiones o dos configuraciones con la misma entrada, o
    `git bisect run` si el bug apareció entre dos commits conocidos.
-8. Si solo una persona puede reproducirlo (en el celular), pedirle a Juan
-   pasos numerados y qué copiar de vuelta.
 
 Después, afinarlo: más rápido (menos preparación, solo la prueba que importa),
 más preciso (que afirme el síntoma exacto, no "no se cayó") y que dé siempre
@@ -58,9 +62,11 @@ Un bug intermitente se trabaja subiendo la tasa de fallo: repetirlo 100 veces,
 en paralelo o con más carga. Uno que falla la mitad de las veces se puede
 depurar; uno que falla el 1 %, todavía no.
 
-Si no se puede armar, decirlo con lo que se intentó y pedir acceso al entorno
-donde pasa, una captura (log, HAR, video con la hora) o permiso para
-instrumentar.
+Si no se puede armar, o si solo se reproduce a mano (en el celular), se
+termina ahí con un reporte: lo que se intentó, y lo que hace falta de Juan
+(acceso al entorno donde pasa, una captura como un log, un HAR o un video con
+la hora, o los pasos numerados para reproducirlo y qué copiar de vuelta). Con
+eso se vuelve a empezar.
 
 **Listo cuando** hay un solo comando, ya corrido al menos una vez y con su
 salida a la vista, que:
@@ -96,30 +102,34 @@ sabe algo que la reordena. En `claude -p`, la lista va al reporte y se sigue.
 
 Cada prueba apunta a una predicción del paso 3 y cambia una sola cosa a la
 vez. Primero el depurador o una consola (un punto de parada vale más que diez
-logs); si no, logs marcados en los bordes que separan una hipótesis de otra.
+logs); si no, logs en los bordes que separan una hipótesis de otra.
 
 Si el bug es de lentitud: medir primero contra una línea base (tiempos,
 perfilador, plan de la consulta) y después buscar dónde cambió.
 
 ## 5. Entregar
 
-Antes de entregar: el `grep` de la marca `[DEBUG-` no encuentra nada, lo que
-se armó dentro del repositorio está borrado, y `HEAD` y `git status` están
-iguales que al empezar.
+Antes de entregar:
+
+- el comando rojo (y la prueba que lo forma, si vive en el repo) está copiado
+  en la carpeta de `revision/`, con lo que hace falta para volver a correrlo;
+- los servidores que se levantaron están cerrados;
+- el worktree está quitado: primero el junction de las dependencias con
+  `cmd //c rmdir`, después `git worktree remove --force`;
+- el checkout del proyecto tiene el mismo `HEAD` que al empezar.
 
 El reporte lleva:
 
 - la causa, con la evidencia que la confirma (qué predijo la hipótesis y qué
   salió);
-- el comando rojo y el caso reducido;
+- el comando rojo, cómo volver a correrlo y el caso reducido;
 - las hipótesis descartadas, con el motivo;
-- la prueba de regresión propuesta: en qué archivo, qué hace y por qué desde
-  ahí llega al bug como pasa de verdad. Si no hay un lugar así (la única
-  prueba posible es demasiado superficial para el bug), se dice: es un
-  hallazgo sobre el diseño;
+- la prueba de regresión propuesta, con datos inventados (ni datos reales ni
+  rutas de esta máquina): en qué archivo, qué hace y por qué desde ahí llega
+  al bug como pasa de verdad. Si no hay un lugar así (la única prueba posible
+  es demasiado superficial para el bug), se dice: es un hallazgo sobre el
+  diseño;
 - el arreglo sugerido, sin aplicar.
 
-Con eso, el orquestador arma el bloque del arreglo: la prueba de regresión se
-escribe primero, y "falla sin el arreglo y pasa con él" es su criterio
-(`ciclo-verificado`, criterio de mutación). La hipótesis que resultó cierta va
-en el texto del PR.
+Con eso, el orquestador arma el bloque del arreglo (`ciclo-verificado`,
+"Cuándo se usa"). La hipótesis que resultó cierta va en el texto del PR.
