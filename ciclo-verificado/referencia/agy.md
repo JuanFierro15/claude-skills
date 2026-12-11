@@ -1,0 +1,219 @@
+# Ciclo verificado: bloques con agy
+
+Anexo de [../SKILL.md](../SKILL.md). Gemini no está en el ciclo de Juan: su
+cuota es para revisar PR. El motor `agy` sigue en el script para quien no
+tiene NaN (Miguel) o si Juan lo pide.
+
+## El par sin NaN
+
+Quien lanza no tiene NaN si no existe `estado/cupo-nan.json` en la skill. Su
+par es agy implementando y Sonnet de Claude Code verificando:
+
+| Bloque | Implementa (agy) | Verifica (Claude Code) | Respaldo, sin presupuesto de Gemini |
+|---|---|---|---|
+| Mecánico | `gemini-4-hydrogen-medium` | Sonnet `medium` | Sonnet `medium` implementa, Opus `medium` verifica |
+| Normal | `gemini-4-hydrogen-high` | Sonnet `high` | Sonnet `high` implementa, Opus `high` verifica |
+| Delicado | `gemini-4-neon-high` | Sonnet `high` | Sonnet `high` implementa, Opus `high` verifica |
+
+- En `ciclo.json`, el implementador va como `{ "motor": "agy",
+  "modelo": "gemini-4-hydrogen-high" }` y el verificador como
+  `{ "motor": "claude", "modelo": "sonnet", "effort": "high" }`.
+- Con `respaldo`, el script aplica el presupuesto diario de Gemini, no el
+  cupo de NaN.
+- Si el agy de quien lanza no corre en turbo (`always-proceed`), todo bloque
+  lleva `permisosAgy`.
+- Un bloque armado con OpenCode por error no se rompe: el script no puede
+  leer el cupo de NaN y corre el bloque entero con el respaldo. Pero gasta
+  solo Claude, y nada de Gemini.
+- El script lanza agy con `--mode accept-edits` y el modelo fijado. Nunca
+  `--dangerously-skip-permissions` sin que Juan lo autorice.
+
+### Escalones cuando no converge
+
+| Implementaba | Siguiente par |
+|---|---|
+| Hydrogen `medium` | Hydrogen `high` con Sonnet `high` |
+| Hydrogen `high` | Neon `high` con Sonnet `high` |
+| Neon `high` | Opus `high` implementa y Sonnet `high` verifica, en Claude Code |
+
+Un escalón con agy vuelve a pasar por el presupuesto de Gemini; si no
+alcanza, el script usa el respaldo.
+
+### Revisión del PR sin NaN
+
+El revisor del PR es distinto del que implementó (Hydrogen, Neon o Sonnet) y
+del que verificó (Sonnet u Opus). Sin NaN, Carbon sale de la reserva que el
+presupuesto diario deja para revisar PR (`reservaRevision`). Sonnet no revisa
+un PR con bloques que implementó o verificó: ese espera a Carbon (regla 4 de
+"Ramas, pruebas y servidores" del `CLAUDE.md` global).
+
+## Campos de `ciclo.json` que solo valen con agy
+
+| Campo | Obligatorio | Qué es |
+|---|---|---|
+| `reservaRevision` | no (0.15) | Solo si el par principal usa agy: fracción de la semanal de Gemini (mayor que 0 y menor que 1) reservada para revisar PR |
+| `costoEstimadoBloque` | no (0.02) | Solo si el par principal usa agy: fracción de la semanal de Gemini (mayor que 0 y menor que 1) que se estima que gasta el bloque |
+| `cuotaMinima` | no (0.1) | Fracción de cuota de agy (mayor que 0 y menor que 1) por debajo de la cual el script no lanza un turno de agy |
+| `esperaCuotaMaxMinutos` | no (300) | Cuánto espera, como máximo, a que se renueve la cuota de 5 h antes de escalar `SIN_CUOTA` |
+| `permisosAgy` | no (sin lista) | Ruta al JSON con los comandos que agy puede correr en el bloque. Relativa a la carpeta del bloque, o absoluta |
+
+## Presupuesto diario de Gemini
+
+Con `respaldo` y un par principal con agy, el script aplica el presupuesto
+diario de Gemini = (lo que queda de la semanal − `reservaRevision`) ÷ días que
+faltan para que se renueve:
+
+- Suma lo gastado hoy, lo que reservaron los bloques en curso y
+  `costoEstimadoBloque`. Si no alcanza, corre el bloque entero con el
+  respaldo; si alcanza, deja su reserva hasta terminar, para que los bloques
+  en paralelo no se pasen entre todos.
+- `node scripts/ciclo.mjs --presupuesto [--costo <fracción>]` también muestra
+  ese presupuesto, lo reservado y los bloques en curso.
+
+Lo que hace el script:
+
+- Elige el par con la primera lectura de `agy usage`. Usa el respaldo si la
+  cuota de 5 h está bajo `cuotaMinima`, si la semanal está dentro de
+  `reservaRevision` o si lo gastado hoy, más lo reservado por los bloques en
+  curso, más `costoEstimadoBloque` llega al presupuesto del día. Si `agy
+  usage` falla, usa el par principal.
+- Lo que quedaba al empezar el día y las reservas se guardan en
+  `estado/cuota-gemini.json` (o en la ruta de `CICLO_ESTADO_CUOTA`). Se leen
+  y escriben bajo el candado `<estado>.lock`: si no lo logra en 30 s, evalúa
+  sin reservas y lo anota en el log. Un candado de más de 10 s se da por
+  abandonado.
+- Con el par principal anota su reserva (`bloque`, `pid`, `inicioMs`,
+  `fraccion`) y la quita al terminar, salga como salga. Las reservas de
+  procesos que ya no existen o de más de 24 h se descartan.
+- Antes de cada turno de agy lee `agy usage`: si la cuota semanal del grupo
+  del modelo está por debajo de `cuotaMinima`, escala `SIN_CUOTA`; si lo que
+  está bajo es la de 5 h, espera a que se renueve (hasta
+  `esperaCuotaMaxMinutos`). Si `agy usage` falla, sigue sin revisar.
+
+En `resultado.json`:
+
+- `cuotaGemini`: `{ inicio, fin }`, cada uno `{ semanal, cincoHoras }` con la
+  fracción que quedaba (`null` si no se pudo leer o si el par principal no
+  usa agy; con el respaldo se sigue leyendo, aunque no corra ningún turno de
+  agy).
+- `presupuestoGemini`: `{ presupuestoDia, gastadoHoy, reservado,
+  costoEstimado, disponible, motivo }` con lo que decidió el par, o `null` si
+  no se evaluó (sin `respaldo`, o el par principal no usa agy).
+- `permisosAgy`: la ruta resuelta del archivo, o `null` sin él.
+
+`SIN_CUOTA` de agy: el `motivo` dice cuándo se renueva. Todos los Gemini
+comparten cuota, así que pasar a otro Gemini no sirve: relanzar con el
+respaldo.
+
+Límites:
+
+- El presupuesto se decide una vez por bloque, con un costo estimado: un
+  bloque que gasta más que `costoEstimadoBloque` puede pasar el presupuesto
+  del día. Mientras un bloque corre, lo que ya gastó cuenta dos veces (en lo
+  gastado hoy y en su reserva); el error va hacia el lado de usar Claude.
+- Si Gemini se usa fuera del ciclo (Carbon, agy a mano) antes de la primera
+  lectura del día, ese gasto no cuenta para el día; por eso un hook corre
+  `--presupuesto` al abrir cada sesión.
+- Si un proceso muere con el candado tomado y dos ciclos lo encuentran
+  abandonado en el mismo instante, los dos pueden entrar a la vez. Es muy
+  improbable y lo peor que pasa es una reserva que no se cuenta.
+
+## Permisos de agy (`permisosAgy`)
+
+En `-p`, lo que agy puede correr depende de `toolPermission` en su
+`settings.json`:
+
+- Con `request-review` (el valor por defecto de agy, el que usa Miguel) solo
+  corre lo que está en `permissions.allow`. Si intenta otro comando, lo niega
+  y cancela el turno entero.
+- Con `always-proceed` (el que tiene Juan) corre todo sin preguntar, salvo lo
+  que bloquea su lista `deny` global.
+
+`permisosAgy` le da al bloque su propia lista sin tocar la global. El script
+valida el archivo, escribe `logs/agy-settings.json` antes de cada turno de agy
+(así un agente no puede cambiar su lista entre turnos) y se lo pasa con
+`--settings`, que solo vale para esa sesión. Toda llamada `-p` de agy
+(implementador o verificador, también al retomar) lo lleva; `agy usage`
+nunca.
+
+- `toolPermission` queda en `request-review` (o en `strict`, si el archivo lo
+  pide), aunque la configuración global tenga `always-proceed`.
+- El `allow` de la sesión reemplaza al global: lo que el bloque necesita tiene
+  que estar en su lista.
+- Las `deny` globales siguen activas. Por eso el archivo solo acepta
+  `permissions.allow` y `toolPermission`: un `deny` reemplazaría el del
+  usuario.
+- Una regla `deny` se escribe `command(regex:(?is).*<comando>.*)`, para que
+  encuentre el comando en cualquier parte, sin importar mayúsculas
+  (PowerShell no las distingue) y también en un comando de varias líneas
+  (`(?i)` solo no cruza el salto de línea). Una `deny` gana sobre un `allow`
+  exacto. En turbo, una `deny` no cancela el turno ni aparece en
+  `denied_actions`: agy recibe el error ("Matches user-configured deny
+  rule") y sigue.
+- Una regla nueva se prueba con agy real antes de dejarla puesta.
+
+Cuándo se usa:
+
+- Si el agy de quien lanza no tiene `always-proceed`, lo necesita todo bloque
+  con agy.
+- Con `always-proceed` es opcional: sirve para correr restringido un bloque de
+  alto riesgo.
+
+Cómo armar la lista:
+
+- Se deriva del proyecto antes de lanzar: los scripts del manifiesto
+  (`package.json` u otro), el runner de pruebas, `comandoPrueba`, los comandos
+  que piden los criterios y los de lectura (`git status`, `git diff`, `rg`,
+  `Get-Content`...). Antes de lanzar, revisar que la lista los cubra.
+- Cada regla es `command(<comando exacto>)` o `command(regex:<expresión>)`.
+  La expresión tiene que cubrir el comando entero.
+- **La cola de una regex es una lista de caracteres permitidos, nunca `.*`.**
+  Con `command(regex:hostname.*)`, agy corrió `hostname; whoami`. Con
+  `[^;&|]*` bloqueó el `;`, pero corrió `echo $(whoami)`. La cola segura es
+  `[\w ./:=,+'*-]*`: letras, números, espacios y `. / : = , + ' * -`, sin
+  `$`, comillas dobles, paréntesis ni separadores.
+- **La cola va separada del comando por un espacio:**
+  `<comando>( [\w ./:=,+'*-]*)?`. Pegada al comando, la regla lo deja abierto
+  como prefijo: `npx(\.cmd)? eslint[\w ./:=,+'*-]*` acepta `npx eslint-otro`
+  (un paquete cualquiera), `git diff...` acepta `git difftool` y
+  `npm run build...` acepta `npm run build-prod`. Con el espacio, esos se
+  niegan y `npx eslint src/` sigue permitido.
+- Para compartirla entre los bloques de un proyecto, va en
+  `planificacion/comun/agy-permisos.json` y cada `ciclo.json` la apunta con
+  `"permisosAgy": "../../../../comun/agy-permisos.json"`. Un bloque que
+  necesita comandos que los demás no usan lleva su propio
+  `agy-permisos.json` junto a `ciclo.json`.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "command(regex:npm(\\.cmd)? (test|run (lint|build|test:unit))( [\\w ./:=,+'*-]*)?)",
+      "command(regex:npx(\\.cmd)? (tsc|eslint|prettier|playwright test)( [\\w ./:=,+'*-]*)?)",
+      "command(regex:git (status|diff|log|show|ls-files|rev-parse|grep)( [\\w ./:=,+'*-]*)?)",
+      "command(regex:(rg|ls|cat|head|tail|wc|pwd)( [\\w ./:=,+'*-]*)?)",
+      "command(regex:(Get-Content|Get-ChildItem|Select-String|Test-Path)( [\\w ./:=,+'*-]*)?)"
+    ]
+  }
+}
+```
+
+Si agy niega algo, `consumo[].accionesNegadas` lo registra, el log de
+progreso lo anota y el ciclo escala `PERMISO_NEGADO`: agy canceló el turno en
+ese punto, aunque respondió `status: SUCCESS` sin texto. La lista es la de
+`permisosAgy` o, sin ese campo, la del `settings.json` global de quien lanza,
+si tiene `request-review` o `strict`. El `motivo` dice el rol, la ronda,
+cuántas acciones y sus nombres; el log del turno en `logs/` muestra qué
+intentaba. Si el comando es legítimo, agregarlo a la lista y relanzar con un
+`retoma.md` (el trabajo hecho sigue en el árbol). Si no lo es, revisar la
+instrucción.
+
+## El agy de Juan
+
+- Corre en turbo (`toolPermission: always-proceed`, en
+  `~/.gemini/antigravity-cli/settings.json`) con una lista `deny` global que
+  bloquea `git push`, `git reset --hard`, `git clean` y los borrados
+  recursivos. Juan no usa agy sin Claude, así que no importa que también lo
+  bloquee en la terminal.
+- Hoy solo se usa para que Carbon revise PR (regla 4 del `CLAUDE.md`
+  global).
