@@ -86,7 +86,7 @@ describe('verificador B1: eventosDesdeSesionClaude', () => {
     assert.deepEqual(auditar(eventosDesdeSesionClaude(lineas, { repo }).eventos, repo), []);
   });
 
-  test('C4: tres Bash en un mismo mensaje usan la carpeta de antes; el mensaje siguiente usa la nueva', (t) => {
+  test('C4: tres Bash en un mismo mensaje encadenan la carpeta; el mensaje siguiente sigue con la ultima', (t) => {
     const { base, repo } = carpeta(t);
     const mensaje = j({
       type: 'assistant',
@@ -103,8 +103,8 @@ describe('verificador B1: eventosDesdeSesionClaude', () => {
     const lineas = [mensaje, res('m1', { cwd: base }), res('m2', { cwd: base }), res('m3', { cwd: base }),
       uso('m4', 'Bash', { command: 'cat z.txt' }), res('m4', { cwd: base })];
     const r = eventosDesdeSesionClaude(lineas, { repo });
-    assert.deepEqual(r.eventos.map((e) => e.part.state.input.workdir), [repo, repo, repo, base]);
-    assert.deepEqual(auditar(r.eventos, repo).map((a) => a.detalle), ['cd ..', 'cat z.txt']);
+    assert.deepEqual(r.eventos.map((e) => e.part.state.input.workdir), [repo, base, base, base]);
+    assert.deepEqual(auditar(r.eventos, repo).map((a) => a.detalle), ['cd ..', 'cat x.txt', 'cat y.txt', 'cat z.txt']);
   });
 
   test('C5: reject en Bash dentro, permissionDenials en el segundo de dos, accept nada', (t) => {

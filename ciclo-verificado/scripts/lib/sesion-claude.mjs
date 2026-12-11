@@ -133,7 +133,8 @@ export function eventosDesdeSesionClaude(lineas, { repo, permissionDenials = [] 
         const nombre = typeof item.name === 'string' ? item.name : '';
         // StructuredOutput es la respuesta con --json-schema: no toca archivos ni la red.
         if (nombre === 'TodoWrite' || nombre === 'StructuredOutput') continue;
-        const traducida = traducirHerramienta(nombre, item.input, carpetaActual);
+        // El workdir de un Bash se fija al leer su tool_result, con la carpeta que dejo el anterior.
+        const traducida = traducirHerramienta(nombre, item.input, repo);
         if (traducida === null) return noDisponible(`herramienta sin auditar: ${nombre}`);
         const state = { input: traducida.input };
         const evento = { type: 'tool_use', part: { type: 'tool', tool: traducida.tool, state } };
@@ -151,8 +152,10 @@ export function eventosDesdeSesionClaude(lineas, { repo, permissionDenials = [] 
         if (llamada === undefined) continue;
         llamada.conResultado = true;
         if (rechazada) llamada.state.error = 'permission denied';
-        if (llamada.esBash && typeof linea.cwd === 'string' && linea.cwd.length > 0) {
-          carpetaActual = linea.cwd;
+        if (llamada.esBash) {
+          // Los Bash se ejecutan en serie: cada uno arranca donde dejo la terminal el anterior.
+          llamada.state.input.workdir = carpetaActual;
+          if (typeof linea.cwd === 'string' && linea.cwd.length > 0) carpetaActual = linea.cwd;
         }
       }
     }

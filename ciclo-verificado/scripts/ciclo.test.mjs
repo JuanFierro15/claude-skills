@@ -9020,7 +9020,7 @@ describe('eventosDesdeSesionClaude: traduccion y auditoria', () => {
     assert.deepEqual(res.eventos.map((e) => e.part.state.input.workdir), [repo, repo, repo]);
   });
 
-  test('C4. dos Bash del mismo mensaje usan la carpeta de antes del mensaje', (t) => {
+  test('C4. cada Bash de un mismo mensaje usa la carpeta que dejo el anterior', (t) => {
     const { base, repo } = carpetaDeSesionPrueba(t);
     const lineas = [
       {
@@ -9037,10 +9037,38 @@ describe('eventosDesdeSesionClaude: traduccion y auditoria', () => {
       resultadoClaude('m-2', { cwd: base }),
     ];
     const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
-    assert.deepEqual(res.eventos.map((e) => e.part.state.input.workdir), [repo, repo]);
+    assert.deepEqual(res.eventos.map((e) => e.part.state.input.workdir), [repo, base]);
     assert.deepEqual(
       auditarEventosClaude(res.eventos, repo).map((a) => a.detalle),
-      ['cd ..'],
+      ['cd ..', 'cat x.txt'],
+    );
+  });
+
+  test('C4. cd sub en un paso previo y cd .. con cat ../otro/secreto.txt en un mismo mensaje: el cat sale fuera', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const sub = path.join(repo, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    const lineas = [
+      usoClaude('cd-sub', 'Bash', { command: 'cd sub' }),
+      resultadoClaude('cd-sub', { cwd: sub }),
+      {
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'm-1', name: 'Bash', input: { command: 'cd ..' } },
+            { type: 'tool_use', id: 'm-2', name: 'Bash', input: { command: 'cat ../otro/secreto.txt' } },
+          ],
+        },
+      },
+      resultadoClaude('m-1', { cwd: repo }),
+      resultadoClaude('m-2', { cwd: repo }),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.deepEqual(res.eventos.map((e) => e.part.state.input.workdir), [repo, sub, repo]);
+    assert.deepEqual(
+      auditarEventosClaude(res.eventos, repo).map((a) => [a.detalle, a.clase]),
+      [['cat ../otro/secreto.txt', 'fuera']],
     );
   });
 
