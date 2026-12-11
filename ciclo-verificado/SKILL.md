@@ -365,9 +365,9 @@ devuelve un veredicto válido tras un reintento.
 `criterios` (con evidencia), `detalles` (hallazgos no bloqueantes),
 `hallazgosPendientes`, los archivos que cambió cada agente, la prueba final,
 los ids de conversación y los campos de gasto y de los controles (todos
-descritos en [referencia/script.md](referencia/script.md)). Leer siempre,
-aunque el bloque haya aprobado, `accesosFuera` y `senalesDebilitamiento`, y
-`procesosCerrados` cuando haga falta:
+descritos en [referencia/script.md](referencia/script.md)). Aunque el bloque
+haya aprobado, leer siempre `accesosFuera` y `senalesDebilitamiento`;
+`procesosCerrados`, solo si algo de otra tarea se cayó:
 
 - `accesosFuera`, empezando por las escrituras: un acceso a otro repositorio
   o a la web merece una mirada al diff, y lo que se encuentre se anota en el
