@@ -60,7 +60,7 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    - los PR en que se parte la etapa, uno por tema y chicos para que la revisión de cada uno salga barata, con los bloques y los commits de cada uno;
    - una sección "Por aprobar".
 
-   **Una rama por PR:** antes del primer cambio, crear la rama de cada PR del plan desde `main` (reglas 1 y 5 de "Ramas, pruebas y servidores" del `CLAUDE.md` global). Si un PR depende de otro, su rama sale de la del anterior. Anotarlas en el plan. Cada PR se revisa y se fusiona según la regla 4.
+   **Una rama por PR:** antes del primer cambio, crear la rama de cada PR del plan desde `main` (reglas 1 y 5 de "Ramas, pruebas y servidores" del `CLAUDE.md` global). Si un PR depende de otro, su rama sale de la del anterior. Anotarlas en el plan. Nunca se escribe sobre `main`; si Juan pide trabajar directo sobre `main`, aconsejarle que no. Cada PR se revisa y se fusiona según la regla 4.
 
    **Verificación que intenta romper el código:** la sección de verificación lista, además del caso feliz, los casos de la regla 2 de "Ramas, pruebas y servidores" (valores límite, el segundo y el último elemento, repetir la acción, fallos de red, datos de otro usuario y otro rol), y las pruebas unitarias, la revisión en la app y las pruebas manuales los cubren.
 
@@ -80,9 +80,9 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
 4. **Lanzar el ciclo** como dice la skill `ciclo-verificado` (sección 3): en segundo plano, un proceso por bloque, con `con-limite`. Los ciclos de una misma ola van en paralelo según la memoria libre, y sobre el mismo repositorio cada uno en su worktree.
 5. **Revisar el resultado del ciclo.** Leer `resultado.json` de cada bloque, no el diff de cada ronda, y actuar como dice la skill `ciclo-verificado` (sección 5). Antes de relanzar un bloque, guardar su `resultado.json` como `resultado-intento<N>.json` (1 la primera vez, 2 la segunda): el ciclo nuevo lo pisa, y con él el consumo del intento.
 6. **Cerrar.**
-   - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado, como dice "Ejecutar pruebas" del `CLAUDE.md` global.
+   - Fusionar los worktrees si los hubo y correr pruebas, lint y build del proyecto sobre el resultado, como dice "Ejecutar pruebas" del `CLAUDE.md` global. Sin `~/.claude/herramientas/procesos` (`con-limite`), las pruebas se lanzan directo.
    - Revisión dirigida (skill `ciclo-verificado`, sección 6). Probar en la app real cuando el cambio es visual.
-   - Hacer los commits como diga el plan y push de cada rama, con su PR. Si el PR resuelve una issue, lleva `Closes #N` ("Reglas generales" del `CLAUDE.md` global).
+   - Hacer los commits como diga el plan, sin trailers ni atribución a IA, y push de cada rama, con su PR. Si el PR resuelve una issue, lleva `Closes #N` ("Reglas generales" del `CLAUDE.md` global).
    - El texto del PR termina con una sección "Riesgo al fusionar": si se deshace con un revert o no (una migración, un cambio en datos guardados o en un contrato que otros ya usan no se deshacen solos) y qué toca (el radio de impacto que da `codegraph_explore` de lo que cambió; sin índice, los llamadores con `grep`).
    - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar. Antes de las métricas va una sección "Escapes": cada error que pasó el ciclo y encontró alguien después (la revisión dirigida, la revisión sin ventana, el revisor del PR o Juan), con quién lo encontró, el tipo y la regla que lo cubre; si no hubo, se dice. Cada escape se copia el mismo día en `~/.claude/referencias/escapes-del-ciclo.md` (skill `ciclo-verificado`, "Métricas y escapes"). Cierra con una sección "Métricas del ciclo", para comparar etapas y decidir ajustes al flujo:
      - por bloque: la tabla, el resumen y la tabla por modelo que escribe `node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" --metricas planificacion/etapas/<NN-nombre>/bloques` (el par, las rondas, los intentos, los tokens, el costo y la duración; un bloque relanzado suma sus `resultado-intento<N>.json`). Un bloque que escaló y resolvió el coordinador se anota debajo de la tabla, con lo que hizo;
@@ -90,7 +90,7 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
    - Cerrar la fila de la etapa en el README.
 7. **Reglas que cambian en la sesión:**
    - Si son del proyecto, se corrigen en su `CLAUDE.md`, `GEMINI.md`, `comun/base.md` y README a la vez, y se anotan en el reporte.
-   - Si son globales (modelos, cuotas, cómo se lanza un bloque), se corrigen solo en el lugar donde vive la regla: el `CLAUDE.md` global o la skill que la tiene, y el `GEMINI.md` global si es de las que usa quien revisa el PR. Los archivos del proyecto no se tocan, porque solo remiten a ellas. La fecha y el porqué van al historial (`~/.claude/referencias/` o el `HISTORIAL.md` de la skill).
+   - Si son globales (modelos, cuotas, cómo se lanza un bloque), se corrigen solo en el lugar donde vive la regla: el `CLAUDE.md` global o la skill que la tiene, y el `GEMINI.md` global si también la tiene. Los archivos del proyecto no se tocan, porque solo remiten a ellas. La fecha y el porqué van al historial (`~/.claude/referencias/` o el `HISTORIAL.md` de la skill).
    - Las reglas de calidad sí se copian en `comun/base.md`, porque los compañeros no tienen el `CLAUDE.md` global.
 
 ## Mantener el README corto
