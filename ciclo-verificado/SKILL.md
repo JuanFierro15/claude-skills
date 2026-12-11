@@ -389,9 +389,9 @@ si algo de otra tarea se cayó:
   `menosAserciones` o `configuracion` que no pida la instrucción se revisa en
   el diff antes del PR.
 - `procesosCerrados`: si algo de otra tarea se cayó durante el ciclo, mirar
-  aquí. El cierre reconoce a los descendientes por su PID, y si Windows
-  reutiliza el PID de un padre que el observador no alcanzó a ver, puede
-  cerrar un proceso de otra tarea (issue #11).
+  aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
+  cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
+  quedar vivo un proceso del turno, pero no se cierra uno de otra tarea.
 
 Según el estado:
 
