@@ -19,6 +19,6 @@ la fecha, el motivo y la medición.
 - **Poda del 10-12-2026:** la revisión del PR, `Closes #N`, cómo se lanzan las
   pruebas y los detalles de lanzar el ciclo quedaron en un solo lugar (el
   `CLAUDE.md` global o la skill `ciclo-verificado`); aquí quedan punteros. No
-  cambió ninguna regla, salvo quitar `/usage`. El paso 7 ahora dice que una
+  cambió ninguna regla, salvo quitar `/usage` y el paso 7, que ahora dice que una
   regla global se corrige solo donde vive (antes: en el `CLAUDE.md`, el
   `GEMINI.md` y la skill a la vez), con su fecha y su porqué en el historial.
