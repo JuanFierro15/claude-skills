@@ -204,8 +204,8 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
     bloque no van en `permitidos` (si el bloque las toca, escala
     `FUERA_DE_PERMITIDOS`); la prueba propia de lo que cambia sí puede ir,
     como dice la sección 2.
-  - Si dice "no tests found", el plan lo anota como riesgo y la revisión
-    dirigida (sección 6) mira esos llamadores. Si hace falta una prueba
+  - Si dice "no tests found", el plan lo anota como riesgo y el revisor
+    del PR (sección 6, paso 4) mira esos llamadores. Si hace falta una prueba
     nueva, va como criterio del bloque.
   - Sin `.codegraph/` en el proyecto, los llamadores se buscan con `grep`.
 - Un bloque que cambia algo con estado (un servicio con caché, una carga que
