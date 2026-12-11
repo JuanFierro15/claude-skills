@@ -60,13 +60,13 @@ Anexos, que se leen solo cuando hacen falta:
 |---|---|---|
 | Mecánico: docs, CSS, textos, config, cambios con receta exacta | `nan/deepseek-v4-flash#high` implementa, `nan/glm5.3-flash#high` verifica | Sonnet `medium` implementa, Opus `medium` verifica |
 | Normal: implementar y escribir pruebas | igual | Sonnet `high` implementa, Opus `high` verifica |
-| Delicado: alto riesgo o lógica enredada | igual | Sonnet `high` implementa, Opus `high` verifica |
+| Delicado: alto riesgo o lógica enredada (ver el `CLAUDE.md` global) | igual | Sonnet `high` implementa, Opus `high` verifica |
 
 - Implementador y verificador son siempre modelos distintos; el script
   rechaza un par con el mismo motor y modelo. En el respaldo son de la misma
   familia, y el revisor del PR es de otra (sección 6).
-- Implementa DeepSeek y verifica GLM (decisión de Juan): lo que más pesa es
-  que el bloque salga, y así cada uno gasta su cupo en proporción a su
+- Implementa DeepSeek y verifica GLM, aunque DeepSeek sea el más capaz de
+  los dos (decisión de Juan): lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en proporción a su
   tamaño. Detrás siguen la revisión dirigida y la revisión del PR.
 - Gemini no está en el ciclo de Juan: su cuota es para revisar PR (decisión
   de Juan). El motor `agy` sigue en el script para quien no tiene NaN:
@@ -75,7 +75,7 @@ Anexos, que se leen solo cuando hacen falta:
   con la caché incluida, y se renueva el día 6 de cada mes a las 19:33 UTC.
   Sin límite diario (decisión de Juan). Todo bloque lleva `respaldo` en
   `ciclo.json`: el script consulta el uso de NaN al empezar el bloque y lo
-  corre entero con el respaldo si a un modelo del par le queda menos del 5 %
+  corre entero con el respaldo solo si a un modelo del par le queda menos del 5 %
   de su cupo, o si no pudo leerlo. Sin `respaldo`, corre con el par principal
   aunque no haya cupo (el log lo dice).
   - `node scripts/ciclo.mjs --presupuesto` muestra el cupo de cada modelo
@@ -93,14 +93,15 @@ Anexos, que se leen solo cuando hacen falta:
   existe `estado/cupo-nan.json` en esta skill. Su par es agy implementando y
   Sonnet verificando: [referencia/agy.md](referencia/agy.md).
 - **Lo que cuesta un bloque en NaN** es casi todo contexto reenviado (pasos
-  × contexto). Por eso el `AGENTS.md` de OpenCode
+  × contexto); la salida y el razonamiento no llegan al 1 %. Por eso el `AGENTS.md` de OpenCode
   (`~/.config/opencode/AGENTS.md`) pide mandar las pruebas a un archivo, leer
   el resumen y las fallas, y leer los archivos grandes por rangos, y
   `opencode.jsonc` corta en 16 KB la salida de cada herramienta.
 - El effort sigue el `CLAUDE.md` global ("Modelos y effort"): `#high` en
   los dos de NaN, nunca `xhigh` ni `#max`, y no se baja para ahorrar.
 - Pendiente de medir: el costo de Opus verificando en el respaldo. Con tres o
-  cuatro bloques más con el respaldo, Opus compara sus `consumo` (la tabla
+  cuatro bloques más con el respaldo, además del primero (ver
+  [HISTORIAL.md](HISTORIAL.md)), Opus compara sus `consumo` (la tabla
   por modelo de `--metricas`, sección 6) y le propone a Juan si conviene
   cambiar ese par.
 
@@ -230,8 +231,8 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 - `instruccion.md`: como dice `planificacion-por-etapas` (`base.md` +
   `tarea.md`), empieza con `[MODO EJECUTOR]` y trae los criterios. Le pide
   al implementador correr solo las pruebas de los archivos que toca
-  (`--include` o el filtro del runner), no la suite completa: la suite
-  completa del implementador es lo que más corta los ciclos por memoria. El
+  (`--include` o el filtro del runner), no la suite completa: una suite
+  completa del implementador ya cortó ciclos por memoria. El
   verificador y la prueba final corren `comandoPrueba`. La suite completa la
   corre el verificador cuando un criterio la pide (o cuando va dentro de
   `comandoPrueba`), y siempre el orquestador antes del PR (sección 6). Si la
@@ -303,12 +304,18 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
   repositorio, cada uno va en su worktree (si compartieran, los controles de
   archivos atribuirían los cambios de uno al otro). Dos bloques con pruebas
   e2e no corren en paralelo, ni en worktrees distintos: el script cierra los
-  navegadores headless huérfanos de cada turno sin saber de qué ciclo son.
+  navegadores headless huérfanos de cada turno sin poder saber de qué ciclo
+  son, porque el perfil de Playwright va en `%TEMP%` y no en el
+  repositorio.
 - En un worktree no existe `planificacion/`, porque está excluida de git. Lo
   que el bloque use de ahí va con ruta absoluta o dentro de la carpeta del
   bloque. Los agentes corren en el `repo`, pero una ruta relativa en
   `CICLO_AGY`, `CICLO_CLAUDE` o `CICLO_OPENCODE` cuelga de la carpeta desde
   donde se lanza el script.
+- El script lanza al implementador y al verificador con `[MODO EJECUTOR]` y
+  el modelo fijado: OpenCode con `--auto`, Claude Code con
+  `--permission-mode auto` y agy con `--mode accept-edits`. Nunca
+  `--dangerously-skip-permissions` sin que Juan lo autorice.
 - El script controla `HEAD` en cada turno; no hace falta anotarlo a mano.
 - Un ciclo interrumpido no se retoma: se relanza el bloque.
 
@@ -359,7 +366,8 @@ devuelve un veredicto válido tras un reintento.
 `hallazgosPendientes`, los archivos que cambió cada agente, la prueba final,
 los ids de conversación y los campos de gasto y de los controles (todos
 descritos en [referencia/script.md](referencia/script.md)). Leer siempre,
-aunque el bloque haya aprobado:
+aunque el bloque haya aprobado, `accesosFuera` y `senalesDebilitamiento`, y
+`procesosCerrados` cuando haga falta:
 
 - `accesosFuera`, empezando por las escrituras: un acceso a otro repositorio
   o a la web merece una mirada al diff, y lo que se encuentre se anota en el
@@ -460,7 +468,10 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
   USD y su duración; un resumen (aprobados por ronda, escalados por código,
   relanzados) y una tabla por modelo. Con `--json` da los mismos datos
   crudos. Solo lee: no escribe ni lanza nada. Un `resultado.json` roto sale
-  en "Archivos que no se pudieron leer", sin cortar el resto.
+  en "Archivos que no se pudieron leer", sin cortar el resto; una carpeta
+  sin ningún resultado válido no cuenta como bloque. Los bloques sin estado
+  conocido salen en "Otros", así que aprobados, escalados, errores y otros
+  suman el total.
 - **Escapes:** un escape es un error que pasó el ciclo y lo encontró
   alguien después: la revisión dirigida, la revisión sin ventana, el
   revisor del PR o Juan. Se anota el mismo día en
@@ -491,5 +502,6 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
 - Las skills propias están en un repositorio git en `~/.claude/skills`
   (`JuanFierro15/claude-skills`), que ignora las demás. Los cambios de texto
   de las skills los hace Opus directo, en una rama, con un commit por cambio.
+  Sin `.bak`: el historial está en git.
   Para cambiar el script: [referencia/script.md](referencia/script.md),
   "Cambiar el script".

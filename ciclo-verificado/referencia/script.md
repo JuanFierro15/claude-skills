@@ -113,11 +113,12 @@ Claude.
    delegue, que no use git para escribir y que no pregunte.
    `--strict-mcp-config` evita que arranque los servidores MCP de Juan.
 7. Controla que el verificador solo tocó su carpeta.
-8. Decide `CAMBIOS` si el veredicto es `CAMBIOS`, si algún criterio no se
-   cumple o si hay un hallazgo bloqueante. Si aprueba, corre `comandoPrueba`:
-   el "pasó" lo confirma el código de salida, no el modelo. Si la prueba falla
-   o no termina en `timeoutMinutos`, vuelve como hallazgo. Antes busca las
-   señales de pruebas debilitadas (ver "Señales").
+8. Después de cada turno del implementador y del verificador busca las
+   señales de pruebas debilitadas (ver "Señales"). Decide `CAMBIOS` si el
+   veredicto es `CAMBIOS`, si algún criterio no se cumple o si hay un
+   hallazgo bloqueante. Si aprueba, corre `comandoPrueba`: el "pasó" lo
+   confirma el código de salida, no el modelo. Si la prueba falla o no
+   termina en `timeoutMinutos`, vuelve como hallazgo.
 9. Con `CAMBIOS` escribe `hallazgos-r<n>.md`, retoma al mismo implementador
    (`--session` en OpenCode, `--conversation` en agy) y después al mismo
    verificador (`--session` en OpenCode, `--resume` en Claude Code) con
@@ -208,6 +209,8 @@ Límites:
   (#21) las listas quedan vacías, y eso no quiere decir que no hubo accesos;
 - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o `cmd /c`
   no se analiza (issue #14); si lleva una variable, sale `variable`;
+- lo que la versión anterior no veía, tampoco lo ve esta, salvo las
+  variables;
 - es de mejor esfuerzo: un agente que corre código (`node script.js`,
   `$(...)`) puede leer cualquier cosa sin que se vea. La auditoría no es un
   aislamiento, es un aviso para revisar.
@@ -283,11 +286,6 @@ prueba final y los ids de conversación:
   `huerfano`).
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
-
-`--metricas` toma de cada bloque estos campos. Una carpeta sin ningún
-resultado válido no cuenta como bloque, y los bloques sin estado conocido
-salen en "Otros", así que aprobados, escalados, errores y otros suman el
-total.
 
 ## Cambiar el script
 
