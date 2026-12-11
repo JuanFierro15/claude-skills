@@ -161,6 +161,10 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   operaciones seguidas: falla y después entra, carga A y después B, vuelve a
   lo mismo. Un error que solo aparece con una operación después de la otra
   no lo atrapan dos criterios que prueban cada caso por separado.
+- Un bloque de alto riesgo (datos persistidos, migraciones, concurrencia,
+  despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
+  existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
+  del PR nadie más lo prueba (sección 6).
 - Un bloque que agrega ramas de código (un `if`, un caso de error, una
   guardia) lleva un criterio de mutación: cada rama nueva tiene una prueba
   que falla sin ella.

@@ -116,7 +116,8 @@ reglas de delegación y de cuotas está en
 
 - **Sin revisión dirigida** (10-12-2026, issue #32): se quitó la revisión
   dirigida que Opus hacía antes del PR. Casi todo lo que miraba ya lo
-  cubrían el verificador (alto riesgo, regla 3, regla 5), las pruebas sobre
+  cubrían el verificador (regla 3, regla 5 y el alto riesgo que va en los
+  criterios, sección 1), las pruebas sobre
   la fusión y el revisor del PR. Lo único que solo miraba Opus, lo que el
   plan no pide, pasó a la regla 6 del verificador, y las uniones entre
   bloques quedaron en el encargo del revisor del PR. Medición en las
