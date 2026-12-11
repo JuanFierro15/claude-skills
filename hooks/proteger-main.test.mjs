@@ -777,7 +777,7 @@ describe('C15: README', () => {
     const texto = fs.readFileSync(ruta, 'utf8');
 
     assert.ok(texto.includes('"PreToolUse"'));
-    assert.ok(texto.includes('"matcher": "Bash"'));
+    assert.ok(texto.includes('"matcher": "Bash|PowerShell"'));
     assert.ok(texto.includes('~/.claude/settings.json'));
     assert.ok(texto.includes('node \\"$HOME/.claude/skills/hooks/proteger-main.mjs\\"'));
     assert.ok(texto.includes('"timeout": 15'));

@@ -60,8 +60,7 @@ Agrega este bloque a `~/.claude/settings.json`, dentro de `hooks`. Si ya hay un
 ]
 ```
 
-Una sola entrada con `"matcher": "Bash|PowerShell"` reemplaza a la que antes
-se registraba solo con `"matcher": "Bash"`. Van los dos manejadores porque en
+Van los dos manejadores porque en
 Windows, donde la herramienta PowerShell está encendida, esa es la terminal
 principal y un hook registrado solo para `Bash` no se dispara ahí. Un `if`
 nombra una sola herramienta, así que cada una lleva su propio manejador.
@@ -77,9 +76,11 @@ falla abierto si no puede leerlo.
   `cmd /c` no se analiza.
 - Los alias de git no se resuelven.
 - `git update-ref` y `git branch -f main` no se bloquean.
-- Un `cd` con una variable distinta de `$HOME` deja la carpeta desconocida y
-  los segmentos siguientes pasan.
+- Un `cd` con una variable distinta de la carpeta de usuario (`~`, `$HOME`,
+  `$env:USERPROFILE`) deja la carpeta desconocida y los segmentos siguientes
+  pasan.
+- Un refspec con comodines (`refs/heads/*:refs/heads/*`) no se bloquea.
 - Con `push.default` en `upstream` o `matching`, un `git push` sin refspec
   puede apuntar a otra rama de la que el hook supone.
-- Solo cubre lo que corre dentro del flujo de trabajo: otra terminal u otras
-  herramientas no pasan por este hook.
+- Solo revisa los comandos que llegan por las herramientas Bash y PowerShell:
+  lo que se corre en otra terminal o con otras herramientas no pasa por aquí.
