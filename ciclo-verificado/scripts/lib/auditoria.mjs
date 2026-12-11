@@ -425,6 +425,105 @@ function comandoSaleDelRepo(comando, alcance, base) {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Terminales anidadas: `bash -c "..."`, `sh -c`, `powershell -c` y `cmd /c`
+// reciben un comando como texto. Regla: lo que el analisis informa para la
+// cadena interna, como si fuera un comando suelto con la misma base, se informa
+// tambien para el comando que la envuelve. La terminal se busca en cualquier
+// posicion del segmento (`timeout 5 bash -c ...`) y la cadena se analiza de
+// forma recursiva: cada cadena es mas corta que el comando que la contiene, asi
+// que la recursion termina sola. Queda fuera `-EncodedCommand` de PowerShell,
+// el codigo de un interprete (`node -e`, `python -c`) y un script por archivo
+// (`bash script.sh`).
+// ---------------------------------------------------------------------------
+
+const TERMINALES_ANIDADAS = new Set(['bash', 'sh', 'zsh', 'dash', 'powershell', 'pwsh', 'cmd']);
+
+// Opcion corta de bash/sh/zsh/dash con un solo guion, solo letras y una `c`
+// (`-c`, `-lc`, `-ec`, `-xc`; no `--rcfile`).
+const RE_OPCION_BASH_CON_C = /^-[A-Za-z]*c[A-Za-z]*$/;
+
+// `-c`, `-co`, `-com`, `-comm`, `-comma`, `-comman` o `-command`, sin
+// distinguir mayusculas.
+const RE_OPCION_POWERSHELL_CON_C = /^-(?:c|co|com|comm|comma|comman|command)$/i;
+
+// `cmd` toma `/c`, `//c`, `/k` o `//k`, sin distinguir mayusculas.
+const RE_OPCION_CMD_CON_C = /^(?:\/\/|\/)[ck]$/i;
+
+// Nombre de la terminal: lo que queda despues de la ultima `/` o `\`, en
+// minusculas y sin `.exe`.
+function nombreDeTerminal(palabra) {
+  const nombre = palabra.split(/[\\/]/).pop() ?? '';
+  return nombre.toLowerCase().replace(/\.exe$/, '');
+}
+
+// Cadena interna que recibe la terminal de `tokens[indice]`, o null si no es
+// una terminal o no trae opcion con cadena. En bash-family la cadena es la
+// palabra que sigue a la opcion; en PowerShell y cmd, todas las palabras que
+// siguen, unidas con un espacio.
+function cadenaDeTerminal(tokens, indice) {
+  const terminal = nombreDeTerminal(tokens[indice]);
+  if (!TERMINALES_ANIDADAS.has(terminal)) return null;
+  for (let i = indice + 1; i < tokens.length; i += 1) {
+    const opcion = tokens[i];
+    if (terminal === 'powershell' || terminal === 'pwsh') {
+      if (RE_OPCION_POWERSHELL_CON_C.test(opcion)) {
+        const cadena = tokens.slice(i + 1).join(' ');
+        return cadena.length > 0 ? cadena : null;
+      }
+      continue;
+    }
+    if (terminal === 'cmd') {
+      if (RE_OPCION_CMD_CON_C.test(opcion)) {
+        const cadena = tokens.slice(i + 1).join(' ');
+        return cadena.length > 0 ? cadena : null;
+      }
+      continue;
+    }
+    if (RE_OPCION_BASH_CON_C.test(opcion)) return tokens[i + 1] ?? null;
+  }
+  return null;
+}
+
+// Quita del segmento las opciones de `cmd` (`/c`, `//c`, `/k`, `//k`) cuando
+// ya hay un `cmd` antes: una sola barra se leeria como la raiz de la unidad
+// `C:` y daria una falsa alarma (`cmd /c "dir"`). La cadena interna se analiza
+// aparte.
+function segmentoSinOpcionesDeCmd(texto) {
+  const tokens = tokensDeComando(texto);
+  const indice = tokens.findIndex((token) => nombreDeTerminal(token) === 'cmd');
+  if (indice === -1) return texto;
+  if (!tokens.slice(indice + 1).some((token) => RE_OPCION_CMD_CON_C.test(token))) return texto;
+  return tokens
+    .filter((token, i) => i <= indice || !RE_OPCION_CMD_CON_C.test(token))
+    .join(' ');
+}
+
+// Aplica lo anterior a cada segmento y vuelve a armar el comando con sus
+// separadores.
+function comandoSinOpcionesDeCmd(comando) {
+  if (typeof comando !== 'string') return comando;
+  let resultado = '';
+  for (const { texto, separador } of segmentosDeComando(comando)) {
+    resultado += segmentoSinOpcionesDeCmd(texto) + (separador ?? '');
+  }
+  return resultado;
+}
+
+// Analiza el comando y, ademas, cada cadena interna que llevan sus terminales.
+function comandoSaleDelRepoConCadenas(comando, alcance, base) {
+  if (comandoSaleDelRepo(comandoSinOpcionesDeCmd(comando), alcance, base)) return true;
+  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+  for (const { texto } of segmentosDeComando(comando)) {
+    const tokens = tokensDeComando(texto);
+    for (let i = 0; i < tokens.length; i += 1) {
+      const cadena = cadenaDeTerminal(tokens, i);
+      if (cadena !== null && comandoSaleDelRepoConCadenas(cadena, alcance, base)) return true;
+    }
+  }
+  return false;
+}
+
 function detalleOpencode(input) {
   const candidatos = [input?.command, input?.filePath, input?.path, input?.url, input?.query, input?.pattern];
   const elegido = candidatos.find((valor) => typeof valor === 'string' && valor.length > 0);
@@ -447,7 +546,8 @@ function saleDelAlcance(herramienta, input, alcance) {
   const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
   const base = (workdir && rutaDesdeToken(workdir, alcance.repo)) || alcance.repo;
   const comandoFuera =
-    esTerminal && (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepo(input.command, alcance, base));
+    esTerminal &&
+    (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepoConCadenas(input.command, alcance, base));
   return Boolean(rutaFuera || comandoFuera);
 }
 

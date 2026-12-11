@@ -228,10 +228,18 @@ Límites:
   fuera, y una ruta que sale desde una subcarpeta también sale desde la
   raíz. Si se agrega `--add-dir` a los turnos, hay que revisar esto;
 - lo que hagan los subagentes no se audita (sin `Task` no debería haberlos);
-- lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o `cmd /c`
-  no se analiza (issue #14); si lleva una variable, sale `variable`;
+- lo que va como texto a otra terminal (`bash`, `sh`, `zsh`, `dash`,
+  `powershell`, `pwsh` o `cmd`, por ejemplo `bash -c "..."`) se analiza como
+  si fuera un comando suelto con la misma base, también en varios niveles
+  (`sh -c '...'` dentro de `bash -c`). En bash-family la cadena es la palabra
+  que sigue a una opción corta con `c` (`-c`, `-lc`, `-ec`); en PowerShell,
+  las palabras que siguen a `-c` o `-command`; en `cmd`, las que siguen a
+  `/c` o `/k`;
 - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
-  variables;
+  variables y las cadenas internas de esas terminales;
+- sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
+  intérprete (`node -e`, `python -c`) y un script por archivo
+  (`bash script.sh`);
 - es de mejor esfuerzo: un agente que corre código (`node script.js`,
   `$(...)`) puede leer cualquier cosa sin que se vea. La auditoría no es un
   aislamiento, es un aviso para revisar.

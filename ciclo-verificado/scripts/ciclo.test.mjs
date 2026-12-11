@@ -7857,6 +7857,116 @@ describe('o10: la auditoria de comandos no sigue el cd', () => {
   });
 });
 
+describe('p2: la auditoria analiza los comandos internos de las terminales anidadas', () => {
+  const REPO = 'C:/repo/proyecto';
+  const BLOQUE = 'C:/bloques/b1';
+  const TEMPORAL = 'C:/Temp';
+  const ALCANCE = { repo: REPO, bloqueDir: BLOQUE, temporales: [TEMPORAL] };
+  const evento = (command, extra = {}) => eventoHerramienta('s', 'bash', { command, ...extra });
+  const accesos = (command, extra = {}) => auditarAccesosOpencode([evento(command, extra)], ALCANCE);
+  const unicoFuera = (command, extra) => {
+    const lista = accesos(command, extra);
+    assert.deepEqual(lista.map((acceso) => acceso.clase), ['fuera'], command);
+  };
+  // El comando se arma con sus partes: terminal, opcion y cadena interna.
+  const anidado = (terminal, opcion, cadena) => `${terminal} ${opcion} ${cadena}`;
+
+  test('C1: la cadena interna que sale del alcance se informa y conserva la marca de escritura', () => {
+    const casos = [
+      [anidado('bash', '-c', '"cat ../../x"'), false],
+      [anidado('sh', '-c', "'cat ../../y'"), false],
+      [anidado('powershell', '-c', '"Get-Content ..\\..\\x"'), false],
+      [anidado('cmd', '//c', '"type ..\\..\\x"'), false],
+      [anidado('bash', '-c', '"cp a.txt C:/otra/b.txt"'), true],
+    ];
+    for (const [command, escritura] of casos) {
+      const lista = accesos(command);
+      assert.deepEqual(
+        lista.map((acceso) => [acceso.clase, acceso.escritura]),
+        [['fuera', escritura]],
+        command,
+      );
+    }
+  });
+
+  test('C2: cada terminal y cada forma de la opcion busca la cadena interna', () => {
+    const comandos = [
+      anidado('bash', '-lc', '"cat ../../x"'),
+      anidado('bash', '-ec', '"cat ../../x"'),
+      anidado('bash', '-o pipefail -c', '"cat ../../x"'),
+      anidado('/usr/bin/bash', '-c', '"cat ../../x"'),
+      anidado('zsh', '-c', '"cat ../../x"'),
+      anidado('dash', '-c', '"cat ../../x"'),
+      anidado('bash.exe', '-c', '"cat ../../x"'),
+      anidado('pwsh', '-Command', '"Get-Content ../../x"'),
+      anidado('powershell.exe -NoProfile', '-command', '"Get-Content ../../x"'),
+      anidado('powershell', '-Com', '"Get-Content ../../x"'),
+      anidado('cmd', '/c', 'type ..\\..\\x'),
+      anidado('cmd', '/C', '"type ..\\..\\x"'),
+      anidado('cmd.exe', '/k', '"type ..\\..\\x"'),
+      anidado('timeout 5 bash', '-c', '"cat ../../x"'),
+    ];
+    for (const command of comandos) unicoFuera(command);
+  });
+
+  test('C3: la cadena interna usa la misma base que el comando de afuera', () => {
+    assert.deepEqual(accesos(anidado('bash', '-c', '"cat ../a.txt"'), { workdir: `${REPO}/sub` }), []);
+    unicoFuera(anidado('bash', '-c', '"cat ../../a.txt"'), { workdir: `${REPO}/sub` });
+  });
+
+  test('C4: las cadenas anidadas se analizan en todos los niveles', () => {
+    unicoFuera(anidado('bash', '-c', '"sh -c \'cat ../../x\'"'));
+    unicoFuera(anidado('cmd', '/c', '"bash -c \'cat ../../x\'"'));
+  });
+
+  test('C5: la cadena interna con un temporal sale como temporal, igual que suelta', () => {
+    const suelta = accesos('cat C:/Temp/a.txt');
+    const anidada = accesos(anidado('bash', '-c', '"cat C:/Temp/a.txt"'));
+    assert.deepEqual(suelta.map((acceso) => acceso.clase), ['temporal']);
+    assert.deepEqual(anidada.map((acceso) => acceso.clase), ['temporal']);
+  });
+
+  test('C6: lo que queda dentro o no es ruta no da falsas alarmas', () => {
+    const comandos = [
+      anidado('bash', '-c', '"cat src/a.txt"'),
+      anidado('bash', '-c', '"ls"'),
+      anidado('sh', '-c', "'npm test'"),
+      anidado('cmd', '/c', '"dir"'),
+      anidado('powershell', '-c', '"Get-ChildItem src"'),
+      anidado('bash', '-c', '""'),
+    ];
+    for (const command of comandos) assert.deepEqual(accesos(command), [], command);
+  });
+
+  test('C7: lo que queda fuera de la regla da lo mismo que main', () => {
+    const comandos = [
+      'python -c "open(\'../../x\')"',
+      'node -e "require(\'../../x\')"',
+      'powershell -EncodedCommand ZQBjAGgAbwA=',
+      'bash script.sh',
+    ];
+    for (const command of comandos) {
+      assert.deepEqual(accesos(command), [], command);
+      assert.deepEqual(auditarConMain([evento(command)], ALCANCE), [], command);
+    }
+  });
+
+  test('C8: un Bash de Claude Code con la cadena anidada tambien sale fuera', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const res = eventosDesdeSesionClaude(
+      aLineasJsonl(parBash('p2-anidado', anidado('bash', '-c', '"cat ../../x"'), repo)),
+      { repo },
+    );
+    assert.equal(res.disponible, true);
+    const clases = auditarAccesosOpencode(res.eventos, {
+      repo,
+      bloqueDir: BLOQUE,
+      temporales: [TEMPORAL],
+    }).map((acceso) => acceso.clase);
+    assert.deepEqual(clases, ['fuera']);
+  });
+});
+
 describe('PR4: par de opencode con variantes', () => {
   test('C7: el mismo modelo con otra variante, sin variante o en otras mayusculas se rechaza', (t) => {
     for (const modelo of ['nan/deepseek-v4-flash#medium', 'nan/deepseek-v4-flash', 'NAN/DeepSeek-V4-Flash#high']) {
