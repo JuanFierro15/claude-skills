@@ -444,10 +444,13 @@ Según el estado:
    la integración entre bloques y las regresiones fuera de ellos.
 2. Leer el `resultado.json` de cada bloque (sección 5): su estado, sus
    detalles no bloqueantes y lo que anotó el verificador. El orquestador no
-   repite la revisión del bloque: el alto riesgo y lo que ningún criterio
-   nombra los prueba el verificador (regla 3 de `plantillas/verificador.md`),
-   lo que el plan no pide también (regla 6), y las uniones entre bloques las
-   cubren el paso 1 y la revisión del PR (paso 4).
+   repite la revisión del bloque: lo que ningún criterio nombra lo intenta
+   romper el verificador con los casos de la regla 3 de
+   `plantillas/verificador.md`, lo que la instrucción no pide lo busca con
+   la regla 6, y las uniones entre bloques las cubren el paso 1 y la
+   revisión del PR (paso 4). El alto riesgo que esos casos no cubren (datos
+   persistidos, concurrencia, despliegue) solo se prueba si va en los
+   criterios (sección 1).
 3. Decidir si las pruebas del verificador se quedan en el repositorio (van en
    el commit del bloque) o se borran. Solo cuentan en la prueba final si
    `comandoPrueba` las incluye.
