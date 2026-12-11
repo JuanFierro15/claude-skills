@@ -26,6 +26,10 @@ export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './l
 export { auditarAccesosOpencode } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
 
+// Herramientas que la auditoria traduce (lib/sesion-claude.mjs). Sin Task no hay
+// subagentes, cuyas llamadas no se auditan.
+export const HERRAMIENTAS_TURNO_CLAUDE = 'Bash,Read,Write,Edit,Glob,Grep,NotebookEdit,WebSearch';
+
 async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
   const res = await ejecutarProcesoConLimite({
     cmd: comando,
@@ -583,6 +587,7 @@ export async function main() {
         // Sin --mcp-config, --strict-mcp-config evita que Claude Code arranque
         // los servidores MCP del usuario, que el turno no necesita.
         args.push('--strict-mcp-config');
+        args.push('--tools', HERRAMIENTAS_TURNO_CLAUDE);
         args.push(
           '--permission-mode',
           'auto',

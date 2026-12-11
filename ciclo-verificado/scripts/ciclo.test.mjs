@@ -1894,6 +1894,31 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.equal(valorFlag(res.llamadasClaude[3].argv, '--resume'), 'sess-v');
   });
 
+  test('N5c. C1: toda llamada a claude lleva --tools con la lista blanca de la auditoria, en r0 y en r1', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrMixto(env, {
+      claude: [pasoClaudeImpl('v0'), pasoClaudeVerif(r0), pasoClaudeImpl('v1'), pasoClaudeVerif(r1)],
+    });
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.llamadasClaude.length, 4);
+    for (const llamada of res.llamadasClaude) {
+      assert.equal(llamada.argv.filter((a) => a === '--tools').length, 1, JSON.stringify(llamada.argv));
+      const valor = valorFlag(llamada.argv, '--tools');
+      assert.equal(valor, 'Bash,Read,Write,Edit,Glob,Grep,NotebookEdit,WebSearch');
+      assert.equal(valor.includes('Task'), false);
+      assert.equal(valor.includes('Skill'), false);
+    }
+  });
+
   test('N6. reverificacion lista "ninguno" cuando lo que fallo fue la prueba final', (t) => {
     const env = crearEntorno(t, {
       pasos: [
