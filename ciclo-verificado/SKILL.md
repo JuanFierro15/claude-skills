@@ -38,7 +38,7 @@ cosa, manda el proyecto.
 
 | Rol | Quién | Qué hace |
 |---|---|---|
-| Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, revisión dirigida, commits |
+| Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, commits |
 | Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
 | Verificador | GLM 5.3 Flash de NaN, con OpenCode; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
 | Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
@@ -76,8 +76,8 @@ Modelos del par (desde el 07-12-2026, OpenCode 2.4 y Claude Code 2.1):
   Implementando, DeepSeek entregó 3 de 3 bloques y GLM 2 de 3, de 4 a 11
   veces más lento. Implementa DeepSeek aunque sea el más capaz de los dos:
   lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en
-  proporción a su tamaño. Detrás siguen la revisión dirigida de Opus y la
-  revisión del PR (sección 6, paso 4).
+  proporción a su tamaño. Detrás siguen las pruebas sobre la fusión y la
+  revisión del PR (sección 6, pasos 1 y 4).
 - **Gemini salió del ciclo** (decisión de Juan, 06-12-2026): toda su cuota
   queda para Carbon, que revisa el PR. Con menos del 20 % de la semanal,
   Carbon queda para los PR de contratos o seguridad y Sonnet revisa los
@@ -860,23 +860,24 @@ bloque y los controles:
 1. Fusionar los worktrees (`--no-ff`) y correr todas las pruebas, lint y build
    sobre el resultado. Es casi gratis y atrapa lo que ningún verificador ve: la
    integración entre bloques y las regresiones fuera de ellos.
-2. Revisión dirigida del orquestador, no línea por línea:
-   - los `resultado.json` de cada bloque;
-   - los puntos donde se conectan los bloques (contratos front/back, tipos
-     compartidos, migraciones);
-   - lo de alto riesgo, a fondo (datos persistidos, seguridad, RLS,
-     concurrencia, despliegue);
-   - los errores que se tragan en silencio en esos puntos de conexión (la
-     regla 5 de `plantillas/verificador.md`), y los llamadores sin pruebas
-     que anotó el plan (sección 1, criterio de regresión);
-   - lo que el plan no pide: abstracciones, parámetros, opciones o capas
-     para casos que no existen. Se quitan, salvo que el plan los justifique;
-   - lo que ningún criterio cubría.
+2. Leer el `resultado.json` de cada bloque: su estado, sus detalles no
+   bloqueantes y lo que anotó el verificador. El orquestador no repite la
+   revisión del bloque. Desde el 10-12-2026 se quitó la revisión dirigida
+   de Opus (issue #32): el alto riesgo ya lo prueba el verificador (Opus
+   `high` en los bloques delicados), lo que ningún criterio nombra lo busca
+   el verificador (regla 3 de `plantillas/verificador.md`), lo que el plan
+   no pide también (regla 6), y las uniones entre bloques las cubren el
+   paso 1 y la revisión del PR (paso 4).
 3. Decidir si las pruebas del verificador se quedan en el repositorio (van en
    el commit del bloque) o se borran.
 4. Para fusionar, el PR lo revisa un modelo distinto del que implementó
    (DeepSeek o Sonnet; sin NaN, Hydrogen, Neon o Sonnet) y del que verificó
-   (GLM, Sonnet u Opus), con encargo acotado. Quién revisa lo fija la regla
+   (GLM, Sonnet u Opus), con encargo acotado. El encargo le pide mirar en
+   especial los puntos donde se conectan los bloques (contratos front/back,
+   tipos compartidos, migraciones), los errores que se tragan en silencio
+   en esas uniones y los llamadores sin pruebas que anotó el plan (sección
+   1, criterio de regresión): ningún verificador los ve, porque cada uno
+   revisa un solo bloque. Quién revisa lo fija la regla
    de revisión del PR del `CLAUDE.md` global:
    - Carbon, por defecto: con la semanal de Gemini en 20 % o más, y siempre
      en los PR que Sonnet no puede revisar. Con NaN, toda la cuota de Gemini
@@ -891,7 +892,8 @@ bloque y los controles:
      que cambia están en la regla global.
 
 "Todo el código se revisa antes del PR" se cumple así: el verificador lee y
-prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
+prueba cada bloque, y lo que ningún verificador ve (la unión entre bloques)
+lo cubren las pruebas sobre la fusión y el revisor del PR.
 
 ### Métricas y escapes
 
@@ -912,7 +914,7 @@ anotaban a mano y sin números.
   conocido salen en "Otros", así que aprobados, escalados, errores y otros
   suman el total.
 - **Escapes:** un escape es un error que pasó el ciclo y lo encontró
-  alguien después: la revisión dirigida, la revisión sin ventana, el
+  alguien después: la revisión sin ventana, el
   revisor del PR o Juan. Se anota el mismo día en
   `~/.claude/referencias/escapes-del-ciclo.md` (fecha, proyecto, etapa y
   bloque, quién lo encontró, qué falló, el tipo y la regla que lo cubre) y

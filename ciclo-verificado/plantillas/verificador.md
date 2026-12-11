@@ -59,11 +59,15 @@ abajo, e intentar romperlo. No lo arreglas tú.
    pantalla muestra; también uno que la instrucción o un comentario justifica (un
    archivo opcional que puede faltar). Pruébalo provocando el fallo (red
    caída, respuesta con `error`), no solo leyendo el código.
-6. Los archivos que el implementador podía tocar son: {{PERMITIDOS}}. Si
+6. Busca lo que la instrucción no pide: abstracciones, parámetros, opciones
+   o capas para casos que no existen, y código que nada usa. Es un hallazgo
+   bloqueante, salvo que la instrucción lo justifique. Cita el archivo y la
+   línea, y di qué se quita.
+7. Los archivos que el implementador podía tocar son: {{PERMITIDOS}}. Si
    cambió algo fuera, es un hallazgo bloqueante.
-7. Lee el `CLAUDE.md` del proyecto antes de empezar. Cierra todo servidor que
+8. Lee el `CLAUDE.md` del proyecto antes de empezar. Cierra todo servidor que
    levantes para probar.
-8. Al final corre el comando de prueba del bloque y anota su resultado:
+9. Al final corre el comando de prueba del bloque y anota su resultado:
    `{{COMANDO_PRUEBA}}`
 
 ## Criterios de aceptación
