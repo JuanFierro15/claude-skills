@@ -117,9 +117,33 @@ function elegirFinal(validos) {
   return intentos[0] ?? null;
 }
 
+// Ordena los intentos del bloque por numero y deja el final al ultimo.
+function ordenarIntentos(validos, final) {
+  const intentos = validos
+    .filter((archivo) => archivo.intento !== null && archivo !== final)
+    .sort((a, b) => a.intento - b.intento);
+  return final ? [...intentos, final] : intentos;
+}
+
+// Valor completo del implementador de un intento: modelos.implementador o parUsado.
+function implementadorCompleto(datos) {
+  const modelos = esObjetoPlano(datos?.modelos) ? datos.modelos : null;
+  return textoNoVacioOnull(modelos?.implementador) ?? textoNoVacioOnull(datos?.parUsado);
+}
+
+// Texto despues del primer ':' del implementador; null si no queda nada.
+function textoImplementador(valor) {
+  if (valor === null) return null;
+  const corte = valor.indexOf(':');
+  const resto = corte === -1 ? valor : valor.slice(corte + 1);
+  return resto.length > 0 ? resto : null;
+}
+
 function construirBloque(nombre, validos) {
   const final = elegirFinal(validos);
   const datosFinal = final ? final.datos : {};
+  const ordenados = ordenarIntentos(validos, final);
+  const anteriores = ordenados.filter((archivo) => archivo !== final);
   const porModelo = new Map();
   let tokensEntrada = 0;
   let tokensCache = 0;
@@ -143,13 +167,25 @@ function construirBloque(nombre, validos) {
     duracionSegundos += esNumero(datos.duracionSegundos) ? datos.duracionSegundos : 0;
   }
 
+  let correccionesAnteriores = 0;
+  for (const archivo of anteriores) {
+    const correcciones = enteroOnull(archivo.datos.correcciones);
+    if (correcciones === null) {
+      correccionesAnteriores = null;
+      break;
+    }
+    correccionesAnteriores += correcciones;
+  }
+
   return {
     bloque: nombre,
     estado: textoNoVacioOnull(datosFinal.estado),
     codigo: textoNoVacioOnull(datosFinal.codigo),
     parUsado: textoNoVacioOnull(datosFinal.parUsado),
     correcciones: enteroOnull(datosFinal.correcciones),
+    correccionesAnteriores,
     modelos: esObjetoPlano(datosFinal.modelos) ? datosFinal.modelos : null,
+    implementadores: ordenados.map((archivo) => implementadorCompleto(archivo.datos)),
     intentos: validos.length,
     tokensEntrada,
     tokensCache,
@@ -162,12 +198,14 @@ function construirBloque(nombre, validos) {
 
 function calcularTotales(bloques) {
   const aprobadosPorRonda = new Map();
+  const aprobadosTrasRelanzarPorRonda = new Map();
   const escalados = new Map();
   const porModelo = new Map();
   const totales = {
     bloques: bloques.length,
     aprobados: 0,
     aprobadosPorRonda: {},
+    aprobadosTrasRelanzarPorRonda: {},
     escalados: {},
     errores: 0,
     otros: 0,
@@ -184,7 +222,8 @@ function calcularTotales(bloques) {
     if (bloque.estado === 'APROBADO') {
       totales.aprobados += 1;
       const ronda = bloque.correcciones === null ? '?' : String(bloque.correcciones);
-      aprobadosPorRonda.set(ronda, (aprobadosPorRonda.get(ronda) ?? 0) + 1);
+      const destino = bloque.intentos > 1 ? aprobadosTrasRelanzarPorRonda : aprobadosPorRonda;
+      destino.set(ronda, (destino.get(ronda) ?? 0) + 1);
     } else if (bloque.estado === 'ESCALADO') {
       const codigo = bloque.codigo === null ? '?' : bloque.codigo;
       escalados.set(codigo, (escalados.get(codigo) ?? 0) + 1);
@@ -203,6 +242,7 @@ function calcularTotales(bloques) {
   }
 
   totales.aprobadosPorRonda = Object.fromEntries(aprobadosPorRonda);
+  totales.aprobadosTrasRelanzarPorRonda = Object.fromEntries(aprobadosTrasRelanzarPorRonda);
   totales.escalados = Object.fromEntries(escalados);
   totales.porModelo = Object.fromEntries(porModelo);
   return totales;
@@ -289,9 +329,13 @@ function ordenRondas(a, b) {
 }
 
 function lineaAprobados(totales) {
-  const rondas = Object.keys(totales.aprobadosPorRonda)
+  const primero = Object.keys(totales.aprobadosPorRonda)
     .sort(ordenRondas)
     .map((ronda) => `r${ronda}: ${totales.aprobadosPorRonda[ronda]}`);
+  const relanzados = Object.keys(totales.aprobadosTrasRelanzarPorRonda ?? {})
+    .sort(ordenRondas)
+    .map((ronda) => `r${ronda} tras relanzar: ${totales.aprobadosTrasRelanzarPorRonda[ronda]}`);
+  const rondas = [...primero, ...relanzados];
   const detalle = rondas.length > 0 ? ` (${rondas.join(', ')})` : '';
   return `- Aprobados: ${totales.aprobados}${detalle}`;
 }
@@ -303,14 +347,32 @@ function lineaEscalados(totales) {
   return `- Escalados: ${total}${detalle}`;
 }
 
+function celdaImplementadores(bloque) {
+  const valores = Array.isArray(bloque.implementadores) ? bloque.implementadores : [];
+  // Ningun intento trae modelo ni par: no hay nada que mostrar.
+  if (valores.every((valor) => valor === null)) return '—';
+  const partes = [];
+  for (const valor of valores) {
+    const texto = textoImplementador(valor) ?? '?';
+    if (partes.length === 0 || partes[partes.length - 1] !== texto) partes.push(texto);
+  }
+  return partes.length > 0 ? partes.join(' → ') : '—';
+}
+
+function celdaRondas(bloque) {
+  if ((bloque.intentos ?? 0) <= 1) return textoCampo(bloque.correcciones);
+  const antes = bloque.correccionesAnteriores === null ? '?' : String(bloque.correccionesAnteriores);
+  return `${textoCampo(bloque.correcciones)} (${antes} antes)`;
+}
+
 function tablaBloques(bloques) {
   const lineas = [
-    '| Bloque | Estado | Par | Rondas | Intentos | Entrada | Caché | Salida | USD | Duración |',
+    '| Bloque | Estado | Implementó | Rondas | Intentos | Entrada | Caché | Salida | USD | Duración |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ];
   for (const bloque of bloques) {
     lineas.push(
-      `| ${bloque.bloque} | ${lineaEstado(bloque)} | ${textoCampo(bloque.parUsado)} | ${textoCampo(bloque.correcciones)} | ${bloque.intentos} | ${formatearTokens(bloque.tokensEntrada)} | ${formatearTokens(bloque.tokensCache)} | ${formatearTokens(bloque.tokensSalida)} | ${formatearUsd(bloque.costoUsd)} | ${formatearDuracion(bloque.duracionSegundos)} |`,
+      `| ${bloque.bloque} | ${lineaEstado(bloque)} | ${celdaImplementadores(bloque)} | ${celdaRondas(bloque)} | ${bloque.intentos} | ${formatearTokens(bloque.tokensEntrada)} | ${formatearTokens(bloque.tokensCache)} | ${formatearTokens(bloque.tokensSalida)} | ${formatearUsd(bloque.costoUsd)} | ${formatearDuracion(bloque.duracionSegundos)} |`,
     );
   }
   return lineas.join('\n');

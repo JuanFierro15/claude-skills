@@ -348,7 +348,7 @@ test('C6: --metricas imprime el Markdown y sale con 0', (t) => {
   assert.equal(res.status, 0);
   assert.ok(res.stdout.startsWith('## Métricas del ciclo'));
   assert.ok(res.stdout.includes('Carpeta: '));
-  assert.ok(res.stdout.includes('| Bloque | Estado | Par | Rondas | Intentos | Entrada | Caché | Salida | USD | Duración |'));
+  assert.ok(res.stdout.includes('| Bloque | Estado | Implementó | Rondas | Intentos | Entrada | Caché | Salida | USD | Duración |'));
   assert.ok(res.stdout.includes('| bloque | APROBADO |'));
 });
 
@@ -697,4 +697,224 @@ test('C1: sin resultado.json, con los intentos 2 y 10, el final es el 10 (orden 
   assert.equal(bloques[0].estado, 'APROBADO');
   assert.equal(bloques[0].codigo, 'OK');
   assert.equal(bloques[0].correcciones, 1);
+});
+
+function filaBloque(md, nombre) {
+  return md.split('\n').find((linea) => linea.startsWith(`| ${nombre} |`));
+}
+
+test('C1: un bloque relanzado muestra el implementador de cada intento y las rondas anteriores', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'R', 'resultado-intento1.json'),
+    resultado({
+      estado: 'ESCALADO',
+      codigo: 'NO_CONVERGE',
+      correcciones: 2,
+      modelos: { implementador: 'opencode:nan/deepseek-v4-flash#high' },
+    }),
+  );
+  escribirJson(
+    path.join(raiz, 'R', 'resultado.json'),
+    resultado({
+      estado: 'APROBADO',
+      codigo: 'OK',
+      correcciones: 0,
+      modelos: { implementador: 'claude:sonnet@high' },
+    }),
+  );
+
+  const md = formatearMetricasMd(recolectarMetricas(raiz));
+  assert.ok(md.includes('| Bloque | Estado | Implementó | Rondas |'));
+  assert.ok(filaBloque(md, 'R').startsWith('| R | APROBADO | nan/deepseek-v4-flash#high → sonnet@high | 0 (2 antes) | 2 |'));
+});
+
+test('C6: sin modelo ni par en ningun intento, la celda Implementó dice —', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(path.join(raiz, 'S', 'resultado.json'), resultado({ parUsado: undefined, modelos: undefined }));
+  escribirJson(path.join(raiz, 'T', 'resultado-intento1.json'), resultado({ parUsado: null, modelos: {} }));
+  escribirJson(path.join(raiz, 'T', 'resultado.json'), resultado({ parUsado: undefined, modelos: undefined }));
+  escribirJson(path.join(raiz, 'U', 'resultado-intento1.json'), resultado({ parUsado: null, modelos: {} }));
+  escribirJson(path.join(raiz, 'U', 'resultado.json'), resultado({ parUsado: 'respaldo', modelos: undefined }));
+
+  const md = formatearMetricasMd(recolectarMetricas(raiz));
+  assert.ok(filaBloque(md, 'S').startsWith('| S | APROBADO | — | 0 | 1 |'));
+  assert.ok(filaBloque(md, 'T').startsWith('| T | APROBADO | — | 0 (0 antes) | 2 |'));
+  assert.ok(filaBloque(md, 'U').startsWith('| U | APROBADO | ? → respaldo | 0 (0 antes) | 2 |'));
+});
+
+test('C2: el resumen separa los aprobados relanzados y el JSON los cuenta aparte', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'R', 'resultado-intento1.json'),
+    resultado({ estado: 'ESCALADO', codigo: 'NO_CONVERGE', correcciones: 2 }),
+  );
+  escribirJson(path.join(raiz, 'R', 'resultado.json'), resultado({ correcciones: 0 }));
+  escribirJson(path.join(raiz, 'A', 'resultado.json'), resultado({ correcciones: 0 }));
+  escribirJson(path.join(raiz, 'B', 'resultado.json'), resultado({ correcciones: 1 }));
+
+  const metricas = recolectarMetricas(raiz);
+  const md = formatearMetricasMd(metricas);
+  assert.ok(md.includes('- Aprobados: 3 (r0: 1, r1: 1, r0 tras relanzar: 1)'));
+  assert.deepEqual(metricas.totales.aprobadosPorRonda, { 0: 1, 1: 1 });
+  assert.deepEqual(metricas.totales.aprobadosTrasRelanzarPorRonda, { 0: 1 });
+});
+
+test('C3: tres intentos suman las rondas anteriores y juntan los implementadores repetidos', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'R', 'resultado-intento1.json'),
+    resultado({ correcciones: 2, modelos: { implementador: 'opencode:nan/deepseek-v4-flash#high' } }),
+  );
+  escribirJson(
+    path.join(raiz, 'R', 'resultado-intento2.json'),
+    resultado({ correcciones: 1, modelos: { implementador: 'opencode:nan/deepseek-v4-flash#high' } }),
+  );
+  escribirJson(
+    path.join(raiz, 'R', 'resultado.json'),
+    resultado({ correcciones: 0, modelos: { implementador: 'claude:sonnet@high' } }),
+  );
+
+  const metricas = recolectarMetricas(raiz);
+  const [bloque] = metricas.bloques;
+  assert.equal(bloque.correccionesAnteriores, 3);
+  assert.deepEqual(bloque.implementadores, [
+    'opencode:nan/deepseek-v4-flash#high',
+    'opencode:nan/deepseek-v4-flash#high',
+    'claude:sonnet@high',
+  ]);
+  const md = formatearMetricasMd(metricas);
+  assert.ok(filaBloque(md, 'R').includes('| nan/deepseek-v4-flash#high → sonnet@high | 0 (3 antes) | 3 |'));
+});
+
+test('C4: un intento anterior sin correcciones da (? antes) y el final sin correcciones da un guion', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'previo-roto', 'resultado-intento1.json'),
+    resultado({ correcciones: '2' }),
+  );
+  escribirJson(path.join(raiz, 'previo-roto', 'resultado.json'), resultado({ correcciones: 0 }));
+
+  escribirJson(
+    path.join(raiz, 'final-roto', 'resultado-intento1.json'),
+    resultado({ correcciones: 2 }),
+  );
+  escribirJson(path.join(raiz, 'final-roto', 'resultado.json'), resultado({ correcciones: undefined }));
+
+  const metricas = recolectarMetricas(raiz);
+  const porNombre = new Map(metricas.bloques.map((bloque) => [bloque.bloque, bloque]));
+  assert.equal(porNombre.get('previo-roto').correccionesAnteriores, null);
+  assert.equal(porNombre.get('final-roto').correcciones, null);
+  assert.equal(porNombre.get('final-roto').correccionesAnteriores, 2);
+
+  const md = formatearMetricasMd(metricas);
+  assert.ok(filaBloque(md, 'previo-roto').includes('| 0 (? antes) | 2 |'));
+  assert.ok(filaBloque(md, 'final-roto').includes('| — (2 antes) | 2 |'));
+});
+
+test('C5: un solo intento conserva las Rondas de hoy y muestra su implementador', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'solo', 'resultado.json'),
+    resultado({ correcciones: 1, modelos: { implementador: 'claude:sonnet@high' } }),
+  );
+
+  const [bloque] = recolectarMetricas(raiz).bloques;
+  assert.equal(bloque.correccionesAnteriores, 0);
+  assert.deepEqual(bloque.implementadores, ['claude:sonnet@high']);
+  assert.ok(filaBloque(formatearMetricasMd(recolectarMetricas(raiz)), 'solo').includes('| sonnet@high | 1 | 1 |'));
+});
+
+test('C6: Implementó toma lo que sigue al primer dos puntos, luego parUsado y luego ?', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'con-dos-puntos', 'resultado.json'),
+    resultado({ modelos: { implementador: 'claude:sonnet@high' }, parUsado: 'principal' }),
+  );
+  escribirJson(
+    path.join(raiz, 'sin-dos-puntos', 'resultado.json'),
+    resultado({ modelos: { implementador: 'opencode' } }),
+  );
+  escribirJson(
+    path.join(raiz, 'por-par', 'resultado.json'),
+    resultado({ modelos: { implementador: '' }, parUsado: 'respaldo' }),
+  );
+  escribirJson(
+    path.join(raiz, 'sin-nada', 'resultado.json'),
+    resultado({ modelos: {}, parUsado: null }),
+  );
+
+  const metricas = recolectarMetricas(raiz);
+  const md = formatearMetricasMd(metricas);
+  assert.ok(filaBloque(md, 'con-dos-puntos').includes('| sonnet@high |'));
+  assert.ok(filaBloque(md, 'sin-dos-puntos').includes('| opencode |'));
+  assert.ok(filaBloque(md, 'por-par').includes('| respaldo |'));
+  assert.ok(filaBloque(md, 'sin-nada').includes('| — |'));
+
+  const mdSinIntentos = formatearMetricasMd({
+    carpeta: 'C:/resultados',
+    bloques: [
+      {
+        bloque: 'sin-intentos',
+        estado: 'APROBADO',
+        codigo: 'OK',
+        correcciones: 0,
+        intentos: 0,
+        tokensEntrada: 0,
+        tokensCache: 0,
+        tokensSalida: 0,
+        costoUsd: null,
+        duracionSegundos: 0,
+        porModelo: {},
+      },
+    ],
+    totales: {
+      bloques: 1,
+      aprobados: 1,
+      aprobadosPorRonda: { 0: 1 },
+      aprobadosTrasRelanzarPorRonda: {},
+      escalados: {},
+      errores: 0,
+      otros: 0,
+      relanzados: 0,
+      tokensEntrada: 0,
+      tokensCache: 0,
+      tokensSalida: 0,
+      costoUsd: null,
+      duracionSegundos: 0,
+      porModelo: {},
+    },
+    errores: [],
+  });
+  assert.ok(filaBloque(mdSinIntentos, 'sin-intentos').includes('| — | 0 |'));
+});
+
+test('C7: el JSON trae correccionesAnteriores e implementadores completos por intento', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'R', 'resultado-intento1.json'),
+    resultado({ correcciones: 2, modelos: { implementador: 'opencode:nan/deepseek-v4-flash#high' } }),
+  );
+  escribirJson(
+    path.join(raiz, 'R', 'resultado.json'),
+    resultado({ correcciones: 0, modelos: { implementador: 'claude:sonnet@high' } }),
+  );
+  escribirJson(path.join(raiz, 'solo', 'resultado.json'), resultado({ correcciones: 1 }));
+  escribirJson(
+    path.join(raiz, 'roto', 'resultado-intento1.json'),
+    resultado({ correcciones: null, parUsado: null, modelos: {} }),
+  );
+  escribirJson(path.join(raiz, 'roto', 'resultado.json'), resultado({ correcciones: 0 }));
+
+  const bloqueR = recolectarMetricas(raiz).bloques.find((bloque) => bloque.bloque === 'R');
+  assert.equal(bloqueR.correccionesAnteriores, 2);
+  assert.deepEqual(bloqueR.implementadores, [
+    'opencode:nan/deepseek-v4-flash#high',
+    'claude:sonnet@high',
+  ]);
+
+  const bloques = new Map(recolectarMetricas(raiz).bloques.map((bloque) => [bloque.bloque, bloque]));
+  assert.equal(bloques.get('solo').correccionesAnteriores, 0);
+  assert.equal(bloques.get('roto').correccionesAnteriores, null);
+  assert.deepEqual(bloques.get('roto').implementadores, [null, 'opencode:nan/modelo']);
 });
