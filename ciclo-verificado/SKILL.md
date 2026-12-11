@@ -588,8 +588,9 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
      se sigue informando. Una prueba diferencial lo comprueba con un
      corpus de comandos.
    - **Temporal:** si con las carpetas temporales permitidas el acceso ya
-     no sale, se informa como `temporal`. Son temporales `os.tmpdir()` y
-     la carpeta de OpenCode, o la lista de `CICLO_TEMPORALES` (separada
+     no sale, se informa como `temporal`. Son temporales `os.tmpdir()` y,
+     solo en los turnos de OpenCode, su carpeta (`~/.local/share/opencode`);
+     o la lista de `CICLO_TEMPORALES` para los dos motores (separada
      por `path.delimiter`; vacía, ninguna). Como lo resuelve el mismo
      análisis, `cd <temporal> && cat ../x` sale `fuera`. Sin `repo`, esta
      regla no se aplica.
@@ -633,9 +634,18 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etique
    - los turnos de agy no se auditan (issue #21) y quedan en
      `turnosSinAuditar`;
    - un turno de Claude Code queda sin auditar, con su motivo, si no se
-     encuentra el historial, si una línea no se puede leer o si usa una
-     herramienta que la auditoría no traduce; por eso el turno corre con
-     `--tools` y solo esas herramientas;
+     encuentra el historial, si una línea no se puede leer, si una llamada
+     quedó sin resultado o si usa una herramienta que la auditoría no
+     traduce; por eso el turno corre con `--tools` y solo esas herramientas;
+   - en Claude Code, la carpeta de cada llamada sale del `cwd` del
+     resultado anterior, y las rutas relativas de `Read`, `Write`, `Edit`,
+     `Glob` y `Grep` se resuelven contra el repositorio (`Glob` y `Grep`
+     sin `path` no se informan: buscan en la carpeta actual). Es suficiente
+     porque Claude Code devuelve la terminal al proyecto si un `cd` sale de
+     él ("Shell cwd was reset"; comprobado con `claude -p` 2.1.345): la
+     carpeta actual nunca queda fuera, y una ruta que sale desde una
+     subcarpeta también sale desde la raíz. Si se agrega `--add-dir` a los
+     turnos, hay que revisar esto;
    - lo que hagan los subagentes no se audita (sin `Task` no debería
      haberlos);
    - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o
