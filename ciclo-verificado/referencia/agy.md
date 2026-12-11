@@ -208,6 +208,46 @@ intentaba. Si el comando es legítimo, agregarlo a la lista y relanzar con un
 `retoma.md` (el trabajo hecho sigue en el árbol). Si no lo es, revisar la
 instrucción.
 
+## Auditoría de los turnos de agy
+
+El ciclo audita los accesos de cada turno de agy leyendo la conversación que
+agy deja en disco, como hace con el historial de Claude Code (el detalle de la
+clasificación está en [script.md](script.md), "Auditoría de los turnos").
+
+- La conversación es una base SQLite en
+  `~/.gemini/antigravity-cli/conversations/<conversation_id>.db`. La carpeta
+  se cambia con la variable `CICLO_AGY_CONVERSACIONES` (la usan las pruebas).
+  El `conversation_id` es el de la salida de `agy -p --output-format json`.
+- Se abre en solo lectura con `node:sqlite`. Con un Node que no lo trae, los
+  turnos quedan sin auditar (`node:sqlite no disponible`) y el ciclo sigue.
+- Al retomar una conversación, la misma base sigue creciendo: el script cuenta
+  los pasos antes del turno y audita solo los que dejó ese turno. Si la salida
+  trae otro `conversation_id`, esa base se lee entera.
+- Se leen los pasos de herramienta (`step_type = 132`): `run_command`,
+  `read_file`, `write_file`, `edit_file` y `search_web`. El estado del paso
+  decide el resultado: 3 (terminó) y 6 (en segundo plano) cuentan como
+  ejecutados, 7 (negado por la lista de permisos) sale como acceso `negado`, y
+  cualquier otro deja el turno sin auditar (`llamada sin resultado:
+  <herramienta>`).
+- `manage_task`, `update_steps` y `finish` se omiten: no tocan archivos ni la
+  red.
+- **Lista blanca de Engram:** un `call_mcp_tool` cuyo `ServerName` es
+  exactamente `engram` se omite, porque Engram solo lee y escribe su propia
+  memoria. Cualquier otro servidor (también `engram-otro` o `Engram`) deja el
+  turno sin auditar con `herramienta sin auditar: call_mcp_tool
+  <servidor>/<herramienta>`, igual que cualquier herramienta desconocida.
+- **Línea de `BypassSandbox`:** si el turno trae `run_command` con
+  `BypassSandbox: true`, el log dice `r<n> <rol>: agy corrio <k> comandos fuera
+  del sandbox`. Es solo un aviso para revisar el diff: no cambia
+  `resultado.json`.
+- **El formato interno puede cambiar con agy.** El `step_payload` es un
+  protobuf sin esquema publicado y el script solo conoce los campos medidos en
+  agy 1.5.28 (la llamada en el campo `5.4` con id, nombre y argumentos JSON, y
+  la carpeta donde corrió un comando en `140.2.6.2.7`). Si una versión nueva
+  los mueve, el turno queda sin auditar con su motivo en vez de dar un
+  resultado falso; al ver `turnosSinAuditar` de agy en bloques que antes se
+  auditaban, revisar primero la versión de agy.
+
 ## El agy de Juan
 
 - Corre en turbo (`toolPermission: always-proceed`, en

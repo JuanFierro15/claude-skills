@@ -379,10 +379,13 @@ si algo de otra tarea se cayó:
   reporte. `accesosVariable` se lee por encima, buscando una escritura hacia
   una variable que pueda apuntar fuera (`cp a $DEST`). `accesosTemporal` y
   `accesosNegados` son las falsas alarmas de siempre y se miran solo si algo
-  no cuadra. Se auditan los turnos de OpenCode y de Claude Code; los de agy
-  no.
-- `turnosSinAuditar`: los turnos cuyos accesos no se pudieron revisar (los
-  de agy, o uno de Claude Code que no se pudo auditar), con su motivo. No
+  no cuadra. Se auditan los turnos de OpenCode, de Claude Code y de agy (este
+  último leyendo la conversación que agy guarda en disco, un formato interno
+  que puede cambiar con agy: si no se entiende, el turno queda sin auditar;
+  ver [referencia/agy.md](referencia/agy.md)).
+- `turnosSinAuditar`: los turnos cuyos accesos no se pudieron revisar (uno de
+  agy o de Claude Code cuyo historial no se pudo leer o usó una herramienta
+  que la auditoría no traduce), con su motivo. No
   quiere decir que hubo un problema, sino que sus accesos no se vieron: si el
   bloque toca algo sensible, mirar el diff con eso en mente.
 - `senalesDebilitamiento`: cada `omitida`, `silenciador`, `pruebaBorrada`,

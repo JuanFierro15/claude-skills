@@ -23,6 +23,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
 | `auditoria.mjs` | Auditoría de los accesos de OpenCode y Claude Code |
 | `sesion-claude.mjs` | Historial de sesión de Claude Code: lo ubica y traduce sus llamadas para la auditoría |
+| `sesion-agy.mjs` | Conversación de agy (base SQLite): la ubica, cuenta sus pasos y traduce sus llamadas para la auditoría |
 | `metricas.mjs` | `--metricas`: junta los `resultado.json` de una carpeta |
 
 Cada módulo importa solo de los anteriores de la tabla, y `ciclo.mjs`
@@ -99,11 +100,14 @@ Claude.
      son navegadores headless. Nunca el script ni sus ancestros.
    - Cada cierre queda en `procesosCerrados` y en el log.
 
-   Además audita los turnos de OpenCode (por sus eventos) y los de Claude
+   Además audita los turnos de OpenCode (por sus eventos), los de Claude
    Code (por su historial de sesión en
    `~/.claude/projects/<carpeta>/<session_id>.jsonl`, o bajo
-   `CLAUDE_CONFIG_DIR`, leyendo solo las líneas nuevas de ese turno): ver
-   "Auditoría de los turnos".
+   `CLAUDE_CONFIG_DIR`, leyendo solo las líneas nuevas de ese turno) y los de
+   agy (por su conversación en
+   `~/.gemini/antigravity-cli/conversations/<conversation_id>.db`, o bajo
+   `CICLO_AGY_CONVERSACIONES`, leyendo solo los pasos nuevos de ese turno):
+   ver "Auditoría de los turnos".
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
    cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
@@ -213,8 +217,13 @@ en cualquier otra parte del comando.
 
 Límites:
 
-- los turnos de agy no se auditan (issue #21) y quedan en
-  `turnosSinAuditar`;
+- un turno de agy queda sin auditar, con su motivo, si la salida no trae
+  `conversation_id`, si no existe la base de la conversación o `node:sqlite`
+  no carga (hace falta un Node con ese módulo), si falta la tabla `steps` o
+  el turno no dejó pasos, si un paso no se puede leer, si una llamada quedó
+  sin resultado o si usa una herramienta que la auditoría no traduce; los
+  detalles, la lista blanca de Engram y la línea de `BypassSandbox` están en
+  [agy.md](agy.md);
 - un turno de Claude Code queda sin auditar, con su motivo, si no se
   encuentra el historial, si una línea no se puede leer, si una llamada
   quedó sin resultado o si usa una herramienta que la auditoría no traduce;
@@ -244,8 +253,13 @@ Code que no se pudo auditar deja `r<n> <rol>: auditoria no disponible
 (<motivo>)` (por ejemplo `la salida no trae session_id`, `no se encontro el
 historial de la sesion`, `el turno no dejo lineas en el historial`, `linea
 ilegible en el historial`, `herramienta sin auditar: <nombre>` o `error al
-leer el historial: <error>`); los turnos de agy no dejan esa línea, solo
-quedan en `turnosSinAuditar`. Las líneas del final, `auditoria: <n> turnos sin
+leer el historial: <error>`), y uno de agy deja la misma línea con sus
+motivos (`la salida no trae conversation_id`, `no se encontro la conversacion
+de agy`, `el turno no dejo pasos en la conversacion`, `llamada sin resultado:
+<herramienta>`, `herramienta sin auditar: <nombre>`, `node:sqlite no
+disponible` o `error al leer la conversacion: <error>`); además, un turno de
+agy con comandos `run_command` que pidieron `BypassSandbox` deja `r<n> <rol>:
+agy corrio <k> comandos fuera del sandbox`. Las líneas del final, `auditoria: <n> turnos sin
 auditar` y una `auditoria: sin auditar <turno> (<motor>): <motivo>` por cada
 uno, salen junto con la línea final `auditoria:` solo si al menos un turno se
 auditó; si ninguno se auditó, no sale ninguna.
@@ -340,7 +354,11 @@ prueba final y los ids de conversación:
 
 - Usan agentes falsos (`scripts/pruebas/agy-falso.mjs`, `claude-falso.mjs` y
   `opencode-falso.mjs`, elegidos con `CICLO_AGY`, `CICLO_CLAUDE` y
-  `CICLO_OPENCODE`). `CICLO_POLL_CUOTA_MS` acorta la espera entre lecturas
+  `CICLO_OPENCODE`). El agy falso arma la conversación de un turno en
+  `<CICLO_AGY_CONVERSACIONES>/<id>.db` con `scripts/pruebas/agy-sqlite.mjs`
+  (el paso del escenario trae `conversacionAgy: { id, pasos }`), y toda
+  prueba que lance el script apunta `CICLO_AGY_CONVERSACIONES` a una carpeta
+  temporal, nunca al `~/.gemini` real (`ejecutarCiclo` ya lo pone). `CICLO_POLL_CUOTA_MS` acorta la espera entre lecturas
   de cuota. Para el presupuesto, `CICLO_ESTADO_CUOTA` apunta a un archivo de
   estado temporal y `CICLO_AHORA_MS` fija la hora: ninguna prueba escribe en
   `estado/`. `CICLO_CANDADO_ESPERA_MS` y `CICLO_CANDADO_EXPIRA_MS` acortan
