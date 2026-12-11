@@ -200,15 +200,23 @@ function traducirPaso(fila, repo) {
     return { motivo: `herramienta sin auditar: call_mcp_tool ${argumentos.ServerName}/${argumentos.ToolName}` };
   }
 
+  // Sin el argumento que la auditoria necesita no se sabe que se intento: el turno
+  // queda sin auditar, tambien si el paso fue negado.
+  const sinArgumento = (requerido) => ({ motivo: `paso ${fila.idx}: ${nombre} sin ${requerido}` });
+  const esTextoNoVacio = (valor) => typeof valor === 'string' && valor.trim().length > 0;
+
   let tool;
   let input;
   if (nombre === 'run_command') {
+    if (!esTextoNoVacio(argumentos.CommandLine)) return sinArgumento('CommandLine');
     tool = 'bash';
     input = { command: argumentos.CommandLine, workdir: carpeta ?? repo };
   } else if (Object.hasOwn(HERRAMIENTAS_ARCHIVO, nombre)) {
+    if (!esTextoNoVacio(argumentos.Path)) return sinArgumento('Path');
     tool = HERRAMIENTAS_ARCHIVO[nombre];
     input = { filePath: argumentos.Path };
   } else if (nombre === 'search_web') {
+    if (!esTextoNoVacio(argumentos.query)) return sinArgumento('query');
     tool = 'websearch';
     input = { query: argumentos.query };
   } else {

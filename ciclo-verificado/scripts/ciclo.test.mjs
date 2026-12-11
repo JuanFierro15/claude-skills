@@ -10042,6 +10042,110 @@ describe('eventosDesdeConversacionAgy: traduccion y auditoria', () => {
     );
     assert.equal(texto.comandosSinSandbox, 0);
   });
+
+  test('B2.2 C1. un run_command sin CommandLine, vacio, de espacios o no texto deja el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const variantes = [
+      { command: 'cat ../../secreto.txt' },
+      {},
+      { CommandLine: '' },
+      { CommandLine: '   ' },
+      { CommandLine: 42 },
+      { CommandLine: null },
+    ];
+    variantes.forEach((argumentos, i) => {
+      const res = leerBaseAgy(carpetas, [{ herramienta: 'run_command', argumentos }], { id: `conv-${i}` });
+      assert.deepEqual(res, { disponible: false, motivo: 'paso 0: run_command sin CommandLine' }, JSON.stringify(argumentos));
+    });
+  });
+
+  test('B2.2 C2. read_file, write_file y edit_file sin Path, vacio o no texto dejan el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const variantes = [
+      { TargetFile: '../../fuera.txt', Content: 'x' },
+      { Path: '' },
+      { Path: '  \t ' },
+      { Path: 7 },
+      { Path: ['a.txt'] },
+    ];
+    let n = 0;
+    for (const herramienta of ['read_file', 'write_file', 'edit_file']) {
+      for (const argumentos of variantes) {
+        const res = leerBaseAgy(carpetas, [{ herramienta, argumentos }], { id: `conv-${n}` });
+        n += 1;
+        assert.deepEqual(res, { disponible: false, motivo: `paso 0: ${herramienta} sin Path` }, `${herramienta} ${JSON.stringify(argumentos)}`);
+      }
+    }
+  });
+
+  test('B2.2 C3. un search_web sin query o con query vacia deja el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const variantes = [{ q: 'precio' }, {}, { query: '' }, { query: '   ' }, { query: 3 }];
+    variantes.forEach((argumentos, i) => {
+      const res = leerBaseAgy(carpetas, [{ herramienta: 'search_web', argumentos }], { id: `conv-${i}` });
+      assert.deepEqual(res, { disponible: false, motivo: 'paso 0: search_web sin query' }, JSON.stringify(argumentos));
+    });
+  });
+
+  test('B2.2 C4. un paso negado (estado 7) sin el argumento requerido tambien deja el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const casos = [
+      [{ herramienta: 'run_command', argumentos: { command: 'x' }, estado: 7 }, 'run_command sin CommandLine'],
+      [{ herramienta: 'write_file', argumentos: { TargetFile: 'x' }, estado: 7 }, 'write_file sin Path'],
+      [{ herramienta: 'search_web', argumentos: {}, estado: 7 }, 'search_web sin query'],
+    ];
+    casos.forEach(([paso, motivo], i) => {
+      const res = leerBaseAgy(carpetas, [paso], { id: `conv-${i}` });
+      assert.deepEqual(res, { disponible: false, motivo: `paso 0: ${motivo}` });
+    });
+  });
+
+  test('B2.2 C5. una llamada valida seguida de una incompleta deja el turno sin auditar y nombra el paso incompleto', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const res = leerBaseAgy(carpetas, [
+      pasoComando('echo hola'),
+      pasoArchivo('read_file', path.join(carpetas.repo, 'a.js')),
+      { herramienta: 'write_file', argumentos: { TargetFile: '../../fuera.txt', Content: 'x' } },
+    ]);
+    assert.deepEqual(res, { disponible: false, motivo: 'paso 2: write_file sin Path' });
+  });
+
+  test('B2.2 C6. las herramientas internas y call_mcp_tool de engram con argumentos vacios se siguen omitiendo', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const res = leerBaseAgy(carpetas, [
+      pasoInterno('manage_task'),
+      pasoInterno('update_steps'),
+      pasoInterno('finish'),
+      { herramienta: 'call_mcp_tool', argumentos: { ServerName: 'engram' } },
+    ]);
+    assert.deepEqual(res, { disponible: true, eventos: [], comandosSinSandbox: 0 });
+  });
+
+  test('B2.2 C7. las llamadas validas dan los mismos eventos y un Path relativo que sale del repo sigue siendo fuera', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const res = leerBaseAgy(carpetas, [
+      pasoComando('cat src/a.js'),
+      pasoArchivo('read_file', 'src/a.js'),
+      pasoArchivo('write_file', '../x.txt'),
+      pasoArchivo('edit_file', 'src/b.js'),
+      { herramienta: 'search_web', argumentos: { query: 'hola' } },
+    ]);
+    assert.equal(res.disponible, true);
+    assert.deepEqual(
+      res.eventos.map((evento) => evento.part),
+      [
+        { type: 'tool', tool: 'bash', state: { input: { command: 'cat src/a.js', workdir: carpetas.repo } } },
+        { type: 'tool', tool: 'read', state: { input: { filePath: 'src/a.js' } } },
+        { type: 'tool', tool: 'write', state: { input: { filePath: '../x.txt' } } },
+        { type: 'tool', tool: 'edit', state: { input: { filePath: 'src/b.js' } } },
+        { type: 'tool', tool: 'websearch', state: { input: { query: 'hola' } } },
+      ],
+    );
+    assert.deepEqual(auditarEventosAgy(res.eventos, carpetas.repo), [
+      { herramienta: 'write', detalle: '../x.txt', negado: false, escritura: true, clase: 'fuera' },
+      { herramienta: 'websearch', detalle: 'hola', negado: false, escritura: false, clase: 'fuera' },
+    ]);
+  });
 });
 
 describe('auditoria de los turnos de agy en el ciclo', () => {
@@ -10203,6 +10307,24 @@ describe('auditoria de los turnos de agy en el ciclo', () => {
     ]);
     assert.ok(res.stderr.includes('r0 implementador: auditoria no disponible (herramienta sin auditar: list_dir)'));
     assert.ok(res.stderr.includes('auditoria: sin auditar r0-implementador (agy): herramienta sin auditar: list_dir'));
+  });
+
+  test('B2.2 C8. un turno con write_file sin Path queda en turnosSinAuditar con el paso y el ciclo termina APROBADO', (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    fs.writeFileSync(env.escenario, JSON.stringify([
+      conPasos(pasoImpl(), 'ci-1', [
+        { herramienta: 'write_file', argumentos: { TargetFile: '../../fuera.txt', Content: 'x' } },
+      ]),
+      conPasos(pasoVerifAgy(hacerVeredicto('APROBADO')), 'cv-1', sinAccesosAgy),
+    ]), 'utf8');
+    const res = correrAgyAuditado(env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.turnosSinAuditar, [
+      { turno: 'r0-implementador', motor: 'agy', motivo: 'paso 0: write_file sin Path' },
+    ]);
+    assert.deepEqual(res.resultado.accesosFuera, []);
+    assert.ok(res.stderr.includes('r0 implementador: auditoria no disponible (paso 0: write_file sin Path)'));
   });
 
   test('I6. dos run_command con BypassSandbox true dejan la linea de log y resultado.json no cambia de forma', (t) => {
