@@ -92,6 +92,16 @@ function entradaBash(cwd, command) {
   };
 }
 
+function entradaPowerShell(cwd, command) {
+  return {
+    session_id: 'sesion-prueba',
+    cwd,
+    hook_event_name: 'PreToolUse',
+    tool_name: 'PowerShell',
+    tool_input: { command },
+  };
+}
+
 function assertPasa(resultado) {
   assert.equal(resultado.codigo, 0, `codigo de salida: ${resultado.error}`);
   assert.equal(resultado.salida, '');
@@ -127,6 +137,14 @@ function assertPasaComando(cwd, comando) {
 function assertBloqueaComando(cwd, comando, prefijo) {
   const motivo = assertBloqueado(ejecutarHook(entradaBash(cwd, comando)), prefijo);
   return motivo;
+}
+
+function assertPasaPowerShell(cwd, comando) {
+  assertPasa(ejecutarHook(entradaPowerShell(cwd, comando)));
+}
+
+function assertBloqueaPowerShell(cwd, comando, prefijo) {
+  return assertBloqueado(ejecutarHook(entradaPowerShell(cwd, comando)), prefijo);
 }
 
 function rutaGitBash(ruta) {
@@ -767,5 +785,302 @@ describe('C15: README', () => {
     assert.ok(texto.includes('git update-ref'));
     assert.ok(!/\b(gpt|chatgpt|gemini|opus|sonnet|haiku|deepseek|codex|copilot|llama)\b/i.test(texto));
     assert.ok(!texto.includes('Claude Code'));
+  });
+});
+
+describe('README del bloque h2: Bash y PowerShell', () => {
+  test('registra las dos herramientas, explica por que y documenta los limites', () => {
+    const ruta = path.join(AQUI, 'README.md');
+    const texto = fs.readFileSync(ruta, 'utf8');
+
+    assert.ok(texto.includes('"matcher": "Bash|PowerShell"'));
+    assert.ok(texto.includes('"if": "Bash(git *)"'));
+    assert.ok(texto.includes('"if": "PowerShell(git *)"'));
+    assert.ok(texto.includes('powershell -c'));
+    assert.ok(texto.includes('Invoke-Expression'));
+    assert.ok(texto.includes('Start-Process'));
+    assert.ok(texto.includes('cmd /c'));
+    assert.ok(texto.includes('no se dispara'));
+    assert.ok(texto.includes('cada una lleva su propio manejador'));
+    assert.ok(!texto.includes('Claude Code'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PowerShell
+// ---------------------------------------------------------------------------
+
+describe('PowerShell C1: en main se bloquean los comandos que crean commits', () => {
+  test('bloquea la lista de C1 y deja pasar lo mismo que Bash', () => {
+    const repo = crearRepo('ps-c1-main');
+    git(['branch', 'feat'], repo);
+    const sha = git(['rev-parse', 'HEAD'], repo).trim();
+
+    for (const comando of comandosDeRama(sha)) {
+      const motivo = assertBloqueaPowerShell(repo, comando, PREFIJO_RAMA('main'));
+      assert.ok(motivo.includes(`Bloqueado: \`${comando}\``), motivo);
+      assert.ok(motivo.includes('No busques otra forma de correrlo.'));
+    }
+
+    const enFeat = crearRepo('ps-c1-feat');
+    git(['switch', '-c', 'feat/x'], enFeat);
+    for (const comando of comandosDeRama(sha)) {
+      assertPasaPowerShell(enFeat, comando);
+    }
+    assertBloqueaPowerShell(enFeat, 'git push origin feat/x:main', 'Este push apunta a main');
+    assertPasaPowerShell(enFeat, 'git push -u origin feat/x');
+    for (const comando of ['git merge --abort', 'git pull', 'git switch -c feat/x']) {
+      assertPasaPowerShell(repo, comando);
+    }
+  });
+});
+
+describe('PowerShell C2: operador de llamada, ruta y .exe', () => {
+  test('bloquea las formas de invocar git', () => {
+    const repo = crearRepo('ps-c2');
+    for (const comando of [
+      '& git commit -m x',
+      "& 'C:\\Program Files\\Git\\cmd\\git.exe' commit -m x",
+      '& "git.exe" commit -m x',
+      'git.exe commit -m x',
+      'GIT commit -m x',
+    ]) {
+      assertBloqueaPowerShell(repo, comando, PREFIJO_RAMA('main'));
+    }
+  });
+});
+
+describe('PowerShell C3: los cambios de carpeta', () => {
+  test('usa la rama del repo al que cambia, con todas las formas del comando', () => {
+    const enMain = crearRepo('ps-c3-main');
+    const enFeat = crearRepo('ps-c3-feat');
+    git(['switch', '-c', 'feat/x'], enFeat);
+    const conBarras = enMain.replace(/\\/g, '/');
+    const variantes = [
+      `Set-Location '${enMain}'; git commit -m x`,
+      `Set-Location "${conBarras}"; git commit -m x`,
+      `cd ${enMain}; git commit -m x`,
+      `sl ${enMain}; git commit -m x`,
+      `chdir ${enMain}; git commit -m x`,
+      `Push-Location ${enMain}; git commit -m x`,
+      `pushd ${enMain}; git commit -m x`,
+      `Set-Location -Path ${enMain}; git commit -m x`,
+      `Set-Location -LiteralPath '${enMain}'; git commit -m x`,
+      `set-location ${enMain}; git commit -m x`,
+      `PUSH-LOCATION ${enMain}; git commit -m x`,
+    ];
+    for (const comando of variantes) {
+      assertBloqueaPowerShell(enFeat, comando, PREFIJO_RAMA('main'));
+    }
+    assertPasaPowerShell(enMain, `Set-Location '${enFeat}'; git commit -m x`);
+  });
+
+  test('resuelve rutas absolutas, relativas, con espacios y de la casa', () => {
+    const relativo = crearRepo('ps-c3-relativo');
+    assertBloqueaPowerShell(
+      RAIZ,
+      `cd ${path.basename(relativo)}; git commit -m x`,
+      PREFIJO_RAMA('main'),
+    );
+
+    const conEspacios = crearRepo('ps c3 con espacios');
+    assertBloqueaPowerShell(
+      RAIZ,
+      `Set-Location "${conEspacios.replace(/\\/g, '/')}"; git commit -m x`,
+      PREFIJO_RAMA('main'),
+    );
+
+    const enCasa = crearRepo('ps-c3-casa', 'main', CASA);
+    const relativaCasa = path.relative(CASA, enCasa).replace(/\\/g, '/');
+    for (const inicio of ['~', '$HOME', '${HOME}']) {
+      assertBloqueaPowerShell(
+        CASA,
+        `cd ${inicio}/${relativaCasa}; git commit -m x`,
+        PREFIJO_RAMA('main'),
+      );
+    }
+    for (const inicio of ['$env:USERPROFILE', '$env:HOME']) {
+      assertBloqueaPowerShell(
+        CASA,
+        `cd ${inicio}/${relativaCasa}; git commit -m x`,
+        PREFIJO_RAMA('main'),
+      );
+    }
+    assertBloqueaPowerShell(
+      CASA,
+      'cd ${env:USERPROFILE}/' + relativaCasa + '; git commit -m x',
+      PREFIJO_RAMA('main'),
+    );
+  });
+
+  test('despues de una carpeta desconocida los segmentos siguientes pasan', () => {
+    const repo = crearRepo('ps-c3-desconocida');
+    for (const comando of [
+      'Pop-Location; git commit -m x',
+      'popd; git commit -m x',
+      'cd -; git commit -m x',
+      'cd; git commit -m x',
+      'Set-Location; git commit -m x',
+      'Set-Location -Path; git commit -m x',
+      'Set-Location $env:TEMP; git commit -m x',
+      'cd $OTRA; git commit -m x',
+      'pushd; git commit -m x',
+    ]) {
+      assertPasaPowerShell(repo, comando);
+    }
+    assertBloqueaPowerShell(
+      RAIZ,
+      `popd; Set-Location '${repo}'; git commit -m x`,
+      PREFIJO_RAMA('main'),
+    );
+  });
+});
+
+describe('PowerShell C4: la rama cambia dentro del comando, por repo', () => {
+  test('simula el cambio de rama por repo y parte con los separadores', () => {
+    const repo = crearRepo('ps-c4-main');
+    assertPasaPowerShell(repo, 'git switch -c feat/x; git commit -m a');
+    assertPasaPowerShell(repo, 'git switch -c feat/x\ngit commit -m a');
+
+    const enFeat = crearRepo('ps-c4-feat');
+    git(['switch', '-c', 'feat/x'], enFeat);
+    assertBloqueaPowerShell(
+      enFeat,
+      'git switch main; git merge --no-ff feat/x',
+      PREFIJO_RAMA('main'),
+    );
+    assertBloqueaPowerShell(
+      enFeat,
+      'git switch main\ngit merge --no-ff feat/x',
+      PREFIJO_RAMA('main'),
+    );
+
+    const a = crearRepo('ps-c4-a');
+    git(['switch', '-c', 'feat/x'], a);
+    const b = crearRepo('ps-c4-b');
+    assertBloqueaPowerShell(
+      a,
+      `Set-Location '${a}'; git switch -c f; Set-Location '${b}'; git commit -m a`,
+      PREFIJO_RAMA('main'),
+    );
+
+    for (const comando of [
+      'git status; git commit -m a',
+      'git status\ngit commit -m a',
+      'git status | git commit -m a',
+      'git status && git commit -m a',
+      'git status || git commit -m a',
+      'git status & git commit -m a',
+      'git commit -m a & git status',
+    ]) {
+      assertBloqueaPowerShell(repo, comando, PREFIJO_RAMA('main'));
+    }
+  });
+});
+
+describe('PowerShell C5: comillas, here-strings y comentarios', () => {
+  test('lo que va entre comillas o en un comentario no se evalua', () => {
+    const repo = crearRepo('ps-c5-feat');
+    git(['switch', '-c', 'feat/x'], repo);
+    const comandos = [
+      'git commit -m "arregla; git push origin main"',
+      "git commit -m 'a && git push origin main'",
+      "git commit -m 'it''s; git push origin main'",
+      'git commit -m "a`"; git push origin main"',
+      'git commit -m "a`"; git push origin main',
+      'git commit -m "a""b; git push origin main"',
+      "git commit -m @'\narregla\ngit push origin main\n'@",
+      'git commit -m @"\narregla\ngit push origin main\n"@',
+      '# git push origin main',
+      'git status # git push origin main',
+      '<# git push origin main #>',
+      'Write-Output "git commit"',
+    ];
+    for (const comando of comandos) {
+      assertPasaPowerShell(repo, comando);
+    }
+
+    const enMain = crearRepo('ps-c5-main');
+    assertBloqueaPowerShell(enMain, "git commit -m @'\nmensaje\n'@", PREFIJO_RAMA('main'));
+    assertBloqueaPowerShell(enMain, 'git pu`sh origin main', 'Este push apunta a main');
+    assertPasaPowerShell(enMain, 'git status # nota; git commit -m x');
+    assertBloqueaPowerShell(repo, 'git push origin `\nmain', 'Este push apunta a main');
+  });
+});
+
+describe('PowerShell C6: las redirecciones no son argumentos', () => {
+  test('no confunde el destino de la redireccion con un refspec', () => {
+    const repo = crearRepo('ps-c6-feat');
+    git(['switch', '-c', 'feat/x'], repo);
+    assertPasaPowerShell(repo, 'git push origin feat/x 2>&1 | Out-Null');
+    assertPasaPowerShell(repo, 'git push origin feat/x > main');
+    assertPasaPowerShell(repo, 'git push origin feat/x >> log.txt');
+    assertPasaPowerShell(repo, 'git push origin feat/x *>&1');
+    assertBloqueaPowerShell(repo, 'git push origin main *> log.txt', 'Este push apunta a main');
+    assertBloqueaPowerShell(repo, 'git push origin main 2> log.txt', 'Este push apunta a main');
+    const enMain = crearRepo('ps-c6-main');
+    assertBloqueaPowerShell(enMain, 'git push origin 2> log.txt', 'Este push apunta a main');
+    assertBloqueaPowerShell(enMain, 'git push origin *> log.txt', 'Este push apunta a main');
+  });
+});
+
+describe('PowerShell C7: subexpresiones dentro de comillas dobles', () => {
+  test('no parten el segmento', () => {
+    const enMain = crearRepo('ps-c7-main');
+    assertBloqueaPowerShell(
+      enMain,
+      'git commit -m "hoy $(Get-Date; git log)"',
+      PREFIJO_RAMA('main'),
+    );
+    const enFeat = crearRepo('ps-c7-feat');
+    git(['switch', '-c', 'feat/x'], enFeat);
+    assertPasaPowerShell(enFeat, 'git commit -m "hoy $(Get-Date; git log)"');
+  });
+});
+
+describe('PowerShell C9: solo consulta git cuando hace falta', () => {
+  test('los comandos de lectura no llaman a ejecutarGit', () => {
+    const llamadas = [];
+    const ejecutarGit = (args) => {
+      llamadas.push(args.join(' '));
+      return { codigo: 1, salida: '' };
+    };
+    for (const comando of ['git status', 'Get-ChildItem; git log -5', 'git diff HEAD | Out-Null']) {
+      assert.equal(evaluar(entradaPowerShell('C:/repo', comando), { ejecutarGit }), null);
+    }
+    assert.equal(llamadas.length, 0);
+  });
+});
+
+describe('PowerShell C10: falla abierto y en silencio', () => {
+  test('comillas o here-string sin cerrar y cwd inexistente', () => {
+    const repo = crearRepo('ps-c10');
+    for (const comando of [
+      '',
+      "git commit -m 'x",
+      'git commit -m "x',
+      "git commit -m @'\nmensaje",
+      'git commit -m x <# comentario',
+    ]) {
+      assertPasaPowerShell(repo, comando);
+    }
+    assertPasaPowerShell(path.join(RAIZ, 'no-existe-ps'), 'git commit -m x');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Ajustes de Bash del bloque h2
+// ---------------------------------------------------------------------------
+
+describe('Bash C15: ajustes del bloque h2', () => {
+  test('despues de una carpeta desconocida, un cd absoluto la vuelve a fijar', () => {
+    const repo = crearRepo('h2-bash-cwd');
+    assertBloqueaComando(repo, `popd && cd "${repo}" && git commit -m x`, PREFIJO_RAMA('main'));
+    assertBloqueaComando(repo, `pushd && cd "${repo}" && git commit -m x`, PREFIJO_RAMA('main'));
+  });
+
+  test('el comentario apaga el resto de la linea', () => {
+    const repo = crearRepo('h2-bash-comentario');
+    assertPasaComando(repo, 'git status # nota; git commit -m x');
   });
 });

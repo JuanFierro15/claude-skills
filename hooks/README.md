@@ -1,8 +1,8 @@
 # proteger-main
 
-Hook `PreToolUse` que revisa cada comando de Bash antes de que se ejecute y
-bloquea los que crearían commits sobre `main` o `master`, o los que empujarían
-a esas ramas.
+Hook `PreToolUse` que revisa cada comando de Bash o PowerShell antes de que se
+ejecute y bloquea los que crearían commits sobre `main` o `master`, o los que
+empujarían a esas ramas.
 
 ## Qué bloquea
 
@@ -39,11 +39,18 @@ Agrega este bloque a `~/.claude/settings.json`, dentro de `hooks`. Si ya hay un
 ```json
 "PreToolUse": [
   {
-    "matcher": "Bash",
+    "matcher": "Bash|PowerShell",
     "hooks": [
       {
         "type": "command",
         "if": "Bash(git *)",
+        "command": "[ ! -f \"$HOME/.claude/skills/hooks/proteger-main.mjs\" ] || node \"$HOME/.claude/skills/hooks/proteger-main.mjs\"",
+        "timeout": 15,
+        "statusMessage": "Revisando que no toque main"
+      },
+      {
+        "type": "command",
+        "if": "PowerShell(git *)",
         "command": "[ ! -f \"$HOME/.claude/skills/hooks/proteger-main.mjs\" ] || node \"$HOME/.claude/skills/hooks/proteger-main.mjs\"",
         "timeout": 15,
         "statusMessage": "Revisando que no toque main"
@@ -53,6 +60,12 @@ Agrega este bloque a `~/.claude/settings.json`, dentro de `hooks`. Si ya hay un
 ]
 ```
 
+Una sola entrada con `"matcher": "Bash|PowerShell"` reemplaza a la que antes
+se registraba solo con `"matcher": "Bash"`. Van los dos manejadores porque en
+Windows, donde la herramienta PowerShell está encendida, esa es la terminal
+principal y un hook registrado solo para `Bash` no se dispara ahí. Un `if`
+nombra una sola herramienta, así que cada una lleva su propio manejador.
+
 El filtro `if` es de mejor esfuerzo: solo hace que el hook corra en menos
 casos. El que decide es el script, que igual revisa el comando completo y
 falla abierto si no puede leerlo.
@@ -60,6 +73,8 @@ falla abierto si no puede leerlo.
 ## Límites conocidos
 
 - Lo que va dentro de `bash -c "..."`, `$(...)` o backticks no se analiza.
+- Lo que va dentro de `powershell -c`, `Invoke-Expression`, `Start-Process` o
+  `cmd /c` no se analiza.
 - Los alias de git no se resuelven.
 - `git update-ref` y `git branch -f main` no se bloquean.
 - Un `cd` con una variable distinta de `$HOME` deja la carpeta desconocida y

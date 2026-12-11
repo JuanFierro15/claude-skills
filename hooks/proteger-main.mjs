@@ -529,6 +529,373 @@ export function parsear(texto) {
 }
 
 // ---------------------------------------------------------------------------
+// Lectura del texto de PowerShell
+// ---------------------------------------------------------------------------
+
+const CAMBIOS_POWERSHELL = new Set([
+  'cd',
+  'chdir',
+  'sl',
+  'set-location',
+  'push-location',
+  'pushd',
+]);
+const DESCONOCIDOS_POWERSHELL = new Set(['pop-location', 'popd']);
+
+/** Lee una cadena de PowerShell entre comillas simples (`''` es una comilla). */
+function leerComillasSimplesPowerShell(texto, i) {
+  let contenido = '';
+  let j = i;
+  while (j < texto.length) {
+    const c = texto[j];
+    if (c === "'") {
+      if (texto[j + 1] === "'") {
+        contenido += "'";
+        j += 2;
+        continue;
+      }
+      return { contenido, fin: j + 1 };
+    }
+    contenido += c;
+    j += 1;
+  }
+  return null;
+}
+
+/** Lee una cadena de PowerShell entre comillas dobles (el acento grave escapa). */
+function leerComillasDoblesPowerShell(texto, i) {
+  let contenido = '';
+  let j = i;
+  while (j < texto.length) {
+    const c = texto[j];
+    if (c === '"') {
+      if (texto[j + 1] === '"') {
+        contenido += '"';
+        j += 2;
+        continue;
+      }
+      return { contenido, fin: j + 1 };
+    }
+    if (c === '`') {
+      const siguiente = texto[j + 1];
+      if (siguiente === '\n') {
+        j += 2;
+        continue;
+      }
+      if (siguiente === '\r' && texto[j + 2] === '\n') {
+        j += 3;
+        continue;
+      }
+      if (siguiente !== undefined) {
+        contenido += siguiente;
+        j += 2;
+        continue;
+      }
+      contenido += c;
+      j += 1;
+      continue;
+    }
+    contenido += c;
+    j += 1;
+  }
+  return null;
+}
+
+/** Indica si en `i` empieza un here-string (`@'` o `@"` al final de una linea). */
+function pareceHereStringPowerShell(texto, i) {
+  const marca = texto[i + 1];
+  if (marca !== "'" && marca !== '"') return false;
+  let j = i + 2;
+  if (texto[j] === '\r') j += 1;
+  return j >= texto.length || texto[j] === '\n';
+}
+
+/**
+ * Lee el cuerpo de un here-string de PowerShell. El cuerpo es una sola palabra.
+ * Devuelve null si no encuentra la linea de cierre.
+ */
+function leerHereStringPowerShell(texto, i) {
+  const cierre = `${texto[i + 1]}@`;
+  let j = i + 2;
+  if (texto[j] === '\r') j += 1;
+  if (j >= texto.length || texto[j] !== '\n') return null;
+  j += 1;
+  const inicioCuerpo = j;
+  while (j <= texto.length) {
+    const finLinea = texto.indexOf('\n', j);
+    const fin = finLinea < 0 ? texto.length : finLinea;
+    const linea = texto.slice(j, fin).replace(/\r$/, '');
+    if (linea.startsWith(cierre)) {
+      return { contenido: texto.slice(inicioCuerpo, j), fin: j + cierre.length };
+    }
+    if (finLinea < 0) return null;
+    j = finLinea + 1;
+  }
+  return null;
+}
+
+/** Salta una palabra cruda de PowerShell (para el destino de una redireccion). */
+function saltarPalabraCrudaPowerShell(texto, i) {
+  let j = i;
+  while (j < texto.length) {
+    const c = texto[j];
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') break;
+    if (c === ';' || c === '|' || c === '&' || c === '>' || c === '<') break;
+    if (c === "'") {
+      const leido = leerComillasSimplesPowerShell(texto, j + 1);
+      j = leido ? leido.fin : texto.length;
+      continue;
+    }
+    if (c === '"') {
+      const leido = leerComillasDoblesPowerShell(texto, j + 1);
+      j = leido ? leido.fin : texto.length;
+      continue;
+    }
+    if (c === '`') {
+      j += 2;
+      continue;
+    }
+    j += 1;
+  }
+  return j;
+}
+
+/** Salta el destino de una redireccion de PowerShell. */
+function saltarDestinoPowerShell(texto, i) {
+  let j = i;
+  while (texto[j] === ' ' || texto[j] === '\t') j += 1;
+  if (j >= texto.length) return j;
+  const c = texto[j];
+  if (c === '\n' || c === '\r' || c === ';' || c === '|' || c === '&' || c === '>') return j;
+  return saltarPalabraCrudaPowerShell(texto, j);
+}
+
+/**
+ * Lee una redireccion de PowerShell (`>`, `>>`, `2>`, `2>&1`, `*>`, `*>&1`)
+ * desde el prefijo y devuelve donde sigue el texto.
+ */
+function leerRedireccionPowerShell(texto, i) {
+  let j = i;
+  while (texto[j] >= '0' && texto[j] <= '9') j += 1;
+  if (texto[j] === '*') j += 1;
+  if (texto[j] !== '>') return j;
+  j += 1;
+  if (texto[j] === '>') j += 1;
+  if (texto[j] === '&') {
+    j += 1;
+    while (texto[j] >= '0' && texto[j] <= '9') j += 1;
+    return j;
+  }
+  return saltarDestinoPowerShell(texto, j);
+}
+
+/** Devuelve la ruta de un cambio de carpeta de PowerShell, o null si falta. */
+function rutaDeCambioPowerShell(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    const bajo = arg.toLowerCase();
+    if (bajo === '-path' || bajo === '-literalpath') {
+      return i + 1 < args.length ? args[i + 1] : null;
+    }
+    if (arg.startsWith('-') && arg.length > 1) continue;
+    return arg;
+  }
+  return null;
+}
+
+/** Convierte las palabras de un segmento de PowerShell en cd, desconocido o comando. */
+function crearSegmentoPowerShell(palabras, textoRaw) {
+  if (palabras.length === 0) return null;
+  const nombre = palabras[0].toLowerCase();
+  if (DESCONOCIDOS_POWERSHELL.has(nombre)) {
+    return { tipo: 'cwd-desconocido', texto: textoRaw };
+  }
+  if (CAMBIOS_POWERSHELL.has(nombre)) {
+    const ruta = rutaDeCambioPowerShell(palabras.slice(1));
+    if (ruta === null) return { tipo: 'cwd-desconocido', texto: textoRaw };
+    return { tipo: 'cd', ruta, texto: textoRaw, shell: 'powershell' };
+  }
+  return { tipo: 'comando', palabras, texto: textoRaw };
+}
+
+/**
+ * Convierte el texto de PowerShell en una lista de segmentos con los mismos
+ * tipos que la lectura de Bash. Devuelve null si no puede leerlo (comillas o
+ * here-string sin cerrar), para fallar abierto.
+ */
+export function parsearPowerShell(texto) {
+  const segmentos = [];
+  let palabras = [];
+  let actual = '';
+  let enPalabra = false;
+  let inicioSegmento = -1;
+  let i = 0;
+
+  const marcarInicio = (pos) => {
+    if (inicioSegmento < 0) inicioSegmento = pos;
+  };
+
+  const empezarPalabra = (pos) => {
+    if (!enPalabra) {
+      enPalabra = true;
+      actual = '';
+      if (inicioSegmento < 0) inicioSegmento = pos;
+    }
+  };
+
+  const cerrarPalabra = () => {
+    if (enPalabra) {
+      palabras.push(actual);
+      actual = '';
+      enPalabra = false;
+    }
+  };
+
+  const cerrarSegmento = (fin) => {
+    cerrarPalabra();
+    if (palabras.length > 0) {
+      const segmento = crearSegmentoPowerShell(palabras, texto.slice(inicioSegmento, fin).trim());
+      if (segmento) segmentos.push(segmento);
+      palabras = [];
+    }
+    inicioSegmento = -1;
+  };
+
+  while (i < texto.length) {
+    const c = texto[i];
+
+    if (c === ' ' || c === '\t' || c === '\f' || c === '\v') {
+      cerrarPalabra();
+      i += 1;
+      continue;
+    }
+
+    if (c === '\n' || c === '\r') {
+      cerrarSegmento(i);
+      i += c === '\r' && texto[i + 1] === '\n' ? 2 : 1;
+      continue;
+    }
+
+    if (c === '`') {
+      const siguiente = texto[i + 1];
+      if (siguiente === '\n') {
+        cerrarPalabra();
+        i += 2;
+        continue;
+      }
+      if (siguiente === '\r' && texto[i + 2] === '\n') {
+        cerrarPalabra();
+        i += 3;
+        continue;
+      }
+      if (siguiente === undefined) {
+        i += 1;
+        continue;
+      }
+      empezarPalabra(i);
+      actual += siguiente;
+      i += 2;
+      continue;
+    }
+
+    if (c === "'") {
+      const leido = leerComillasSimplesPowerShell(texto, i + 1);
+      if (!leido) return null;
+      empezarPalabra(i);
+      actual += leido.contenido;
+      i = leido.fin;
+      continue;
+    }
+
+    if (c === '"') {
+      const leido = leerComillasDoblesPowerShell(texto, i + 1);
+      if (!leido) return null;
+      empezarPalabra(i);
+      actual += leido.contenido;
+      i = leido.fin;
+      continue;
+    }
+
+    if (c === '@' && pareceHereStringPowerShell(texto, i)) {
+      const leido = leerHereStringPowerShell(texto, i);
+      if (!leido) return null;
+      empezarPalabra(i);
+      actual += leido.contenido;
+      i = leido.fin;
+      continue;
+    }
+
+    if (c === '<' && texto[i + 1] === '#' && !enPalabra) {
+      const fin = texto.indexOf('#>', i + 2);
+      if (fin < 0) return null;
+      i = fin + 2;
+      continue;
+    }
+
+    if (c === '#' && !enPalabra) {
+      const fin = texto.indexOf('\n', i);
+      i = fin < 0 ? texto.length : fin;
+      continue;
+    }
+
+    if (c === '&') {
+      if (texto[i + 1] === '&') {
+        cerrarSegmento(i);
+        i += 2;
+        continue;
+      }
+      if (palabras.length === 0 && !enPalabra) {
+        marcarInicio(i);
+        i += 1;
+        continue;
+      }
+      cerrarSegmento(i);
+      i += 1;
+      continue;
+    }
+
+    if (c === '|') {
+      cerrarSegmento(i);
+      i += texto[i + 1] === '|' ? 2 : 1;
+      continue;
+    }
+
+    if (c === ';') {
+      cerrarSegmento(i);
+      i += 1;
+      continue;
+    }
+
+    if (c === '>') {
+      cerrarPalabra();
+      marcarInicio(i);
+      i = leerRedireccionPowerShell(texto, i);
+      continue;
+    }
+
+    if ((c >= '0' && c <= '9') || c === '*') {
+      if (!enPalabra && /^(?:\d+|\*)?>>?/.test(texto.slice(i))) {
+        cerrarPalabra();
+        marcarInicio(i);
+        i = leerRedireccionPowerShell(texto, i);
+        continue;
+      }
+      empezarPalabra(i);
+      actual += c;
+      i += 1;
+      continue;
+    }
+
+    empezarPalabra(i);
+    actual += c;
+    i += 1;
+  }
+
+  cerrarSegmento(texto.length);
+  return segmentos;
+}
+
+// ---------------------------------------------------------------------------
 // Rutas
 // ---------------------------------------------------------------------------
 
@@ -562,6 +929,34 @@ export function resolverRuta(ruta, cwd) {
   if (/^[A-Za-z]:[\\/]/.test(texto)) return path.resolve(texto);
   if (/^[A-Za-z]:/.test(texto)) return null;
   if (texto.startsWith('/')) return null;
+  if (cwd === null || cwd === undefined) return null;
+  return path.resolve(cwd, texto);
+}
+
+/**
+ * Resuelve una ruta de un cambio de carpeta de PowerShell. Devuelve null
+ * cuando no se puede saber (sin ruta, `-`, otra variable, `Pop-Location`).
+ */
+export function resolverRutaPowerShell(ruta, cwd) {
+  if (ruta === null || ruta === undefined) return null;
+  const texto = String(ruta);
+  if (texto === '') return null;
+  if (texto === '-') return null;
+
+  const casa =
+    /^(\$env:USERPROFILE|\$env:HOME|\$\{env:USERPROFILE\}|\$\{HOME\}|\$HOME|~)([\\/].*)?$/i.exec(
+      texto,
+    );
+  if (casa) {
+    const resto = casa[2];
+    return resto ? unirConHome(resto.slice(1)) : path.resolve(os.homedir());
+  }
+
+  if (texto.includes('$')) return null;
+  if (texto.includes('`')) return null;
+  if (/^[A-Za-z]:[\\/]/.test(texto)) return path.resolve(texto);
+  if (/^[A-Za-z]:/.test(texto)) return null;
+  if (texto.startsWith('/')) return path.resolve(texto);
   if (cwd === null || cwd === undefined) return null;
   return path.resolve(cwd, texto);
 }
@@ -855,7 +1250,8 @@ export function destinoPush(args) {
 function decidir(segmentos, ctx) {
   for (const segmento of segmentos) {
     if (segmento.tipo === 'cd') {
-      ctx.cwd = resolverRuta(segmento.ruta, ctx.cwd);
+      const resolver = segmento.shell === 'powershell' ? resolverRutaPowerShell : resolverRuta;
+      ctx.cwd = resolver(segmento.ruta, ctx.cwd);
       continue;
     }
     if (segmento.tipo === 'cwd-desconocido') {
@@ -896,11 +1292,11 @@ function decidir(segmentos, ctx) {
 }
 
 function motivoRama(rama, texto) {
-  return `Estás en ${rama}: crea una rama (feat/, fix/, docs/ o chore/) antes del cambio. \`${texto}\` ${FRASE_TERMINAL}`;
+  return `Estás en ${rama}: crea una rama (feat/, fix/, docs/ o chore/) antes del cambio. Bloqueado: \`${texto}\`. No busques otra forma de correrlo. ${FRASE_TERMINAL}`;
 }
 
 function motivoPush(destino, texto) {
-  return `Este push apunta a ${destino}: sube tu rama y abre un PR. \`${texto}\` ${FRASE_TERMINAL}`;
+  return `Este push apunta a ${destino}: sube tu rama y abre un PR. Bloqueado: \`${texto}\`. No busques otra forma de correrlo. ${FRASE_TERMINAL}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -936,7 +1332,9 @@ function gitPorDefecto(args, cwd) {
 export function evaluar(entrada, opciones = {}) {
   try {
     if (!entrada || typeof entrada !== 'object') return null;
-    if (entrada.tool_name !== 'Bash') return null;
+    const esBash = entrada.tool_name === 'Bash';
+    const esPowerShell = entrada.tool_name === 'PowerShell';
+    if (!esBash && !esPowerShell) return null;
     const comando = entrada.tool_input && entrada.tool_input.command;
     if (typeof comando !== 'string' || comando.trim() === '') return null;
     if (typeof entrada.cwd !== 'string' || entrada.cwd === '') return null;
@@ -951,7 +1349,9 @@ export function evaluar(entrada, opciones = {}) {
       toplevel: new Map(),
       ramas: new Map(),
     };
-    const motivo = decidir(parsear(comando), ctx);
+    const segmentos = esPowerShell ? parsearPowerShell(comando) : parsear(comando);
+    if (!segmentos) return null;
+    const motivo = decidir(segmentos, ctx);
     return motivo ? { motivo } : null;
   } catch {
     return null;
