@@ -1,0 +1,369 @@
+# Ciclo verificado: el script por dentro
+
+Anexo de [../SKILL.md](../SKILL.md). Se lee para entender un resultado raro,
+para configurar el cupo de NaN o para cambiar el script. Lo de agy está en
+[agy.md](agy.md).
+
+## Módulos
+
+`ciclo.mjs` tiene solo `main` (el ciclo, turno por turno) y la prueba final;
+lo demás está en `scripts/lib/`. Un bloque que cambia el script lee el módulo
+que toca y la parte de `main` que lo usa, no todo:
+
+| Módulo | Qué tiene |
+|---|---|
+| `comun.mjs` | Constantes, rutas de la skill y ayudas pequeñas |
+| `archivos.mjs` | Porcelain de git, globs, instantáneas del repo y `HEAD` |
+| `senales.mjs` | Señales de pruebas debilitadas contra `HEAD` |
+| `procesos.mjs` | Observador de procesos, cierre por turno, `ejecutarProcesoConLimite` |
+| `veredicto.mjs` | JSON del veredicto, `verificacion.md`, hallazgos y criterios |
+| `motores.mjs` | Comandos de agy, Claude Code y OpenCode, sus salidas y el consumo |
+| `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
+| `cupo-nan.mjs` | Cupo de NaN |
+| `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
+| `auditoria.mjs` | Auditoría de los accesos de OpenCode y Claude Code |
+| `sesion-claude.mjs` | Historial de sesión de Claude Code: lo ubica y traduce sus llamadas para la auditoría |
+| `metricas.mjs` | `--metricas`: junta los `resultado.json` de una carpeta |
+
+Cada módulo importa solo de los anteriores de la tabla, y `ciclo.mjs`
+reexporta los nombres que usan las pruebas.
+
+## Cupo de NaN (`estado/cupo-nan.json`)
+
+Un solo archivo para todos los bloques, en la carpeta `estado/` de la skill
+(no se versiona). Si falta o es inválido, los bloques con `respaldo` corren
+con el respaldo y el motivo queda en `resultado.json`.
+
+```json
+{
+  "diaRenovacion": 6,
+  "horaRenovacionUtc": "19:33",
+  "margen": 0.05,
+  "modelos": { "deepseek-v4-flash": 1000000000, "glm5.3-flash": 500000000 }
+}
+```
+
+- `diaRenovacion`: día del mes (1 a 31) en que se renueva el cupo, en UTC. Un
+  31 se toma como el último día de los meses más cortos.
+- `horaRenovacionUtc` ("00:00" por defecto): hora de la renovación, en UTC
+  y en formato "HH:MM". El panel de NaN dice 19:33. Antes de esa hora, el
+  día de la renovación todavía cuenta como el periodo anterior.
+- `margen` (0.05 por defecto): fracción de cada cupo que no se toca.
+- `modelos`: límite por periodo de cada modelo, en tokens, con el id sin
+  `nan/` ni variante.
+
+La consulta de uso va por fechas: el día de la renovación cuenta también las
+horas previas a la hora de renovación, y el error va hacia el lado de usar
+Claude.
+
+## OpenCode (`motor: "opencode"`)
+
+- El script lo lanza con `opencode run --standalone --archived --auto
+  --format json -m <modelo>`, con `OPENCODE_DISABLE_CLAUDE_CODE=1`. En las
+  correcciones retoma la misma sesión con `--session`. Lo busca en la
+  instalación de npm (`%APPDATA%\npm\node_modules\@opencode\cli`) o en el
+  `PATH`. Fuera del ciclo, OpenCode se lanza igual, con `con-limite`.
+- Va con el `AGENTS.md` de ejecutor (`~/.config/opencode/AGENTS.md`). La
+  lista `deny` global de `~/.config/opencode/opencode.jsonc` (push,
+  `reset --hard`, `clean`, borrados recursivos, leer `.env`) sigue activa.
+- Cada turno recibe además, en `OPENCODE_CONFIG_CONTENT`, permisos que
+  niegan leer fuera del repositorio (salvo la carpeta del bloque) y la web.
+  Eso no cubre la terminal (`git -C ../otro`, rutas absolutas): por eso el
+  script audita cada turno.
+- Al verificador le agrega al final del encargo el formato del veredicto, y
+  valida la respuesta como con los otros motores.
+- Se le acaba el cupo cuando el error de un evento de error del turno (su
+  campo `error` o `part.error`, no el texto del agente) o la salida de
+  errores nombra `429`, `too many requests`, `rate limit`, `usage limit`,
+  `quota` o `insufficient balance`, `credits` o `funds`: el bloque escala
+  `SIN_CUOTA`. Un agente que solo escribe "quota" en su respuesta no corta
+  el bloque.
+
+## Paso a paso
+
+1. Valida la configuración (sin lanzar nada si algo falta).
+2. Si el par principal usa modelos de NaN, lee `estado/cupo-nan.json`, la key
+   (`opencode auth export`) y `/v1/usage` desde el inicio del periodo. Con
+   `respaldo`, lo usa si a un modelo le queda menos que `margen` o si la
+   lectura falla. Si el par principal usa agy, elige el par con el
+   presupuesto de Gemini ([agy.md](agy.md)). El par elegido no cambia dentro
+   del bloque.
+3. Lanza al implementador con `instruccion.md` (con agy, antes de cada turno
+   revisa la cuota: [agy.md](agy.md)). Con OpenCode y Claude Code no hay
+   lectura previa: la cuota agotada se detecta en la salida del turno.
+4. Al terminar cada turno, y la prueba final, cierra lo que quedó vivo:
+   - Un observador (un solo PowerShell por turno) anota los procesos que
+     nacen durante el turno.
+   - Al terminar, cierra con `taskkill /T` los descendientes del agente y
+     los huérfanos de ese repositorio: los que nombran una ruta del repo o
+     son navegadores headless. Nunca el script ni sus ancestros.
+   - Cada cierre queda en `procesosCerrados` y en el log.
+
+   Además audita los turnos de OpenCode (por sus eventos) y los de Claude
+   Code (por su historial de sesión en
+   `~/.claude/projects/<carpeta>/<session_id>.jsonl`, o bajo
+   `CLAUDE_CONFIG_DIR`, leyendo solo las líneas nuevas de ese turno): ver
+   "Auditoría de los turnos".
+5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
+   archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
+   cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
+   eventos de OpenCode) y sin cambios, escala `<MOTOR>_NO_DISPONIBLE` ahí
+   mismo, sin pasar al turno siguiente.
+6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
+   verificador con el esquema `esquemas/veredicto.json`. Con motor `claude`
+   usa `claude -p --model <modelo> --effort <effort> --strict-mcp-config
+   --tools <lista> --permission-mode auto --output-format json
+   --append-system-prompt <modo ejecutor> --json-schema <esquema>`. El modo
+   ejecutor le dice que no delegue, que no use git para escribir y que no
+   pregunte. `--strict-mcp-config` evita que arranque los servidores MCP de
+   Juan. `--tools` deja solo las herramientas que la auditoría lee (`Bash`,
+   `Read`, `Write`, `Edit`, `Glob`, `Grep`, `NotebookEdit` y `WebSearch`):
+   sin `Task` no hay subagentes, sin `Skill` no carga skills.
+7. Controla que el verificador solo tocó su carpeta.
+8. Después de cada turno del implementador y del verificador busca las
+   señales de pruebas debilitadas (ver "Señales"). Decide `CAMBIOS` si el
+   veredicto es `CAMBIOS`, si algún criterio no se cumple o si hay un
+   hallazgo bloqueante. Si aprueba, corre `comandoPrueba`: el "pasó" lo
+   confirma el código de salida, no el modelo. Si la prueba falla o no
+   termina en `timeoutMinutos`, vuelve como hallazgo.
+9. Con `CAMBIOS` escribe `hallazgos-r<n>.md`, retoma al mismo implementador
+   (`--session` en OpenCode, `--conversation` en agy) y después al mismo
+   verificador (`--session` en OpenCode, `--resume` en Claude Code) con
+   `reverificacion-r<n>.md`: vuelve a comprobar solo los criterios que
+   fallaron (y los de los hallazgos bloqueantes), revisa el diff de los
+   archivos que cambió la ronda y corre `comandoPrueba`. Si la corrección
+   rompió otro criterio, lo reporta. Los criterios que no revisó conservan el
+   resultado de la ronda anterior. Hasta `maxCorrecciones`.
+10. Escribe `resultado.json` e imprime el resumen.
+
+## Auditoría de los turnos
+
+Audita cada turno de OpenCode y de Claude Code: acceso a la web, rutas fuera del
+repositorio y de la carpeta del bloque, comandos de terminal que salen y
+permisos negados. En la terminal mira el `workdir` de la herramienta y cada
+parte de un comando compuesto (`;`, `&&`, `||`, `|`, `&` y el salto de
+línea): `cd`, `git -C` (también pegado, `-C../otro`), `--prefix=` y las
+rutas, también las de una redirección.
+
+- Las rutas se leen desde el `workdir` o el repositorio. Un `cd` o `pushd` a
+  una carpeta permitida no cambia esa base: suma su carpeta como otra base, y
+  las rutas que siguen se revisan desde todas. Así, un `cd` puede agregar
+  marcas pero nunca quitarlas.
+- Cada palabra se lee también como la leería bash: sin barras de escape
+  (`.\.` es `..`), con las llaves expandidas, y con el valor de un
+  `NOMBRE=valor`.
+- Se marcan los destinos que no se pueden saber: un `cd` sin carpeta (va a la
+  carpeta personal), un `cd` a una carpeta con `$` o acento grave, y una
+  palabra con `~-`, `~1` o `~usuario`.
+- Las opciones de Windows con `//` (`tasklist //FI`) no cuentan como rutas.
+- Para que `cd` no llene la auditoría de falsas alarmas, el script les pide a
+  los agentes de OpenCode que usen el `workdir` de la terminal.
+
+Cada acceso se clasifica sin cambiar el análisis:
+
+- El análisis es una copia literal de la versión anterior
+  (`scripts/pruebas/auditoria-main.mjs`); una prueba comprueba que el texto
+  de cada función sea el mismo. Solo cambia `rutaPermitida`, que acepta
+  carpetas extra. Ese análisis decide qué accesos se informan, y ninguna
+  regla esconde uno. Una prueba diferencial lo comprueba con un corpus de
+  comandos.
+- **Temporal:** si con las carpetas temporales permitidas el acceso ya no
+  sale, se informa como `temporal`. Son temporales `os.tmpdir()` y, solo en
+  los turnos de OpenCode, su carpeta (`~/.local/share/opencode`); o la lista
+  de `CICLO_TEMPORALES` para los dos motores (separada por `path.delimiter`;
+  vacía, ninguna). Como lo resuelve el mismo análisis,
+  `cd <temporal> && cat ../x` sale `fuera`. Sin `repo`, esta regla no se
+  aplica.
+- **Variables:** un comando de terminal que el análisis no informa, pero cuyo
+  texto tiene una variable (`$` seguido de una letra, `_`, `{` o `(`;
+  `%NOMBRE%`; o un acento grave), se informa como `variable`: no se puede
+  saber a qué ruta va. Se mira el texto crudo, con comillas y comentarios,
+  sin interpretar bash, así que ninguna construcción esconde una variable.
+  `$?`, `$1` y `50%` no cuentan.
+- Una ruta del repositorio con espacios y sin comillas
+  (`cat C:/Users/ana/Mis Proyectos/app/x`) sale `fuera`: bash la parte en el
+  espacio y de verdad lee `C:/Users/ana/Mis`. Entre comillas no se informa.
+
+Las clases son, en este orden:
+
+- `fuera`: la web, o algo que sale aun con los temporales permitidos;
+- `temporal`: solo sale por carpetas temporales;
+- `negado`: un permiso negado dentro del alcance;
+- `variable`: el análisis no lo informa y el comando tiene una variable.
+
+Cada acceso dice además si la llamada contiene una escritura (`escritura`),
+sin importar a dónde:
+
+- siempre, con las herramientas `write`, `edit`, `patch` y `multiedit`;
+- en la terminal, si el texto del comando tiene una orden de escritura como
+  palabra (`mkdir`, `touch`, `rm`, `rmdir`, `tee`, `truncate`, `mv`, `cp`,
+  `ln`, `install`, `del`, `erase`, `copy`, `move`, `xcopy`, `robocopy`, `md`,
+  `rd` o los cmdlets `New-Item`, `Remove-Item`, `Copy-Item`, `Move-Item`,
+  `Set-Content`, `Add-Content` y `Out-File`), también con su ruta
+  (`/usr/bin/mv`); un `sed` con `-i` o `--in-place`, con o sin sufijo
+  (`-i.bak`), en la misma orden; o una redirección de salida que no sea
+  `2>&1`, `=>`, `->` ni vaya a `/dev/null` o `nul`.
+
+La marca no decide si el acceso se informa, solo lo resalta. Como mira el
+texto, puede marcar de más: en `mkdir sub && cat ../../x` la escritura queda
+dentro, pero el acceso fuera sale marcado, y `cat ../x/rm` sale marcado por el
+nombre del archivo. Un comando de escritura que no está en la lista
+(`curl -o`) sale sin la marca. Lo que va dentro de un heredoc se informa como
+en cualquier otra parte del comando.
+
+Límites:
+
+- los turnos de agy no se auditan (issue #21) y quedan en
+  `turnosSinAuditar`;
+- un turno de Claude Code queda sin auditar, con su motivo, si no se
+  encuentra el historial, si una línea no se puede leer, si una llamada
+  quedó sin resultado o si usa una herramienta que la auditoría no traduce;
+  por eso el turno corre con `--tools` y solo esas herramientas;
+- en Claude Code, la carpeta de cada llamada sale del `cwd` del resultado
+  anterior, y las rutas relativas de `Read`, `Write`, `Edit`, `Glob` y `Grep`
+  se resuelven contra el repositorio (`Glob` y `Grep` sin `path` no se
+  informan: buscan en la carpeta actual). Es suficiente porque Claude Code
+  devuelve la terminal al proyecto si un `cd` sale de él ("Shell cwd was
+  reset"; comprobado con `claude -p` 2.1.345): la carpeta actual nunca queda
+  fuera, y una ruta que sale desde una subcarpeta también sale desde la
+  raíz. Si se agrega `--add-dir` a los turnos, hay que revisar esto;
+- lo que hagan los subagentes no se audita (sin `Task` no debería haberlos);
+- lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o `cmd /c`
+  no se analiza (issue #14); si lleva una variable, sale `variable`;
+- lo que la versión anterior no veía, tampoco lo ve esta, salvo las
+  variables;
+- es de mejor esfuerzo: un agente que corre código (`node script.js`,
+  `$(...)`) puede leer cualquier cosa sin que se vea. La auditoría no es un
+  aislamiento, es un aviso para revisar.
+
+Nada de esto escala: lo revisa el orquestador. El log de cada turno que tuvo
+accesos dice `accesos fuera <n> (<e> escrituras), temporal <t>, negados
+dentro <k>, con variable <v>`, y al final `auditoria: ...` con el total y una
+línea `fuera con escritura` por cada acceso fuera marcado. Un turno de Claude
+Code que no se pudo auditar deja `r<n> <rol>: auditoria no disponible
+(<motivo>)` (por ejemplo `la salida no trae session_id`, `no se encontro el
+historial de la sesion`, `el turno no dejo lineas en el historial`, `linea
+ilegible en el historial`, `herramienta sin auditar: <nombre>` o `error al
+leer el historial: <error>`); los turnos de agy no dejan esa línea, solo
+quedan en `turnosSinAuditar`. Las líneas del final, `auditoria: <n> turnos sin
+auditar` y una `auditoria: sin auditar <turno> (<motor>): <motivo>` por cada
+uno, salen junto con la línea final `auditoria:` solo si al menos un turno se
+auditó; si ninguno se auditó, no sale ninguna.
+
+## Señales de pruebas debilitadas
+
+Después de cada turno del implementador y del verificador, el script compara
+los archivos cambiados con `HEAD` (sin la carpeta del bloque ni `ignorar`) y
+busca, en las líneas agregadas:
+
+- `foco`: una prueba enfocada (`fdescribe(`, `fit(`, `ftest(` o
+  `<algo>.only(` al empezar la línea);
+- `omitida`: `xit`, `xdescribe`, `.skip(`, `.todo(`, `@pytest.mark.skip`,
+  `xfail`, `{ skip: true }` y parecidos;
+- `silenciador`, en cualquier archivo: `eslint-disable`, `@ts-ignore`,
+  `@ts-nocheck`, `@ts-expect-error`, `istanbul ignore` y parecidos,
+  `# noqa`, `# type: ignore`, `# pragma: no cover`;
+- `pruebaBorrada`: un archivo de prueba que estaba en `HEAD` y ya no;
+- `menosAserciones`: un archivo de prueba con menos `expect` o `assert` que
+  en `HEAD`;
+- `configuracion`: un archivo de configuración de lint, pruebas, tipos o
+  paquetes nuevo, cambiado o borrado.
+
+Se saltan los archivos de más de 2 MB y los que tienen un byte `\0` en sus
+primeros 8000 bytes. Lo que hace con ellas:
+
+- La lista va al final de `verificacion.md` y de cada
+  `reverificacion-r<n>.md`, en `## Señales del script`, para que el
+  verificador justifique cada una contra la instrucción o la marque como
+  hallazgo.
+- Un `foco` en un archivo del implementador pasa a `CAMBIOS` con un hallazgo
+  bloqueante del script, sin correr `comandoPrueba`.
+- Un `foco` en `pruebasVerificador` escala `PRUEBAS_ENFOCADAS`.
+- Las demás señales no cambian la decisión: las pesa el verificador.
+- El log de cada turno con señales dice `senales <n> (foco ..., omitidas
+  ..., silenciadores ..., pruebas borradas ..., menos aserciones ...,
+  configuracion ...)`. Si el detector falla, dice `senales: no se pudo
+  revisar` y el ciclo sigue.
+
+## Campos de `resultado.json`
+
+Además de `estado`, `codigo`, `motivo`, `correcciones`, `criterios`,
+`detalles`, `hallazgosPendientes`, los archivos que cambió cada agente, la
+prueba final y los ids de conversación:
+
+- `modelos`: `{ implementador, verificador }` como `opencode:<modelo>`,
+  `agy:<modelo>` o `claude:<modelo>@<effort>`.
+- `consumo`: un elemento por turno con `turno`, `motor`, `modelo`, `effort`,
+  `estado`, `tokensEntrada`, `tokensCache`, `tokensSalida`, `costoUsd` (solo
+  Claude Code: lo de ese turno, aunque retome la sesión), `duracionSegundos`
+  y `accionesNegadas` (en turnos de agy, la lista `denied_actions` de su
+  salida, `[]` si no la trae; en los demás, `null`). En OpenCode,
+  `tokensSalida` suma la salida y el razonamiento. Lo que descuenta el cupo
+  de NaN es todo junto: entrada, caché y salida.
+- `parUsado`: `"principal"` o `"respaldo"` (`null` si terminó en error de
+  configuración).
+- `cupoNan`: `{ periodoDesde, margen, modelos, usarRespaldo, motivo }` con lo
+  que decidió el par. Cada modelo trae `usados`, `limite` y `restante`. Si
+  la lectura falló, `{ error, usarRespaldo }`. `null` si el par principal no
+  usa NaN.
+- `cuotaGemini`, `presupuestoGemini` y `permisosAgy`: solo con agy
+  ([agy.md](agy.md)).
+- `accesosFuera`, `accesosTemporal`, `accesosNegados` y `accesosVariable`:
+  lo que encontró la auditoría de OpenCode y Claude Code, por clase, uno por
+  acceso, con
+  `turno`, `herramienta`, `detalle`, `negado` y `escritura`.
+- `turnosSinAuditar`: los turnos cuyos accesos no se pudieron revisar, con
+  `turno`, `motor` y `motivo`; lista vacía si todos se auditaron. Un turno
+  aquí no quiere decir que hubo un problema, sino que sus accesos no se
+  vieron.
+- `procesosCerrados`: lo que el script cerró al terminar cada turno, con
+  `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
+  `huerfano`).
+- `senalesDebilitamiento`: las señales de la última revisión, cada una con
+  `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
+
+## Cambiar el script
+
+- Se trabaja en un worktree (`~/.claude/skills-worktrees/<nombre>`, con su
+  rama), nunca sobre la carpeta viva. El bloque pasa por el ciclo
+  verificado, con el `repo` en el worktree, y se fusiona cuando pasan las
+  pruebas.
+- Las pruebas están en `scripts/ciclo.test.mjs` y
+  `scripts/metricas.test.mjs`, y las de los verificadores que aprobaron
+  cambios en `scripts/pruebas-verificador*/` (una carpeta por bloque). Se
+  corren todas desde la raíz del repositorio de skills (unos 8 minutos), con
+  `con-limite` y la salida a un log, porque son una suite completa:
+
+  ```
+  node --test ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  ```
+
+- Usan agentes falsos (`scripts/pruebas/agy-falso.mjs`, `claude-falso.mjs` y
+  `opencode-falso.mjs`, elegidos con `CICLO_AGY`, `CICLO_CLAUDE` y
+  `CICLO_OPENCODE`). `CICLO_POLL_CUOTA_MS` acorta la espera entre lecturas
+  de cuota. Para el presupuesto, `CICLO_ESTADO_CUOTA` apunta a un archivo de
+  estado temporal y `CICLO_AHORA_MS` fija la hora: ninguna prueba escribe en
+  `estado/`. `CICLO_CANDADO_ESPERA_MS` y `CICLO_CANDADO_EXPIRA_MS` acortan
+  las esperas del candado.
+- **Toda prueba que lance el script aísla dos cosas:**
+  - `CICLO_CUPO_NAN` apunta a un archivo del directorio temporal de la
+    prueba. Si no, con un par de NaN el script lee el `estado/cupo-nan.json`
+    real, saca la key de Juan y consulta NaN de verdad. Las pruebas del cupo
+    usan además `CICLO_NAN_URL` (un servidor falso) y
+    `CICLO_TIMEOUT_CUPO_NAN_MS`.
+  - `CICLO_PROCESOS_CMD: 'ninguno'` apaga el observador de procesos. Con él
+    encendido, cada turno arranca un PowerShell que consulta los procesos
+    cada segundo, y una suite entera agota la memoria. Las pruebas del
+    cierre de procesos lo piden explícitamente, con un observador falso
+    (`CICLO_PROCESOS_CMD` apuntando a un `.mjs`) y `CICLO_POLL_PROCESOS_MS`.
+
+  El ayudante `ejecutarCiclo` de `ciclo.test.mjs` ya pone los dos; una
+  carpeta `pruebas-verificador-*` nueva los pone en su propio lanzamiento.
+- Ninguna línea de un archivo de prueba del script empieza con `fit(`,
+  `fdescribe(`, `ftest(` ni `<algo>.only(`: un bloque que cambie ese archivo
+  sacaría una señal `foco` y volvería con un hallazgo bloqueante. Las
+  pruebas de las señales arman esos textos dentro de comillas.
+- Una prueba cuyo agy falso toca git corre el script con `cwd` fuera de todo
+  repositorio: el script también llama a agy desde su carpeta actual (para
+  `agy usage`), y así una prueba puede cambiar la rama del repositorio desde
+  donde se corren las pruebas.
