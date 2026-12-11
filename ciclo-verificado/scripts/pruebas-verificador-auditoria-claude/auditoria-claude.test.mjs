@@ -267,6 +267,7 @@ function correr(env, { claude = [], agy = [], extraEnv = {} }) {
       CICLO_PROCESOS_CMD: 'ninguno',
       CICLO_CUPO_NAN: path.join(env.raiz, 'sin-cupo.json'),
       CLAUDE_CONFIG_DIR: env.cfgClaude,
+      CICLO_AGY_CONVERSACIONES: path.join(env.cfgClaude, 'agy-conversaciones'),
       CICLO_TEMPORALES: path.join(env.raiz, 'tmp-aparte'),
       ...extraEnv,
     },
@@ -341,7 +342,7 @@ describe('verificador B1: integracion', () => {
     });
     assert.equal(res.status, 0, res.stderr);
     assert.deepEqual(res.resultado.turnosSinAuditar, [
-      { turno: 'r0-implementador', motor: 'agy', motivo: 'agy no se audita (issue #21)' },
+      { turno: 'r0-implementador', motor: 'agy', motivo: 'no se encontro la conversacion de agy' },
       { turno: 'r0-verificador', motor: 'claude', motivo: 'no se encontro el historial de la sesion' },
     ]);
     assert.deepEqual(lineasAuditoria(res.stderr), []);
