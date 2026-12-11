@@ -378,7 +378,7 @@ si algo de otra tarea se cayó:
   no cuadra. Se auditan los turnos de OpenCode y de Claude Code; los de agy
   no.
 - `turnosSinAuditar`: los turnos cuyos accesos no se pudieron revisar (los
-  de agy, o uno de Claude Code sin historial legible), con su motivo. No
+  de agy, o uno de Claude Code que no se pudo auditar), con su motivo. No
   quiere decir que hubo un problema, sino que sus accesos no se vieron: si el
   bloque toca algo sensible, mirar el diff con eso en mente.
 - `senalesDebilitamiento`: cada `omitida`, `silenciador`, `pruebaBorrada`,
