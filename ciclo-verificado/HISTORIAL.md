@@ -114,6 +114,18 @@ reglas de delegación y de cuotas está en
   las reglas de la sección 1 nacieron de errores que se escaparon del ciclo,
   pero se anotaban a mano y sin números.
 
+- **Sin revisión dirigida** (10-12-2026, issue #32): se quitó la revisión
+  dirigida que Opus hacía antes del PR. Casi todo lo que miraba ya lo
+  cubrían el verificador (regla 3, regla 5 y el alto riesgo que va en los
+  criterios, sección 1), las pruebas sobre
+  la fusión y el revisor del PR. Lo único que solo miraba Opus, lo que el
+  plan no pide, pasó a la regla 6 del verificador, y las uniones entre
+  bloques quedaron en el encargo del revisor del PR. Medición en las
+  transcripciones de tres cierres: 15 a 18 turnos de Opus, 1,5 a 3,2 M
+  tokens releídos de caché y 4 a 15 k de salida por cierre; en las dos
+  etapas completas, del 10 al 20 % de lo que gastó Opus (es un techo: el
+  tramo incluye fusionar y correr pruebas).
+
 ## Poda del 10-12-2026
 
 El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos
