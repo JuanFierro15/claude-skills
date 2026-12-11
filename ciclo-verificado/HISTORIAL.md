@@ -86,6 +86,11 @@ reglas de delegación y de cuotas está en
   `variable`, con la marca de escritura, es del PR #15 (09-12-2026): en la
   etapa 40 de Convite, un `mv` del verificador a `../../planificacion/...`
   creó una carpeta fuera del repositorio y se perdió entre 55 avisos.
+- **Auditoría de los turnos de Claude Code** (PR #28, 10-12-2026, issue
+  #20): se lee el historial de sesión de cada turno. Los turnos corren con
+  `--tools` para que no haya herramientas que la auditoría no traduzca ni
+  subagentes. Llegó a `main` durante la poda y se pasó a
+  `referencia/script.md` al fusionarla.
 
 ## agy (`referencia/agy.md`)
 
