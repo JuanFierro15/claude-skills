@@ -328,9 +328,9 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
    Gemini. El par no cambia dentro del bloque.
 3. Lanza al implementador con `instruccion.md`.
 4. Al terminar cada turno, y la prueba final, cierra los procesos que dejó
-   el turno (`procesosCerrados`). Con OpenCode, además audita los accesos
-   del turno: la web, rutas fuera del repositorio y de la carpeta del
-   bloque, y permisos negados.
+   el turno (`procesosCerrados`). Con OpenCode y Claude Code, además audita
+   los accesos del turno: la web, rutas fuera del repositorio y de la
+   carpeta del bloque, y permisos negados.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo
    tocó `permitidos`, fuera de `pruebasVerificador`.
 6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
@@ -367,15 +367,20 @@ devuelve un veredicto válido tras un reintento.
 los ids de conversación y los campos de gasto y de los controles (todos
 descritos en [referencia/script.md](referencia/script.md)). Aunque el bloque
 haya aprobado, leer siempre `accesosFuera` y `senalesDebilitamiento`;
-`procesosCerrados`, solo si algo de otra tarea se cayó:
+`turnosSinAuditar`, si el bloque toca algo sensible; `procesosCerrados`, solo
+si algo de otra tarea se cayó:
 
 - `accesosFuera`, empezando por las escrituras: un acceso a otro repositorio
   o a la web merece una mirada al diff, y lo que se encuentre se anota en el
   reporte. `accesosVariable` se lee por encima, buscando una escritura hacia
   una variable que pueda apuntar fuera (`cp a $DEST`). `accesosTemporal` y
   `accesosNegados` son las falsas alarmas de siempre y se miran solo si algo
-  no cuadra. Solo se auditan los turnos de OpenCode: en los de Claude Code y
-  agy las listas quedan vacías, y eso no quiere decir que no hubo accesos.
+  no cuadra. Se auditan los turnos de OpenCode y de Claude Code; los de agy
+  no.
+- `turnosSinAuditar`: los turnos cuyos accesos no se pudieron revisar (los
+  de agy, o uno de Claude Code sin historial legible), con su motivo. No
+  quiere decir que hubo un problema, sino que sus accesos no se vieron: si el
+  bloque toca algo sensible, mirar el diff con eso en mente.
 - `senalesDebilitamiento`: cada `omitida`, `silenciador`, `pruebaBorrada`,
   `menosAserciones` o `configuracion` que no pida la instrucción se revisa en
   el diff antes del PR.
@@ -495,7 +500,7 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
 - El verificador de Claude Code corre con `--permission-mode auto`: si el
   clasificador le niega un comando, debe decirlo en su veredicto. Los
   archivos que toca los sigue controlando el script.
-- La auditoría de OpenCode es un aviso para revisar, no un aislamiento: un
+- La auditoría de los turnos es un aviso para revisar, no un aislamiento: un
   agente que corre código (`node script.js`, `$(...)`) puede leer cualquier
   cosa sin que se vea, y lo que va dentro de `bash -c "..."` y similares no
   se analiza (issue #14). Ver [referencia/script.md](referencia/script.md).

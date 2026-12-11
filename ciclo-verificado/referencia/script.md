@@ -21,7 +21,8 @@ que toca y la parte de `main` que lo usa, no todo:
 | `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
 | `cupo-nan.mjs` | Cupo de NaN |
 | `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
-| `auditoria.mjs` | Auditoría de los accesos de OpenCode |
+| `auditoria.mjs` | Auditoría de los accesos de OpenCode y Claude Code |
+| `sesion-claude.mjs` | Historial de sesión de Claude Code: lo ubica y traduce sus llamadas para la auditoría |
 | `metricas.mjs` | `--metricas`: junta los `resultado.json` de una carpeta |
 
 Cada módulo importa solo de los anteriores de la tabla, y `ciclo.mjs`
@@ -98,8 +99,11 @@ Claude.
      son navegadores headless. Nunca el script ni sus ancestros.
    - Cada cierre queda en `procesosCerrados` y en el log.
 
-   Con OpenCode, además audita los eventos del turno (ver "Auditoría de
-   OpenCode").
+   Además audita los turnos de OpenCode (por sus eventos) y los de Claude
+   Code (por su historial de sesión en
+   `~/.claude/projects/<carpeta>/<session_id>.jsonl`, o bajo
+   `CLAUDE_CONFIG_DIR`, leyendo solo las líneas nuevas de ese turno): ver
+   "Auditoría de los turnos".
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo tocó
    archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
    cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
@@ -108,10 +112,13 @@ Claude.
 6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
    verificador con el esquema `esquemas/veredicto.json`. Con motor `claude`
    usa `claude -p --model <modelo> --effort <effort> --strict-mcp-config
-   --permission-mode auto --output-format json --append-system-prompt <modo
-   ejecutor> --json-schema <esquema>`. El modo ejecutor le dice que no
-   delegue, que no use git para escribir y que no pregunte.
-   `--strict-mcp-config` evita que arranque los servidores MCP de Juan.
+   --tools <lista> --permission-mode auto --output-format json
+   --append-system-prompt <modo ejecutor> --json-schema <esquema>`. El modo
+   ejecutor le dice que no delegue, que no use git para escribir y que no
+   pregunte. `--strict-mcp-config` evita que arranque los servidores MCP de
+   Juan. `--tools` deja solo las herramientas que la auditoría lee (`Bash`,
+   `Read`, `Write`, `Edit`, `Glob`, `Grep`, `NotebookEdit` y `WebSearch`):
+   sin `Task` no hay subagentes, sin `Skill` no carga skills.
 7. Controla que el verificador solo tocó su carpeta.
 8. Después de cada turno del implementador y del verificador busca las
    señales de pruebas debilitadas (ver "Señales"). Decide `CAMBIOS` si el
@@ -129,9 +136,9 @@ Claude.
    resultado de la ronda anterior. Hasta `maxCorrecciones`.
 10. Escribe `resultado.json` e imprime el resumen.
 
-## Auditoría de OpenCode
+## Auditoría de los turnos
 
-Audita los eventos de cada turno: acceso a la web, rutas fuera del
+Audita cada turno de OpenCode y de Claude Code: acceso a la web, rutas fuera del
 repositorio y de la carpeta del bloque, comandos de terminal que salen y
 permisos negados. En la terminal mira el `workdir` de la herramienta y cada
 parte de un comando compuesto (`;`, `&&`, `||`, `|`, `&` y el salto de
@@ -161,9 +168,10 @@ Cada acceso se clasifica sin cambiar el análisis:
   regla esconde uno. Una prueba diferencial lo comprueba con un corpus de
   comandos.
 - **Temporal:** si con las carpetas temporales permitidas el acceso ya no
-  sale, se informa como `temporal`. Son temporales `os.tmpdir()` y la
-  carpeta de OpenCode, o la lista de `CICLO_TEMPORALES` (separada por
-  `path.delimiter`; vacía, ninguna). Como lo resuelve el mismo análisis,
+  sale, se informa como `temporal`. Son temporales `os.tmpdir()` y, solo en
+  los turnos de OpenCode, su carpeta (`~/.local/share/opencode`); o la lista
+  de `CICLO_TEMPORALES` para los dos motores (separada por `path.delimiter`;
+  vacía, ninguna). Como lo resuelve el mismo análisis,
   `cd <temporal> && cat ../x` sale `fuera`. Sin `repo`, esta regla no se
   aplica.
 - **Variables:** un comando de terminal que el análisis no informa, pero cuyo
@@ -205,8 +213,21 @@ en cualquier otra parte del comando.
 
 Límites:
 
-- solo se auditan los turnos de OpenCode: en los de Claude Code (#20) y agy
-  (#21) las listas quedan vacías, y eso no quiere decir que no hubo accesos;
+- los turnos de agy no se auditan (issue #21) y quedan en
+  `turnosSinAuditar`;
+- un turno de Claude Code queda sin auditar, con su motivo, si no se
+  encuentra el historial, si una línea no se puede leer, si una llamada
+  quedó sin resultado o si usa una herramienta que la auditoría no traduce;
+  por eso el turno corre con `--tools` y solo esas herramientas;
+- en Claude Code, la carpeta de cada llamada sale del `cwd` del resultado
+  anterior, y las rutas relativas de `Read`, `Write`, `Edit`, `Glob` y `Grep`
+  se resuelven contra el repositorio (`Glob` y `Grep` sin `path` no se
+  informan: buscan en la carpeta actual). Es suficiente porque Claude Code
+  devuelve la terminal al proyecto si un `cd` sale de él ("Shell cwd was
+  reset"; comprobado con `claude -p` 2.1.345): la carpeta actual nunca queda
+  fuera, y una ruta que sale desde una subcarpeta también sale desde la
+  raíz. Si se agrega `--add-dir` a los turnos, hay que revisar esto;
+- lo que hagan los subagentes no se audita (sin `Task` no debería haberlos);
 - lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o `cmd /c`
   no se analiza (issue #14); si lleva una variable, sale `variable`;
 - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
@@ -218,7 +239,16 @@ Límites:
 Nada de esto escala: lo revisa el orquestador. El log de cada turno que tuvo
 accesos dice `accesos fuera <n> (<e> escrituras), temporal <t>, negados
 dentro <k>, con variable <v>`, y al final `auditoria: ...` con el total y una
-línea `fuera con escritura` por cada acceso fuera marcado.
+línea `fuera con escritura` por cada acceso fuera marcado. Un turno de Claude
+Code que no se pudo auditar deja `r<n> <rol>: auditoria no disponible
+(<motivo>)` (por ejemplo `la salida no trae session_id`, `no se encontro el
+historial de la sesion`, `el turno no dejo lineas en el historial`, `linea
+ilegible en el historial`, `herramienta sin auditar: <nombre>` o `error al
+leer el historial: <error>`); los turnos de agy no dejan esa línea, solo
+quedan en `turnosSinAuditar`. Las líneas del final, `auditoria: <n> turnos sin
+auditar` y una `auditoria: sin auditar <turno> (<motor>): <motivo>` por cada
+uno, salen junto con la línea final `auditoria:` solo si al menos un turno se
+auditó; si ninguno se auditó, no sale ninguna.
 
 ## Señales de pruebas debilitadas
 
@@ -279,8 +309,13 @@ prueba final y los ids de conversación:
 - `cuotaGemini`, `presupuestoGemini` y `permisosAgy`: solo con agy
   ([agy.md](agy.md)).
 - `accesosFuera`, `accesosTemporal`, `accesosNegados` y `accesosVariable`:
-  lo que encontró la auditoría de OpenCode, por clase, uno por acceso, con
+  lo que encontró la auditoría de OpenCode y Claude Code, por clase, uno por
+  acceso, con
   `turno`, `herramienta`, `detalle`, `negado` y `escritura`.
+- `turnosSinAuditar`: los turnos cuyos accesos no se pudieron revisar, con
+  `turno`, `motor` y `motivo`; lista vacía si todos se auditaron. Un turno
+  aquí no quiere decir que hubo un problema, sino que sus accesos no se
+  vieron.
 - `procesosCerrados`: lo que el script cerró al terminar cada turno, con
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
   `huerfano`).
