@@ -131,7 +131,8 @@ export function eventosDesdeSesionClaude(lineas, { repo, permissionDenials = [] 
       for (const item of contenido) {
         if (!esObjetoPlano(item) || item.type !== 'tool_use') continue;
         const nombre = typeof item.name === 'string' ? item.name : '';
-        if (nombre === 'TodoWrite') continue;
+        // StructuredOutput es la respuesta con --json-schema: no toca archivos ni la red.
+        if (nombre === 'TodoWrite' || nombre === 'StructuredOutput') continue;
         const traducida = traducirHerramienta(nombre, item.input, carpetaActual);
         if (traducida === null) return noDisponible(`herramienta sin auditar: ${nombre}`);
         const state = { input: traducida.input };

@@ -9114,6 +9114,14 @@ describe('eventosDesdeSesionClaude: traduccion y auditoria', () => {
     const conTodo = disponibilidad(aLineasJsonl([usoClaude('t5', 'TodoWrite', { todos: [] }), ...parBash('t6', 'ls', repo)]));
     assert.equal(conTodo.disponible, true);
     assert.equal(conTodo.eventos.length, 1);
+
+    // StructuredOutput es la respuesta del verificador con --json-schema: no toca
+    // archivos ni la red y tampoco vuelve no disponible el turno.
+    const conSalida = disponibilidad(
+      aLineasJsonl([...parBash('t7', 'ls', repo), usoClaude('t8', 'StructuredOutput', { veredicto: 'APROBADO' })]),
+    );
+    assert.equal(conSalida.disponible, true);
+    assert.equal(conSalida.eventos.length, 1);
   });
 
   test('lineas de otros tipos y mensajes sin arreglo de contenido no afectan', (t) => {
