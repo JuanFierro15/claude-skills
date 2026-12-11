@@ -509,8 +509,9 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   archivos que toca los sigue controlando el script.
 - La auditoría de los turnos es un aviso para revisar, no un aislamiento: un
   agente que corre código (`node script.js`, `$(...)`) puede leer cualquier
-  cosa sin que se vea, y lo que va dentro de `bash -c "..."` y similares no
-  se analiza (issue #14). Ver [referencia/script.md](referencia/script.md).
+  cosa sin que se vea. Lo que va dentro de `bash -c "..."` y similares sí
+  se analiza, pero no `-EncodedCommand` ni el código de un intérprete. Ver
+  [referencia/script.md](referencia/script.md).
 - Las skills propias están en un repositorio git en `~/.claude/skills`
   (`JuanFierro15/claude-skills`), que ignora las demás. Los cambios de texto
   de las skills los hace Opus directo, en una rama, con un commit por cambio.
