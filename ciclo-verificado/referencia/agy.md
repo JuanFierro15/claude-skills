@@ -244,8 +244,11 @@ clasificación está en [script.md](script.md), "Auditoría de los turnos").
   protobuf sin esquema publicado y el script solo conoce los campos medidos en
   agy 1.5.28 (la llamada en el campo `5.4` con id, nombre y argumentos JSON, y
   la carpeta donde corrió un comando en `140.2.6.2.7`). Si una versión nueva
-  los mueve, el turno queda sin auditar con su motivo en vez de dar un
-  resultado falso; al ver `turnosSinAuditar` de agy en bloques que antes se
+  mueve la llamada o cambia el nombre de un argumento que la auditoría
+  necesita (`CommandLine`, `Path`, `query`), el turno queda sin auditar con
+  su motivo en vez de dar un resultado falso. Si lo que se mueve es la
+  carpeta del comando, el `run_command` se audita desde la carpeta del
+  repositorio, que es donde agy arranca. Al ver `turnosSinAuditar` de agy en bloques que antes se
   auditaban, revisar primero la versión de agy.
 
 ## El agy de Juan

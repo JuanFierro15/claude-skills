@@ -332,7 +332,7 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
    Gemini. El par no cambia dentro del bloque.
 3. Lanza al implementador con `instruccion.md`.
 4. Al terminar cada turno, y la prueba final, cierra los procesos que dejó
-   el turno (`procesosCerrados`). Con OpenCode y Claude Code, además audita
+   el turno (`procesosCerrados`). Con OpenCode, Claude Code y agy, además audita
    los accesos del turno: la web, rutas fuera del repositorio y de la
    carpeta del bloque, y permisos negados.
 5. Controla que `HEAD` y la rama no cambiaron y que el implementador solo

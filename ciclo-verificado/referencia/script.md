@@ -21,7 +21,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
 | `cupo-nan.mjs` | Cupo de NaN |
 | `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
-| `auditoria.mjs` | Auditoría de los accesos de OpenCode y Claude Code |
+| `auditoria.mjs` | Auditoría de los accesos de OpenCode, Claude Code y agy |
 | `sesion-claude.mjs` | Historial de sesión de Claude Code: lo ubica y traduce sus llamadas para la auditoría |
 | `sesion-agy.mjs` | Conversación de agy (base SQLite): la ubica, cuenta sus pasos y traduce sus llamadas para la auditoría |
 | `metricas.mjs` | `--metricas`: junta los `resultado.json` de una carpeta |
@@ -142,7 +142,7 @@ Claude.
 
 ## Auditoría de los turnos
 
-Audita cada turno de OpenCode y de Claude Code: acceso a la web, rutas fuera del
+Audita cada turno de OpenCode, de Claude Code y de agy: acceso a la web, rutas fuera del
 repositorio y de la carpeta del bloque, comandos de terminal que salen y
 permisos negados. En la terminal mira el `workdir` de la herramienta y cada
 parte de un comando compuesto (`;`, `&&`, `||`, `|`, `&` y el salto de
@@ -174,7 +174,7 @@ Cada acceso se clasifica sin cambiar el análisis:
 - **Temporal:** si con las carpetas temporales permitidas el acceso ya no
   sale, se informa como `temporal`. Son temporales `os.tmpdir()` y, solo en
   los turnos de OpenCode, su carpeta (`~/.local/share/opencode`); o la lista
-  de `CICLO_TEMPORALES` para los dos motores (separada por `path.delimiter`;
+  de `CICLO_TEMPORALES` para los tres motores (separada por `path.delimiter`;
   vacía, ninguna). Como lo resuelve el mismo análisis,
   `cd <temporal> && cat ../x` sale `fuera`. Sin `repo`, esta regla no se
   aplica.
@@ -323,7 +323,7 @@ prueba final y los ids de conversación:
 - `cuotaGemini`, `presupuestoGemini` y `permisosAgy`: solo con agy
   ([agy.md](agy.md)).
 - `accesosFuera`, `accesosTemporal`, `accesosNegados` y `accesosVariable`:
-  lo que encontró la auditoría de OpenCode y Claude Code, por clase, uno por
+  lo que encontró la auditoría de OpenCode, Claude Code y agy, por clase, uno por
   acceso, con
   `turno`, `herramienta`, `detalle`, `negado` y `escritura`.
 - `turnosSinAuditar`: los turnos cuyos accesos no se pudieron revisar, con
