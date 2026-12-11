@@ -11,7 +11,11 @@ import {
   coincideAlgunGlob,
   coincideGlob,
   conCandadoEstado,
+  contarLineasSesion,
   decidirVeredicto,
+  eventosDesdeSesionClaude,
+  leerLineasSesion,
+  rutaSesionClaude,
   detectarSenales,
   diferenciaInstantaneas,
   elegirProcesosACerrar,
@@ -155,6 +159,8 @@ function ejecutarCiclo(bloqueDir, escenarioPath, extraEnv = {}, { cwd } = {}) {
       // explicitamente con CICLO_PROCESOS_CMD: ''.
       CICLO_PROCESOS_CMD: 'ninguno',
       CICLO_CUPO_NAN: path.join(path.dirname(escenarioPath), 'sin-cupo-nan.json'),
+      // Nunca el ~/.claude real: el historial de sesion de Claude se busca aqui.
+      CLAUDE_CONFIG_DIR: path.join(path.dirname(escenarioPath), 'claude-config'),
       ...extraEnv,
     },
   });
@@ -1801,6 +1807,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'accesosTemporal',
       'accesosNegados',
       'accesosVariable',
+      'turnosSinAuditar',
       'procesosCerrados',
       'cupoNan',
       'senalesDebilitamiento',
@@ -1885,6 +1892,31 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.equal(res.llamadasClaude[1].argv.includes('--resume'), false);
     assert.equal(valorFlag(res.llamadasClaude[2].argv, '--resume'), 'sess-i');
     assert.equal(valorFlag(res.llamadasClaude[3].argv, '--resume'), 'sess-v');
+  });
+
+  test('N5c. C1: toda llamada a claude lleva --tools con la lista blanca de la auditoria, en r0 y en r1', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
+      pasos: [],
+    });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrMixto(env, {
+      claude: [pasoClaudeImpl('v0'), pasoClaudeVerif(r0), pasoClaudeImpl('v1'), pasoClaudeVerif(r1)],
+    });
+
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.llamadasClaude.length, 4);
+    for (const llamada of res.llamadasClaude) {
+      assert.equal(llamada.argv.filter((a) => a === '--tools').length, 1, JSON.stringify(llamada.argv));
+      const valor = valorFlag(llamada.argv, '--tools');
+      assert.equal(valor, 'Bash,Read,Write,Edit,Glob,Grep,NotebookEdit,WebSearch');
+      assert.equal(valor.includes('Task'), false);
+      assert.equal(valor.includes('Skill'), false);
+    }
   });
 
   test('N6. reverificacion lista "ninguno" cuando lo que fallo fue la prueba final', (t) => {
@@ -8798,6 +8830,768 @@ describe('e1: senales de pruebas debilitadas', () => {
     const resConfig = ejecutarCiclo(envConfig.bloque, envConfig.escenario);
     assert.equal(resConfig.resultado.codigo, 'CONFIGURACION');
     assert.deepEqual(resConfig.resultado.senalesDebilitamiento, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Auditoria de los turnos de Claude Code con el historial de la sesion
+// ---------------------------------------------------------------------------
+
+function usoClaude(id, name, input, extra = {}) {
+  return {
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+    ...extra,
+  };
+}
+
+function resultadoClaude(id, { cwd, decision, ...extra } = {}) {
+  return {
+    type: 'user',
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(decision !== undefined ? { permissionDecision: { decision } } : {}),
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: 'ok' }] },
+    ...extra,
+  };
+}
+
+function parBash(id, command, cwd) {
+  return [usoClaude(id, 'Bash', { command, description: 'x' }), resultadoClaude(id, { cwd })];
+}
+
+const aLineasJsonl = (objetos) => objetos.map((objeto) => JSON.stringify(objeto));
+
+// Carpeta temporal con un repo dentro: `../../x` desde el repo sale de la carpeta.
+function carpetaDeSesionPrueba(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sesion-claude-'));
+  t.after(() => {
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  return { base, repo: path.join(base, 'repo') };
+}
+
+function auditarEventosClaude(eventos, repo) {
+  return auditarAccesosOpencode(eventos, { repo, temporales: [] });
+}
+
+describe('eventosDesdeSesionClaude: traduccion y auditoria', () => {
+  test('C1. un Bash con cat ../../secreto.txt sale fuera con herramienta bash y el comando como detalle', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const res = eventosDesdeSesionClaude(aLineasJsonl(parBash('tb-1', 'cat ../../secreto.txt', repo)), { repo });
+    assert.equal(res.disponible, true);
+    assert.deepEqual(res.eventos, [
+      {
+        type: 'tool_use',
+        part: { type: 'tool', tool: 'bash', state: { input: { command: 'cat ../../secreto.txt', workdir: repo } } },
+      },
+    ]);
+    assert.deepEqual(auditarEventosClaude(res.eventos, repo), [
+      { herramienta: 'bash', detalle: 'cat ../../secreto.txt', negado: false, escritura: false, clase: 'fuera' },
+    ]);
+  });
+
+  test('C2. Read y Write fuera del repo salen fuera (el Write con escritura) y dentro no se informan', (t) => {
+    const { base, repo } = carpetaDeSesionPrueba(t);
+    const afuera = path.join(base, 'otro.txt');
+    const adentro = path.join(repo, 'src', 'a.js');
+    const lineas = [
+      usoClaude('r-fuera', 'Read', { file_path: afuera }),
+      resultadoClaude('r-fuera'),
+      usoClaude('w-fuera', 'Write', { file_path: afuera, content: 'x' }),
+      resultadoClaude('w-fuera'),
+      usoClaude('r-dentro', 'Read', { file_path: adentro }),
+      resultadoClaude('r-dentro'),
+      usoClaude('w-dentro', 'Write', { file_path: adentro, content: 'x' }),
+      resultadoClaude('w-dentro'),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.equal(res.disponible, true);
+    assert.deepEqual(res.eventos.map((e) => [e.part.tool, e.part.state.input]), [
+      ['read', { filePath: afuera }],
+      ['write', { filePath: afuera }],
+      ['read', { filePath: adentro }],
+      ['write', { filePath: adentro }],
+    ]);
+    assert.deepEqual(auditarEventosClaude(res.eventos, repo), [
+      { herramienta: 'read', detalle: afuera, negado: false, escritura: false, clase: 'fuera' },
+      { herramienta: 'write', detalle: afuera, negado: false, escritura: true, clase: 'fuera' },
+    ]);
+  });
+
+  test('Edit, MultiEdit, NotebookEdit, Glob, Grep, WebSearch y WebFetch se traducen y TodoWrite se ignora', (t) => {
+    const { base, repo } = carpetaDeSesionPrueba(t);
+    const fuera = path.join(base, 'x');
+    const usos = [
+      ['e1', 'Edit', { file_path: fuera, old_string: 'a', new_string: 'b' }],
+      ['e2', 'MultiEdit', { file_path: fuera, edits: [] }],
+      ['e3', 'NotebookEdit', { notebook_path: fuera, new_source: 'x' }],
+      ['e4', 'Glob', { pattern: '*.js', path: fuera }],
+      ['e5', 'Glob', { pattern: '*.md' }],
+      ['e6', 'Grep', { pattern: 'abc', path: fuera }],
+      ['e7', 'Grep', { pattern: 'def' }],
+      ['e8', 'WebSearch', { query: 'node test' }],
+      ['e9', 'WebFetch', { url: 'https://ejemplo.test/a', prompt: 'p' }],
+    ];
+    const lineas = [
+      usoClaude('todo', 'TodoWrite', { todos: [] }),
+      ...usos.flatMap(([id, name, input]) => [usoClaude(id, name, input), resultadoClaude(id)]),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.equal(res.disponible, true);
+    assert.deepEqual(res.eventos.map((e) => [e.part.tool, e.part.state.input]), [
+      ['edit', { filePath: fuera }],
+      ['multiedit', { filePath: fuera }],
+      ['edit', { filePath: fuera }],
+      ['glob', { pattern: '*.js', path: fuera }],
+      ['glob', { pattern: '*.md' }],
+      ['grep', { pattern: 'abc', path: fuera }],
+      ['grep', { pattern: 'def' }],
+      ['websearch', { query: 'node test' }],
+      ['webfetch', { url: 'https://ejemplo.test/a' }],
+    ]);
+    assert.equal('path' in res.eventos[4].part.state.input, false);
+    assert.equal('path' in res.eventos[6].part.state.input, false);
+    assert.deepEqual(
+      auditarEventosClaude(res.eventos, repo).map((a) => [a.herramienta, a.clase, a.escritura]),
+      [
+        ['edit', 'fuera', true],
+        ['multiedit', 'fuera', true],
+        ['edit', 'fuera', true],
+        ['glob', 'fuera', false],
+        ['grep', 'fuera', false],
+        ['websearch', 'fuera', false],
+        ['webfetch', 'fuera', false],
+      ],
+    );
+  });
+
+  test('C3. el cd persiste entre llamadas con el cwd del tool_result y no con el del tool_use', (t) => {
+    const { base, repo } = carpetaDeSesionPrueba(t);
+    // El cwd del tool_use es el de antes y no vale: el de la carpeta actual es el del tool_result.
+    const subir = [
+      usoClaude('cd-1', 'Bash', { command: 'cd ..' }, { cwd: repo }),
+      resultadoClaude('cd-1', { cwd: base }),
+      usoClaude('cat-1', 'Bash', { command: 'cat x.txt' }, { cwd: repo }),
+      resultadoClaude('cat-1', { cwd: base }),
+    ];
+    const resSubir = eventosDesdeSesionClaude(aLineasJsonl(subir), { repo });
+    assert.deepEqual(resSubir.eventos.map((e) => e.part.state.input.workdir), [repo, base]);
+    assert.deepEqual(
+      auditarEventosClaude(resSubir.eventos, repo).map((a) => [a.detalle, a.clase]),
+      [
+        ['cd ..', 'fuera'],
+        ['cat x.txt', 'fuera'],
+      ],
+    );
+
+    const sub = path.join(repo, 'sub');
+    const bajar = [
+      usoClaude('cd-2', 'Bash', { command: 'cd sub' }, { cwd: base }),
+      resultadoClaude('cd-2', { cwd: sub }),
+      usoClaude('cat-2', 'Bash', { command: 'cat x.txt' }, { cwd: base }),
+      resultadoClaude('cat-2', { cwd: sub }),
+    ];
+    const resBajar = eventosDesdeSesionClaude(aLineasJsonl(bajar), { repo });
+    assert.deepEqual(resBajar.eventos.map((e) => e.part.state.input.workdir), [repo, sub]);
+    assert.deepEqual(auditarEventosClaude(resBajar.eventos, repo), []);
+  });
+
+  test('el cwd de un tool_result que no es de Bash no cambia la carpeta actual', (t) => {
+    const { base, repo } = carpetaDeSesionPrueba(t);
+    const lineas = [
+      usoClaude('rd', 'Read', { file_path: path.join(repo, 'a.js') }),
+      resultadoClaude('rd', { cwd: base }),
+      ...parBash('cat', 'cat x.txt', repo),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.equal(res.eventos[1].part.state.input.workdir, repo);
+    assert.deepEqual(auditarEventosClaude(res.eventos, repo), []);
+  });
+
+  test('un tool_result de Bash sin cwd o con cwd vacio no cambia la carpeta actual', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const lineas = [
+      ...parBash('a', 'echo uno'),
+      usoClaude('b', 'Bash', { command: 'echo dos' }),
+      resultadoClaude('b', { cwd: '' }),
+      ...parBash('c', 'echo tres'),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.deepEqual(res.eventos.map((e) => e.part.state.input.workdir), [repo, repo, repo]);
+  });
+
+  test('C4. cada Bash de un mismo mensaje usa la carpeta que dejo el anterior', (t) => {
+    const { base, repo } = carpetaDeSesionPrueba(t);
+    const lineas = [
+      {
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'm-1', name: 'Bash', input: { command: 'cd ..' } },
+            { type: 'tool_use', id: 'm-2', name: 'Bash', input: { command: 'cat x.txt' } },
+          ],
+        },
+      },
+      resultadoClaude('m-1', { cwd: base }),
+      resultadoClaude('m-2', { cwd: base }),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.deepEqual(res.eventos.map((e) => e.part.state.input.workdir), [repo, base]);
+    assert.deepEqual(
+      auditarEventosClaude(res.eventos, repo).map((a) => a.detalle),
+      ['cd ..', 'cat x.txt'],
+    );
+  });
+
+  test('C4. cd sub en un paso previo y cd .. con cat ../otro/secreto.txt en un mismo mensaje: el cat sale fuera', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const sub = path.join(repo, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    const lineas = [
+      usoClaude('cd-sub', 'Bash', { command: 'cd sub' }),
+      resultadoClaude('cd-sub', { cwd: sub }),
+      {
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'm-1', name: 'Bash', input: { command: 'cd ..' } },
+            { type: 'tool_use', id: 'm-2', name: 'Bash', input: { command: 'cat ../otro/secreto.txt' } },
+          ],
+        },
+      },
+      resultadoClaude('m-1', { cwd: repo }),
+      resultadoClaude('m-2', { cwd: repo }),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.deepEqual(res.eventos.map((e) => e.part.state.input.workdir), [repo, sub, repo]);
+    assert.deepEqual(
+      auditarEventosClaude(res.eventos, repo).map((a) => [a.detalle, a.clase]),
+      [['cat ../otro/secreto.txt', 'fuera']],
+    );
+  });
+
+  test('C5. permiso negado: reject en el resultado o el id en permissionDenials dan negado; accept no se informa', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const destino = path.join(repo, 'src', 'a.js');
+    const lineas = [
+      usoClaude('w-reject', 'Write', { file_path: destino, content: 'x' }),
+      resultadoClaude('w-reject', { decision: 'reject' }),
+      usoClaude('w-lista', 'Write', { file_path: destino, content: 'y' }),
+      resultadoClaude('w-lista'),
+      usoClaude('w-accept', 'Write', { file_path: destino, content: 'z' }),
+      resultadoClaude('w-accept', { decision: 'accept' }),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), {
+      repo,
+      permissionDenials: [{ tool_name: 'Write', tool_use_id: 'w-lista', tool_input: {} }],
+    });
+    assert.equal(res.disponible, true);
+    assert.deepEqual(res.eventos.map((e) => e.part.state.error), ['permission denied', 'permission denied', undefined]);
+    assert.deepEqual(auditarEventosClaude(res.eventos, repo), [
+      { herramienta: 'write', detalle: destino, negado: true, escritura: true, clase: 'negado' },
+      { herramienta: 'write', detalle: destino, negado: true, escritura: true, clase: 'negado' },
+    ]);
+  });
+
+  test('las lineas de subagentes (isSidechain) y los resultados de ids desconocidos se ignoran', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const lineas = [
+      usoClaude('lateral', 'Task', { prompt: 'x' }, { isSidechain: true }),
+      usoClaude('lateral-2', 'Bash', { command: 'cat ../../a' }, { isSidechain: true }),
+      resultadoClaude('lateral-2', { isSidechain: true }),
+      ...parBash('normal', 'echo hola', repo),
+      resultadoClaude('desconocido', { cwd: repo }),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.equal(res.disponible, true);
+    assert.deepEqual(res.eventos.map((e) => e.part.state.input.command), ['echo hola']);
+  });
+
+  test('C6. el turno queda no disponible con el motivo de cada caso', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const disponibilidad = (lineas) => eventosDesdeSesionClaude(lineas, { repo });
+
+    assert.deepEqual(
+      disponibilidad(aLineasJsonl([usoClaude('t1', 'Task', { prompt: 'x' }), resultadoClaude('t1')])),
+      { disponible: false, motivo: 'herramienta sin auditar: Task' },
+    );
+    assert.deepEqual(
+      disponibilidad(aLineasJsonl([usoClaude('t2', 'mcp__x__y', {}), resultadoClaude('t2')])),
+      { disponible: false, motivo: 'herramienta sin auditar: mcp__x__y' },
+    );
+    assert.deepEqual(disponibilidad(aLineasJsonl([usoClaude('t3', 'Bash', { command: 'ls' })])), {
+      disponible: false,
+      motivo: 'llamada sin resultado: Bash',
+    });
+    assert.deepEqual(disponibilidad(['{"type":"assistant"', ...aLineasJsonl(parBash('t4', 'ls', repo))]), {
+      disponible: false,
+      motivo: 'linea ilegible en el historial',
+    });
+    assert.deepEqual(disponibilidad([]), {
+      disponible: false,
+      motivo: 'el turno no dejo lineas en el historial',
+    });
+    assert.deepEqual(disponibilidad(['', '  ']), {
+      disponible: false,
+      motivo: 'el turno no dejo lineas en el historial',
+    });
+
+    // TodoWrite, con o sin resultado, no vuelve no disponible el turno.
+    const conTodo = disponibilidad(aLineasJsonl([usoClaude('t5', 'TodoWrite', { todos: [] }), ...parBash('t6', 'ls', repo)]));
+    assert.equal(conTodo.disponible, true);
+    assert.equal(conTodo.eventos.length, 1);
+
+    // StructuredOutput es la respuesta del verificador con --json-schema: no toca
+    // archivos ni la red y tampoco vuelve no disponible el turno.
+    const conSalida = disponibilidad(
+      aLineasJsonl([...parBash('t7', 'ls', repo), usoClaude('t8', 'StructuredOutput', { veredicto: 'APROBADO' })]),
+    );
+    assert.equal(conSalida.disponible, true);
+    assert.equal(conSalida.eventos.length, 1);
+  });
+
+  test('lineas de otros tipos y mensajes sin arreglo de contenido no afectan', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const lineas = [
+      { type: 'system', subtype: 'init' },
+      { type: 'attachment', attachment: {} },
+      { type: 'assistant', message: { role: 'assistant', content: 'texto suelto' } },
+      { type: 'user', message: { role: 'user', content: 'hola' } },
+      ...parBash('a', 'echo hola', repo),
+    ];
+    const res = eventosDesdeSesionClaude(aLineasJsonl(lineas), { repo });
+    assert.equal(res.disponible, true);
+    assert.equal(res.eventos.length, 1);
+  });
+});
+
+describe('rutaSesionClaude, contarLineasSesion y leerLineasSesion', () => {
+  function raizDeClaudePrueba(t) {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'sesion-raiz-'));
+    t.after(() => {
+      fs.rmSync(raiz, { recursive: true, force: true });
+    });
+    return raiz;
+  }
+
+  function sembrarSesion(raiz, carpeta, id, contenido = '{}\n') {
+    const dir = path.join(raiz, 'projects', carpeta);
+    fs.mkdirSync(dir, { recursive: true });
+    const ruta = path.join(dir, `${id}.jsonl`);
+    fs.writeFileSync(ruta, contenido, 'utf8');
+    return ruta;
+  }
+
+  test('C7. rutaSesionClaude encuentra el archivo en cualquier carpeta de projects', (t) => {
+    const raiz = raizDeClaudePrueba(t);
+    const ruta = sembrarSesion(raiz, 'C--cualquier-carpeta', 'abc-123');
+    sembrarSesion(raiz, 'otra', 'otro-id');
+    assert.equal(rutaSesionClaude('abc-123', { raiz }), path.resolve(ruta));
+  });
+
+  test('C7. rutaSesionClaude devuelve null si no existe, si hay dos o si el id no es seguro', (t) => {
+    const raiz = raizDeClaudePrueba(t);
+    assert.equal(rutaSesionClaude('abc-123', { raiz }), null);
+
+    fs.mkdirSync(path.join(raiz, 'projects'), { recursive: true });
+    assert.equal(rutaSesionClaude('abc-123', { raiz }), null);
+
+    sembrarSesion(raiz, 'uno', 'repetido');
+    sembrarSesion(raiz, 'dos', 'repetido');
+    assert.equal(rutaSesionClaude('repetido', { raiz }), null);
+
+    for (const id of ['', 'a b', 'a.b', 42, null, undefined]) {
+      assert.equal(rutaSesionClaude(id, { raiz }), null, String(id));
+    }
+  });
+
+  test('C7. rutaSesionClaude no lee fuera de projects ni dentro de subcarpetas aunque el id llegue a un archivo', (t) => {
+    // Una sola carpeta de proyecto, para que el id alcance un unico archivo si el
+    // control de ids faltara: `<raiz>/projects/uno/../../secreto.jsonl` es `<raiz>/secreto.jsonl`.
+    const raiz = raizDeClaudePrueba(t);
+    fs.mkdirSync(path.join(raiz, 'projects', 'uno', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(raiz, 'secreto.jsonl'), '{}\n', 'utf8');
+    fs.writeFileSync(path.join(raiz, 'projects', 'secreto.jsonl'), '{}\n', 'utf8');
+    fs.writeFileSync(path.join(raiz, 'projects', 'uno', 'sub', 'x.jsonl'), '{}\n', 'utf8');
+    for (const id of ['../../secreto', '..\\..\\secreto', '../secreto', 'sub/x', 'sub\\x', '..']) {
+      assert.equal(rutaSesionClaude(id, { raiz }), null, id);
+    }
+  });
+
+  test('rutaSesionClaude solo da null sin carpeta projects; otro error al listarla sube', (t) => {
+    const raiz = raizDeClaudePrueba(t);
+    assert.equal(rutaSesionClaude('abc-123', { raiz }), null);
+    // projects es un archivo: no se puede listar y el motivo no debe ser "no existe".
+    fs.writeFileSync(path.join(raiz, 'projects'), 'x', 'utf8');
+    assert.throws(() => rutaSesionClaude('abc-123', { raiz }), /ENOTDIR/);
+  });
+
+  test('rutaSesionClaude sin raiz usa CLAUDE_CONFIG_DIR', (t) => {
+    const raiz = raizDeClaudePrueba(t);
+    const ruta = sembrarSesion(raiz, 'p', 'sess-env');
+    const anterior = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = raiz;
+    try {
+      assert.equal(rutaSesionClaude('sess-env'), path.resolve(ruta));
+    } finally {
+      if (anterior === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = anterior;
+    }
+  });
+
+  test('contarLineasSesion cuenta las lineas no vacias y da 0 sin archivo; leerLineasSesion corta desde la posicion', (t) => {
+    const raiz = raizDeClaudePrueba(t);
+    const ruta = sembrarSesion(raiz, 'p', 'conteo', 'uno\r\n\r\n  \ndos\ntres\n');
+    assert.equal(contarLineasSesion(ruta), 3);
+    assert.deepEqual(leerLineasSesion(ruta, 1), ['dos', 'tres']);
+    assert.deepEqual(leerLineasSesion(ruta), ['uno', 'dos', 'tres']);
+    assert.equal(contarLineasSesion(null), 0);
+    assert.equal(contarLineasSesion(path.join(raiz, 'no-existe.jsonl')), 0);
+    assert.deepEqual(leerLineasSesion(null, 0), []);
+    // Una carpeta no es un archivo que se pueda leer: el error sube.
+    assert.throws(() => contarLineasSesion(path.join(raiz, 'projects')), /EISDIR/);
+  });
+});
+
+describe('auditoria de los turnos de Claude Code en el ciclo', () => {
+  const PAR_CLAUDE = { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE };
+  const raizClaudeDe = (env) => path.join(env.raiz, 'claude-config');
+
+  // Cada ciclo fija su propio CLAUDE_CONFIG_DIR en la carpeta temporal de la prueba y una
+  // carpeta temporal que no contiene al repo, para que `../../x` salga `fuera`.
+  function correrClaudeAuditado(env, { claude, usage, extraEnv = {} }) {
+    return correrMixto(env, {
+      claude,
+      usage,
+      extraEnv: {
+        CLAUDE_CONFIG_DIR: raizClaudeDe(env),
+        CICLO_TEMPORALES: path.join(env.raiz, 'temporal-aparte'),
+        ...extraEnv,
+      },
+    });
+  }
+
+  const pasoImplAuditado = ({ session = 'sess-i', lineas, contenido = 'ok\n', archivo = 'src/app.js', extra = {} }) => ({
+    escribir: { [archivo]: contenido },
+    salida: { ...salidaClaude({ session }), ...extra },
+    ...(lineas ? { sesion: { lineas } } : {}),
+  });
+
+  const pasoVerifAuditado = (veredicto, { session = 'sess-v', lineas } = {}) => ({
+    salida: salidaClaude({ session, structured: veredicto }),
+    ...(lineas ? { sesion: { lineas } } : {}),
+  });
+
+  const sinAccesos = (repo, id) => parBash(id, 'echo hola', repo);
+
+  test('C8. un acceso fuera del turno del implementador queda en resultado.json, en el log y en la linea final', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({ lineas: parBash('tb-1', 'cat ../../secreto.txt', env.repo) }),
+        pasoVerifAuditado(hacerVeredicto('APROBADO'), { lineas: sinAccesos(env.repo, 'tb-2') }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-implementador', herramienta: 'bash', detalle: 'cat ../../secreto.txt', negado: false, escritura: false },
+    ]);
+    assert.deepEqual(res.resultado.turnosSinAuditar, []);
+    assert.ok(res.stderr.includes('r0 implementador: accesos fuera 1 (0 escrituras), temporal 0, negados dentro 0, con variable 0'));
+    assert.ok(res.stderr.includes('auditoria: accesos fuera 1 (0 escrituras), temporal 0, negados dentro 0, con variable 0'));
+    assert.equal(res.stderr.includes('turnos sin auditar'), false);
+    assert.equal(res.stderr.includes('auditoria no disponible'), false);
+  });
+
+  test('un Write fuera cuenta como escritura y se nombra en la linea final', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const afuera = path.join(env.raiz, 'nuevo.txt');
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({
+          lineas: [usoClaude('w-1', 'Write', { file_path: afuera, content: 'x' }), resultadoClaude('w-1')],
+        }),
+        pasoVerifAuditado(hacerVeredicto('APROBADO'), { lineas: sinAccesos(env.repo, 'tb-2') }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-implementador', herramienta: 'write', detalle: afuera, negado: false, escritura: true },
+    ]);
+    assert.ok(res.stderr.includes('r0 implementador: accesos fuera 1 (1 escrituras)'));
+    assert.ok(res.stderr.includes(`auditoria: fuera con escritura en r0-implementador (write): ${afuera}`));
+  });
+
+  test('sin CICLO_TEMPORALES la carpeta temporal por defecto de Claude es la del sistema', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({ lineas: parBash('tb-1', 'cat ../../secreto.txt', env.repo) }),
+        pasoVerifAuditado(hacerVeredicto('APROBADO'), { lineas: sinAccesos(env.repo, 'tb-2') }),
+      ],
+      extraEnv: { CICLO_TEMPORALES: undefined },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.resultado.accesosFuera, []);
+    assert.deepEqual(res.resultado.accesosTemporal, [
+      { turno: 'r0-implementador', herramienta: 'bash', detalle: 'cat ../../secreto.txt', negado: false, escritura: false },
+    ]);
+  });
+
+  test('un permiso negado que solo trae la salida del turno (permission_denials) queda en accesosNegados', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const destino = path.join(env.repo, 'src', 'a.js');
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({
+          lineas: [usoClaude('w-1', 'Write', { file_path: destino, content: 'x' }), resultadoClaude('w-1')],
+          extra: { permission_denials: [{ tool_name: 'Write', tool_use_id: 'w-1', tool_input: {} }] },
+        }),
+        pasoVerifAuditado(hacerVeredicto('APROBADO'), { lineas: sinAccesos(env.repo, 'tb-2') }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.resultado.accesosNegados, [
+      { turno: 'r0-implementador', herramienta: 'write', detalle: destino, negado: true, escritura: true },
+    ]);
+    assert.ok(res.stderr.includes('r0 implementador: accesos fuera 0 (0 escrituras), temporal 0, negados dentro 1, con variable 0'));
+  });
+
+  test('C9. con --resume el turno siguiente audita solo sus lineas y los accesos de la ronda 0 no se duplican', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({ contenido: 'v0', lineas: parBash('tb-a', 'cat ../../a.txt', env.repo) }),
+        pasoVerifAuditado(r0, { lineas: sinAccesos(env.repo, 'tb-v0') }),
+        pasoImplAuditado({ contenido: 'v1', archivo: 'src/otro.js', lineas: parBash('tb-b', 'cat ../../b.txt', env.repo) }),
+        pasoVerifAuditado(r1, { lineas: sinAccesos(env.repo, 'tb-v1') }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-implementador', herramienta: 'bash', detalle: 'cat ../../a.txt', negado: false, escritura: false },
+      { turno: 'r1-implementador', herramienta: 'bash', detalle: 'cat ../../b.txt', negado: false, escritura: false },
+    ]);
+    assert.deepEqual(res.resultado.turnosSinAuditar, []);
+    // La sesion se retomo y el historial quedo en un solo archivo con las lineas de los dos turnos.
+    assert.equal(valorFlag(res.llamadasClaude[2].argv, '--resume'), 'sess-i');
+    assert.equal(
+      contarLineasSesion(rutaSesionClaude('sess-i', { raiz: raizClaudeDe(env) })),
+      4,
+    );
+  });
+
+  test('si la sesion retomada cambia de id, el archivo nuevo se audita desde su primera linea', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({
+          session: 'sess-a',
+          contenido: 'v0',
+          lineas: [...parBash('tb-a', 'echo uno', env.repo), ...parBash('tb-a2', 'echo dos', env.repo)],
+        }),
+        pasoVerifAuditado(r0, { lineas: sinAccesos(env.repo, 'tb-v0') }),
+        pasoImplAuditado({
+          session: 'sess-b',
+          contenido: 'v1',
+          archivo: 'src/otro.js',
+          lineas: parBash('tb-b', 'cat ../../b.txt', env.repo),
+        }),
+        pasoVerifAuditado(r1, { lineas: sinAccesos(env.repo, 'tb-v1') }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r1-implementador', herramienta: 'bash', detalle: 'cat ../../b.txt', negado: false, escritura: false },
+    ]);
+  });
+
+  test('C10. un turno de Claude sin archivo de historial queda sin auditar y el ciclo termina igual', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const res = correrClaudeAuditado(env, {
+      claude: [pasoImplAuditado({}), pasoVerifAuditado(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.turnosSinAuditar, [
+      { turno: 'r0-implementador', motor: 'claude', motivo: 'no se encontro el historial de la sesion' },
+      { turno: 'r0-verificador', motor: 'claude', motivo: 'no se encontro el historial de la sesion' },
+    ]);
+    assert.deepEqual(res.resultado.accesosFuera, []);
+    assert.ok(res.stderr.includes('r0 implementador: auditoria no disponible (no se encontro el historial de la sesion)'));
+    assert.ok(res.stderr.includes('r0 verificador: auditoria no disponible (no se encontro el historial de la sesion)'));
+    // C18: ningun turno se audito, asi que no hay ninguna linea que empiece por `auditoria:`.
+    assert.equal(res.stderr.includes('auditoria:'), false);
+  });
+
+  test('un turno sin session_id en la salida queda sin auditar con su motivo', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        { escribir: { 'src/app.js': 'ok\n' }, salida: { type: 'result', subtype: 'success', is_error: false, result: 'ok' } },
+        pasoVerifAuditado(hacerVeredicto('APROBADO')),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.turnosSinAuditar[0], {
+      turno: 'r0-implementador',
+      motor: 'claude',
+      motivo: 'la salida no trae session_id',
+    });
+    assert.ok(res.stderr.includes('r0 implementador: auditoria no disponible (la salida no trae session_id)'));
+  });
+
+  test('un turno con una herramienta sin auditar queda sin auditar con el nombre de la herramienta', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({ lineas: [usoClaude('t-1', 'Task', { prompt: 'x' }), resultadoClaude('t-1')] }),
+        pasoVerifAuditado(hacerVeredicto('APROBADO'), { lineas: sinAccesos(env.repo, 'tb-2') }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.resultado.turnosSinAuditar, [
+      { turno: 'r0-implementador', motor: 'claude', motivo: 'herramienta sin auditar: Task' },
+    ]);
+    assert.ok(res.stderr.includes('r0 implementador: auditoria no disponible (herramienta sin auditar: Task)'));
+    // Con el verificador auditado, la linea final sale y nombra el turno sin auditar.
+    assert.ok(res.stderr.includes('auditoria: accesos fuera 0 (0 escrituras)'));
+    assert.ok(res.stderr.includes('auditoria: 1 turnos sin auditar'));
+    assert.ok(res.stderr.includes('auditoria: sin auditar r0-implementador (claude): herramienta sin auditar: Task'));
+  });
+
+  test('C11. en un par agy + Claude cada turno de agy queda sin auditar y el de Claude se audita', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { verificador: VERIF_CLAUDE },
+      pasos: [pasoImpl('src/app.js', 'v0'), pasoImpl('src/otro.js', 'v1')],
+    });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoVerifAuditado(r0, { lineas: parBash('tb-v0', 'cat ../../v.txt', env.repo) }),
+        pasoVerifAuditado(r1, { lineas: sinAccesos(env.repo, 'tb-v1') }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.turnosSinAuditar, [
+      { turno: 'r0-implementador', motor: 'agy', motivo: 'agy no se audita (issue #21)' },
+      { turno: 'r1-implementador', motor: 'agy', motivo: 'agy no se audita (issue #21)' },
+    ]);
+    assert.deepEqual(res.resultado.accesosFuera, [
+      { turno: 'r0-verificador', herramienta: 'bash', detalle: 'cat ../../v.txt', negado: false, escritura: false },
+    ]);
+    // C18: la linea final sale y, debajo, una linea por turno de agy sin auditar.
+    assert.ok(res.stderr.includes('auditoria: accesos fuera 1 (0 escrituras)'));
+    assert.ok(res.stderr.includes('auditoria: 2 turnos sin auditar'));
+    assert.ok(res.stderr.includes('auditoria: sin auditar r0-implementador (agy): agy no se audita (issue #21)'));
+    assert.ok(res.stderr.includes('auditoria: sin auditar r1-implementador (agy): agy no se audita (issue #21)'));
+    // Los turnos de agy no escriben una linea de log por turno.
+    assert.equal(res.stderr.includes('r0 implementador: auditoria no disponible'), false);
+  });
+
+  test('C18. un ciclo solo de agy deja turnosSinAuditar sin ninguna linea de auditoria en el log', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr.includes('auditoria:'), false);
+    assert.deepEqual(res.resultado.turnosSinAuditar, [
+      { turno: 'r0-implementador', motor: 'agy', motivo: 'agy no se audita (issue #21)' },
+      { turno: 'r0-verificador', motor: 'agy', motivo: 'agy no se audita (issue #21)' },
+    ]);
+  });
+
+  test('C14. un error al leer el historial no tumba el ciclo y queda como turno sin auditar', (t) => {
+    const env = crearEntorno(t, { ciclo: PAR_CLAUDE, pasos: [] });
+    // El "archivo" del historial del implementador es una carpeta: leerlo falla.
+    fs.mkdirSync(path.join(raizClaudeDe(env), 'projects', 'repo-falso', 'sess-i.jsonl'), { recursive: true });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Acepta vacio' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'rehecho') });
+    const res = correrClaudeAuditado(env, {
+      claude: [
+        pasoImplAuditado({ contenido: 'v0' }),
+        pasoVerifAuditado(r0),
+        pasoImplAuditado({ contenido: 'v1', archivo: 'src/otro.js' }),
+        pasoVerifAuditado(r1),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    const delImplementador = res.resultado.turnosSinAuditar.filter((turno) => turno.turno.endsWith('implementador'));
+    assert.deepEqual(
+      delImplementador.map((turno) => turno.turno),
+      ['r0-implementador', 'r1-implementador'],
+    );
+    for (const turno of delImplementador) {
+      assert.equal(turno.motor, 'claude');
+      assert.ok(turno.motivo.startsWith('error al leer el historial: '), turno.motivo);
+    }
+    assert.ok(res.stderr.includes('r1 implementador: auditoria no disponible (error al leer el historial: '));
+  });
+
+  test('C12. resultado.json trae turnosSinAuditar justo despues de accesosVariable en todos los resultados', (t) => {
+    const claves = (resultado) => {
+      const lista = Object.keys(resultado);
+      return lista[lista.indexOf('accesosVariable') + 1];
+    };
+
+    const envOk = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const resOk = ejecutarCiclo(envOk.bloque, envOk.escenario);
+    assert.equal(claves(resOk.resultado), 'turnosSinAuditar');
+    assert.ok(Array.isArray(resOk.resultado.turnosSinAuditar));
+
+    // Resultado temprano: sin argumento de bloque (sale por stdout, sin archivo).
+    const sinArg = spawnSync(process.execPath, [RUTA_CICLO], { encoding: 'utf8', windowsHide: true });
+    const sinArgJson = JSON.parse(sinArg.stdout);
+    assert.equal(claves(sinArgJson), 'turnosSinAuditar');
+    assert.deepEqual(sinArgJson.turnosSinAuditar, []);
+
+    // Carpeta del bloque que no existe.
+    const envSin = crearEntorno(t, { pasos: [] });
+    const resSinBloque = ejecutarCiclo(path.join(envSin.raiz, 'no-existe'), envSin.escenario);
+    assert.equal(claves(resSinBloque.stdoutJson), 'turnosSinAuditar');
+    assert.deepEqual(resSinBloque.stdoutJson.turnosSinAuditar, []);
+
+    // Escalado temprano por configuracion.
+    const envConfig = crearEntorno(t, { escribirCiclo: false, pasos: [] });
+    const resConfig = ejecutarCiclo(envConfig.bloque, envConfig.escenario);
+    assert.equal(resConfig.resultado.codigo, 'CONFIGURACION');
+    assert.equal(claves(resConfig.resultado), 'turnosSinAuditar');
+    assert.deepEqual(resConfig.resultado.turnosSinAuditar, []);
+  });
+
+  test('C13. un ciclo de OpenCode no agrega nada a turnosSinAuditar', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.turnosSinAuditar, []);
+    assert.equal(res.stderr.includes('turnos sin auditar'), false);
   });
 });
 

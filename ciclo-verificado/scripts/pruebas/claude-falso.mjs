@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 function esperar(ms) {
@@ -154,6 +155,21 @@ async function main() {
       const dest = path.resolve(process.cwd(), rutaRel);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, contenido, 'utf8');
+    }
+  }
+
+  // El historial de sesion que Claude Code deja en <raiz>/projects/<carpeta>/<session_id>.jsonl.
+  if (paso.sesion && Array.isArray(paso.sesion.lineas)) {
+    const sessionId = paso.salida?.session_id;
+    if (typeof sessionId === 'string' && sessionId.length > 0) {
+      const raizClaude =
+        process.env.CLAUDE_CONFIG_DIR && process.env.CLAUDE_CONFIG_DIR.length > 0
+          ? process.env.CLAUDE_CONFIG_DIR
+          : path.join(os.homedir(), '.claude');
+      const carpetaSesion = path.join(raizClaude, 'projects', 'repo-falso');
+      fs.mkdirSync(carpetaSesion, { recursive: true });
+      const texto = paso.sesion.lineas.map((linea) => `${JSON.stringify(linea)}\n`).join('');
+      fs.appendFileSync(path.join(carpetaSesion, `${sessionId}.jsonl`), texto, 'utf8');
     }
   }
 

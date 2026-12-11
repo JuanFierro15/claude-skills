@@ -523,6 +523,7 @@ describe('Verificacion independiente C3..C13', () => {
       'pruebaFinal',
       'resumenVerificador',
       'senalesDebilitamiento',
+      'turnosSinAuditar',
     ];
     assert.deepEqual(Object.keys(res.resultado).sort(), clavesEsperadas);
     assert.equal(res.stdout, fs.readFileSync(path.join(env.bloque, 'resultado.json'), 'utf8'));

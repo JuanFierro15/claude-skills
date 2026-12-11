@@ -13,6 +13,7 @@ import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
+import { contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, rutaSesionClaude } from './lib/sesion-claude.mjs';
 
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
 export { parsearPorcelain, coincideGlob, coincideAlgunGlob, estaEnCarpeta, diferenciaInstantaneas } from './lib/archivos.mjs';
@@ -23,6 +24,11 @@ export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parse
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';
 export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './lib/presupuesto-gemini.mjs';
 export { auditarAccesosOpencode } from './lib/auditoria.mjs';
+export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
+
+// Herramientas que la auditoria traduce (lib/sesion-claude.mjs). Sin Task no hay
+// subagentes, cuyas llamadas no se auditan.
+export const HERRAMIENTAS_TURNO_CLAUDE = 'Bash,Read,Write,Edit,Glob,Grep,NotebookEdit,WebSearch';
 
 async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
   const res = await ejecutarProcesoConLimite({
@@ -121,6 +127,7 @@ export async function main() {
       accesosTemporal: [],
       accesosNegados: [],
       accesosVariable: [],
+      turnosSinAuditar: [],
       procesosCerrados: [],
       cupoNan: null,
       senalesDebilitamiento: [],
@@ -157,12 +164,14 @@ export async function main() {
     accesosTemporal: [],
     accesosNegados: [],
     accesosVariable: [],
+    turnosSinAuditar: [],
     procesosCerrados: [],
     cupoNan: null,
     senalesDebilitamiento: [],
   };
 
-  let usoOpencode = false;
+  // true si al menos un turno se audito (OpenCode, o Claude con historial legible).
+  let huboAuditoria = false;
 
   let usaAgy = false;
   let reservaActiva = false;
@@ -194,6 +203,7 @@ export async function main() {
     accesosTemporal: estadoCiclo.accesosTemporal,
     accesosNegados: estadoCiclo.accesosNegados,
     accesosVariable: estadoCiclo.accesosVariable,
+    turnosSinAuditar: estadoCiclo.turnosSinAuditar,
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
     senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
@@ -221,13 +231,19 @@ export async function main() {
         estadoCiclo.cuotaFin = null;
       }
     }
-    if (usoOpencode) {
+    if (huboAuditoria) {
       const escriturasFuera = estadoCiclo.accesosFuera.filter((acceso) => acceso.escritura);
       log(
         `auditoria: accesos fuera ${estadoCiclo.accesosFuera.length} (${escriturasFuera.length} escrituras), temporal ${estadoCiclo.accesosTemporal.length}, negados dentro ${estadoCiclo.accesosNegados.length}, con variable ${estadoCiclo.accesosVariable.length}`,
       );
       for (const acceso of escriturasFuera) {
         log(`auditoria: fuera con escritura en ${acceso.turno} (${acceso.herramienta}): ${acceso.detalle}`);
+      }
+      if (estadoCiclo.turnosSinAuditar.length > 0) {
+        log(`auditoria: ${estadoCiclo.turnosSinAuditar.length} turnos sin auditar`);
+        for (const sinAuditar of estadoCiclo.turnosSinAuditar) {
+          log(`auditoria: sin auditar ${sinAuditar.turno} (${sinAuditar.motor}): ${sinAuditar.motivo}`);
+        }
       }
     }
     const res = construirResultado(estado, codigo, motivo);
@@ -456,6 +472,75 @@ export async function main() {
       }
     };
 
+    // Reparte los accesos de un turno por clase, los suma al estado del ciclo y
+    // deja la linea del turno en el log.
+    const registrarAccesos = (accesos, { logBase, ronda, rol }) => {
+      const porClase = { fuera: [], temporal: [], negado: [], variable: [] };
+      for (const acceso of accesos) {
+        const { clase, ...resto } = acceso;
+        porClase[clase].push({ turno: logBase, ...resto });
+      }
+      estadoCiclo.accesosFuera.push(...porClase.fuera);
+      estadoCiclo.accesosTemporal.push(...porClase.temporal);
+      estadoCiclo.accesosNegados.push(...porClase.negado);
+      estadoCiclo.accesosVariable.push(...porClase.variable);
+      if (accesos.length > 0) {
+        const escrituras = porClase.fuera.filter((acceso) => acceso.escritura).length;
+        log(
+          `r${ronda} ${rol}: accesos fuera ${porClase.fuera.length} (${escrituras} escrituras), temporal ${porClase.temporal.length}, negados dentro ${porClase.negado.length}, con variable ${porClase.variable.length}`,
+        );
+      }
+    };
+
+    const carpetasTemporales = (porDefecto) =>
+      process.env.CICLO_TEMPORALES !== undefined
+        ? process.env.CICLO_TEMPORALES.split(path.delimiter).filter((carpeta) => carpeta.length > 0)
+        : porDefecto;
+
+    const registrarSinAuditar = ({ logBase, motor, motivo }) => {
+      estadoCiclo.turnosSinAuditar.push({ turno: logBase, motor, motivo });
+    };
+
+    // Audita un turno de Claude Code con el historial que la sesion dejo en disco.
+    // Ningun error de lectura tumba el ciclo: el turno queda sin auditar.
+    const auditarTurnoClaude = ({ salidaCrudo, conversacionId, lineasAntes, errorAntes, logBase, ronda, rol }) => {
+      let motivoSinAuditar = null;
+      try {
+        const sessionId = typeof salidaCrudo?.session_id === 'string' ? salidaCrudo.session_id : '';
+        if (errorAntes !== null) {
+          throw new Error(errorAntes);
+        } else if (sessionId.length === 0) {
+          motivoSinAuditar = 'la salida no trae session_id';
+        } else {
+          const ruta = rutaSesionClaude(sessionId);
+          if (ruta === null) {
+            motivoSinAuditar = 'no se encontro el historial de la sesion';
+          } else {
+            // Si la sesion cambio de id, el archivo es nuevo y se lee desde el inicio.
+            const desde = conversacionId && sessionId !== conversacionId ? 0 : lineasAntes;
+            const lectura = eventosDesdeSesionClaude(leerLineasSesion(ruta, desde), {
+              repo: cfg.repo,
+              permissionDenials: salidaCrudo.permission_denials,
+            });
+            if (!lectura.disponible) {
+              motivoSinAuditar = lectura.motivo;
+            } else {
+              const temporales = carpetasTemporales([os.tmpdir()]);
+              const accesos = auditarAccesosOpencode(lectura.eventos, { repo: cfg.repo, bloqueDir, temporales });
+              huboAuditoria = true;
+              registrarAccesos(accesos, { logBase, ronda, rol });
+            }
+          }
+        }
+      } catch (err) {
+        motivoSinAuditar = `error al leer el historial: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      if (motivoSinAuditar !== null) {
+        registrarSinAuditar({ logBase, motor: 'claude', motivo: motivoSinAuditar });
+        log(`r${ronda} ${rol}: auditoria no disponible (${motivoSinAuditar})`);
+      }
+    };
+
     const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
@@ -474,6 +559,18 @@ export async function main() {
         lecturaPendiente = null;
       }
 
+      // Con --resume la sesion agrega lineas al mismo archivo: se cuentan antes
+      // del turno para auditar despues solo las que dejo este turno.
+      let lineasAntes = 0;
+      let errorAntes = null;
+      if (esClaude && conversacionId) {
+        try {
+          lineasAntes = contarLineasSesion(rutaSesionClaude(conversacionId));
+        } catch (err) {
+          errorAntes = err instanceof Error ? err.message : String(err);
+        }
+      }
+
       const headAntes = leerHead(cfg.repo);
       const snapAntes = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
 
@@ -490,6 +587,7 @@ export async function main() {
         // Sin --mcp-config, --strict-mcp-config evita que Claude Code arranque
         // los servidores MCP del usuario, que el turno no necesita.
         args.push('--strict-mcp-config');
+        args.push('--tools', HERRAMIENTAS_TURNO_CLAUDE);
         args.push(
           '--permission-mode',
           'auto',
@@ -600,34 +698,22 @@ export async function main() {
       let resumenOpencode = null;
       let eventosOpencode = [];
       if (esOpencode) {
-        usoOpencode = true;
+        huboAuditoria = true;
         const eventos = parsearEventosOpencode(proc.stdout);
         eventosOpencode = eventos;
         resumenOpencode = resumirEventosOpencode(eventos);
         salidaJson = normalizarSalidaOpencode(resumenOpencode, proc);
-        const temporales =
-          process.env.CICLO_TEMPORALES !== undefined
-            ? process.env.CICLO_TEMPORALES.split(path.delimiter).filter((carpeta) => carpeta.length > 0)
-            : [os.tmpdir(), path.join(os.homedir(), '.local', 'share', 'opencode')];
+        const temporales = carpetasTemporales([os.tmpdir(), path.join(os.homedir(), '.local', 'share', 'opencode')]);
         const accesos = auditarAccesosOpencode(eventos, { repo: cfg.repo, bloqueDir, temporales });
-        const porClase = { fuera: [], temporal: [], negado: [], variable: [] };
-        for (const acceso of accesos) {
-          const { clase, ...resto } = acceso;
-          porClase[clase].push({ turno: logBase, ...resto });
-        }
-        estadoCiclo.accesosFuera.push(...porClase.fuera);
-        estadoCiclo.accesosTemporal.push(...porClase.temporal);
-        estadoCiclo.accesosNegados.push(...porClase.negado);
-        estadoCiclo.accesosVariable.push(...porClase.variable);
-        if (accesos.length > 0) {
-          const escrituras = porClase.fuera.filter((acceso) => acceso.escritura).length;
-          log(
-            `r${ronda} ${rol}: accesos fuera ${porClase.fuera.length} (${escrituras} escrituras), temporal ${porClase.temporal.length}, negados dentro ${porClase.negado.length}, con variable ${porClase.variable.length}`,
-          );
-        }
+        registrarAccesos(accesos, { logBase, ronda, rol });
       } else {
         salidaCrudo = parsearSalidaAgy(proc.stdout);
         salidaJson = esClaude ? normalizarSalidaClaude(salidaCrudo) : salidaCrudo;
+        if (esClaude) {
+          auditarTurnoClaude({ salidaCrudo, conversacionId, lineasAntes, errorAntes, logBase, ronda, rol });
+        } else {
+          registrarSinAuditar({ logBase, motor: 'agy', motivo: 'agy no se audita (issue #21)' });
+        }
       }
 
       const consumoTurno = extraerConsumo({
