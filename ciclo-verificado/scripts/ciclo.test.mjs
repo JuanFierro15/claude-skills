@@ -27,6 +27,7 @@ import {
   generarHallazgosMd,
   generarVerificacionMd,
   inicioPeriodoNan,
+  iniciarObservadorProcesos,
   leerConfiguracionCupoNan,
   limpiarReservas,
   normalizarSalidaClaude,
@@ -383,7 +384,14 @@ describe('Funciones puras de ciclo.mjs', () => {
 });
 
 describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
-  const P = (pid, ppid, nombre, comando, inicioMs) => ({ pid, ppid, nombre, comando, inicioMs });
+  const P = (pid, ppid, nombre, comando, inicioMs, vistoMs = null) => ({
+    pid,
+    ppid,
+    nombre,
+    comando,
+    inicioMs,
+    vistoMs,
+  });
 
   test('C1. solo devuelve finales nacidos desde desdeMs y nunca el script ni sus ancestros', () => {
     const raizPid = 100;
@@ -405,8 +413,8 @@ describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
     const desdeMs = 1000;
     const repo = 'C:/repo';
     const vistos = [
-      P(30, raizPid, 'node', 'padre', 1500),
-      P(40, 30, 'node', 'hijo', 2000),
+      P(30, raizPid, 'node', 'padre', 1500, 2100),
+      P(40, 30, 'node', 'hijo', 2000, 2600),
     ];
     const finales = [
       P(20, raizPid, 'node', 'hijo directo', 1200),
@@ -523,7 +531,7 @@ describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
     // Si ademas desciende de la raiz, gana la regla descendiente.
     assert.deepEqual(
       elegirProcesosACerrar({
-        vistos: [P(30, raizPid, 'node', '', 1500)],
+        vistos: [P(30, raizPid, 'node', '', 1500, 2000)],
         finales: [P(40, 30, 'node', `node ${repo}/x.mjs`, 2000)],
         raizPid,
         desdeMs,
@@ -595,12 +603,146 @@ describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
     assert.equal(resolverPollProcesosMs('1.9'), 1);
   });
 
-  test('parsearListaProcesos acepta un objeto o un arreglo y rechaza lo que no se entiende', () => {
-    const proceso = { pid: 1, ppid: 0, nombre: 'node', comando: 'node x', inicioMs: 10 };
+  test('parsearListaProcesos acepta un objeto o un arreglo, conserva vistoMs valido y rechaza lo que no se entiende', () => {
+    const proceso = { pid: 1, ppid: 0, nombre: 'node', comando: 'node x', inicioMs: 10, vistoMs: 12 };
     assert.deepEqual(parsearListaProcesos(JSON.stringify(proceso)), [proceso]);
     assert.deepEqual(parsearListaProcesos(JSON.stringify([proceso])), [proceso]);
+
+    // C9: sin vistoMs, o con un valor que no es un numero finito >= 0, la
+    // lista sigue siendo valida y la instancia queda con vistoMs null.
+    const sinVisto = { pid: 1, ppid: 0, nombre: 'node', comando: 'node x', inicioMs: 10 };
+    for (const visto of [undefined, null, -1, 'x', Number.NaN, Number.POSITIVE_INFINITY]) {
+      const entrada = visto === undefined ? sinVisto : { ...sinVisto, vistoMs: visto };
+      assert.deepEqual(
+        parsearListaProcesos(JSON.stringify(entrada)),
+        [{ ...sinVisto, vistoMs: null }],
+        String(visto),
+      );
+    }
+
     assert.equal(parsearListaProcesos('{malformed'), null);
     assert.equal(parsearListaProcesos('{"pid":1}'), null);
+  });
+
+  test('C1: un PID reutilizado por un padre ajeno nunca visto no enlaza al servidor de otra tarea (issue #11)', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const vistos = [P(500, raizPid, 'node', 'agente del turno', 1010, 1020)];
+    const finales = [P(600, 500, 'node', 'node C:/otra/servidor.mjs 47873', 1100)];
+    assert.deepEqual(elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo }), []);
+  });
+
+  test('C2: el padre enlaza si se vio vivo al nacer el hijo o despues, pero no si se vio antes', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const elegir = (vistoMsPadre) =>
+      elegirProcesosACerrar({
+        vistos: [P(500, raizPid, 'node', 'padre', 1010, vistoMsPadre)],
+        finales: [P(600, 500, 'node', 'node trabajo.mjs', 1100)],
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => [p.pid, p.regla]);
+
+    assert.deepEqual(elegir(1100), [[600, 'descendiente']]);
+    assert.deepEqual(elegir(1150), [[600, 'descendiente']]);
+    assert.deepEqual(elegir(1099), []);
+    assert.deepEqual(elegir(null), []);
+  });
+
+  test('C3: un padre de la foto final cuenta como visto vivo aunque no traiga vistoMs', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const finales = [
+      P(500, raizPid, 'node', 'padre al final', 1010),
+      P(600, 500, 'node', 'node trabajo.mjs', 1100),
+    ];
+    const elegidos = (vistos) =>
+      elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo })
+        .map((p) => [p.pid, p.regla])
+        .filter(([pid]) => pid === 600);
+
+    assert.deepEqual(elegidos([]), [[600, 'descendiente']]);
+
+    // Un vistoMs viejo en vistos no le quita la foto final: manda el mas alto.
+    assert.deepEqual(elegidos([P(500, raizPid, 'node', 'padre al final', 1010, 1000)]), [
+      [600, 'descendiente'],
+    ]);
+  });
+
+  test('C4: un padre solo en vistos sin vistoMs valido no enlaza a su hijo', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const finales = [P(600, 500, 'node', 'node trabajo.mjs', 1100)];
+    for (const vistoMs of [null, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const vistos = [P(500, raizPid, 'node', 'padre', 1010, vistoMs)];
+      assert.deepEqual(
+        elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo }),
+        [],
+        String(vistoMs),
+      );
+    }
+  });
+
+  test('C5: si un eslabon incumple la regla, ni el ni sus descendientes salen por descendiente', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const finales = [
+      P(600, 500, 'node', 'B', 1100, 1210),
+      P(700, 600, 'node', 'C', 1200),
+    ];
+    const elegir = (vistoMsA) =>
+      elegirProcesosACerrar({
+        vistos: [P(500, raizPid, 'node', 'A', 1010, vistoMsA)],
+        finales,
+        raizPid,
+        desdeMs,
+        repo,
+      }).map((p) => [p.pid, p.regla]);
+
+    // A se vio antes de nacer B (1100): se corta A -> B y tampoco sale C.
+    assert.deepEqual(elegir(1090), []);
+    // Con A visto despues del nacimiento de B, la cadena R -> A -> B -> C vale.
+    assert.deepEqual(elegir(1110), [
+      [600, 'descendiente'],
+      [700, 'descendiente'],
+    ]);
+  });
+
+  test('C6: el hijo directo de la raiz cuenta solo si nacio antes de hastaMs', () => {
+    const raizPid = 100;
+    const desdeMs = 1000;
+    const repo = 'C:/repo';
+    const elegir = (hastaMs, inicioMs) =>
+      elegirProcesosACerrar({
+        vistos: [],
+        finales: [P(600, raizPid, 'node', 'node trabajo.mjs', inicioMs)],
+        raizPid,
+        desdeMs,
+        hastaMs,
+        repo,
+      }).map((p) => [p.pid, p.regla]);
+
+    assert.deepEqual(elegir(1200, 1201), []);
+    assert.deepEqual(elegir(1200, 1200), [[600, 'descendiente']]);
+    assert.deepEqual(elegir(1200, 1199), [[600, 'descendiente']]);
+    assert.deepEqual(elegir(undefined, 1201), [[600, 'descendiente']]);
+  });
+
+  test('C8: el script y sus ancestros nunca se eligen aunque no tengan vistoMs', () => {
+    const finales = [
+      P(process.pid, process.ppid, 'node', 'node ciclo.test.mjs', 1200),
+      P(process.ppid, 1, 'shell', 'shell', 400),
+    ];
+    assert.deepEqual(
+      elegirProcesosACerrar({ vistos: [], finales, raizPid: process.ppid, desdeMs: 1000, repo: 'C:/repo' }),
+      [],
+    );
   });
 });
 
@@ -6361,6 +6503,99 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.resultado.estado, 'APROBADO');
     assert.deepEqual(res.resultado.procesosCerrados, []);
     assert.ok(res.stderr.includes('CICLO_PROCESOS_CMD apunta a un archivo inexistente'));
+  });
+
+  test('C10: el observador acumula el vistoMs mas alto y enlaza al hijo nacido entre dos pasadas', async (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'observador-falso-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const rutaObservador = path.join(raiz, 'observador-reloj.mjs');
+    fs.writeFileSync(
+      rutaObservador,
+      [
+        "import fs from 'node:fs';",
+        'const trigger = process.argv[2];',
+        "const padre = { pid: 500, ppid: 100, nombre: 'node', comando: 'agente.mjs', inicioMs: 1000 };",
+        "process.stdout.write(JSON.stringify([{ ...padre, vistoMs: 1000 }]) + '\\n');",
+        "process.stdout.write(JSON.stringify([{ ...padre, vistoMs: 5000 }]) + '\\n');",
+        'while (!fs.existsSync(trigger)) {',
+        '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);',
+        '}',
+        "process.stdout.write('FINAL ' + JSON.stringify([{ pid: 600, ppid: 500, nombre: 'node', comando: 'trabajo.mjs', inicioMs: 3000 }]) + '\\n');",
+      ].join('\n'),
+      'utf8',
+    );
+
+    const previo = process.env.CICLO_PROCESOS_CMD;
+    process.env.CICLO_PROCESOS_CMD = rutaObservador;
+    t.after(() => {
+      if (previo === undefined) delete process.env.CICLO_PROCESOS_CMD;
+      else process.env.CICLO_PROCESOS_CMD = previo;
+    });
+
+    const observador = iniciarObservadorProcesos(50);
+    try {
+      const finales = await observador.finalizar();
+      assert.ok(Array.isArray(finales));
+      const padre = observador.vistos.find((p) => p.pid === 500);
+      assert.ok(padre, JSON.stringify(observador.vistos));
+      assert.equal(padre.vistoMs, 5000);
+      assert.deepEqual(
+        elegirProcesosACerrar({
+          vistos: observador.vistos,
+          finales,
+          raizPid: 100,
+          desdeMs: 1000,
+          repo: 'C:/repo',
+        }).map((p) => [p.pid, p.regla]),
+        [[600, 'descendiente']],
+      );
+    } finally {
+      await observador.detener();
+    }
+  });
+
+  test('C11: el observador real agrega vistoMs dentro de la ventana de la pasada', async (t) => {
+    const previo = process.env.CICLO_PROCESOS_CMD;
+    delete process.env.CICLO_PROCESOS_CMD;
+    t.after(() => {
+      if (previo === undefined) delete process.env.CICLO_PROCESOS_CMD;
+      else process.env.CICLO_PROCESOS_CMD = previo;
+    });
+
+    const antes = Date.now();
+    const observador = iniciarObservadorProcesos(100);
+    try {
+      const listo = await esperarHasta(
+        () => observador.vistos.some((p) => Number.isFinite(p.vistoMs)),
+        20000,
+      );
+      const vistos = observador.vistos
+        .filter((p) => Number.isFinite(p.vistoMs))
+        .map((p) => ({ pid: p.pid, vistoMs: p.vistoMs }));
+      const despues = Date.now();
+      const finales = await observador.finalizar();
+
+      assert.equal(listo, true, 'el observador real no entrego una pasada con vistoMs');
+      assert.ok(Array.isArray(finales), 'el observador real no entrego la foto final');
+      assert.ok(vistos.length > 0);
+      for (const proceso of vistos) {
+        assert.ok(
+          proceso.vistoMs >= antes && proceso.vistoMs <= despues,
+          `${proceso.pid}: ${proceso.vistoMs} fuera de [${antes}, ${despues}]`,
+        );
+      }
+    } finally {
+      await observador.detener();
+    }
+  });
+
+  test('C7: ciclo.mjs pasa hastaMs en las dos llamadas a cerrarProcesosDeTurno', () => {
+    const fuente = fs.readFileSync(RUTA_CICLO, 'utf8');
+    const llamadas = fuente.match(/await cerrarProcesosDeTurno\(\{[\s\S]*?\}/g) ?? [];
+    assert.equal(llamadas.length, 2);
+    for (const llamada of llamadas) assert.match(llamada, /\bhastaMs\b/);
+    const tomas = fuente.match(/const hastaMs = Date\.now\(\);/g) ?? [];
+    assert.equal(tomas.length, 2);
   });
 });
 

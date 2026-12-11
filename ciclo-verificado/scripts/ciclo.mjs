@@ -18,7 +18,7 @@ import { contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, rutaSes
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
 export { parsearPorcelain, coincideGlob, coincideAlgunGlob, estaEnCarpeta, diferenciaInstantaneas } from './lib/archivos.mjs';
 export { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
-export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar } from './lib/procesos.mjs';
+export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos } from './lib/procesos.mjs';
 export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVeredicto, generarHallazgosMd, generarVerificacionMd, extraerIdsCriterios, extraerTextoCriterios, generarReverificacionMd } from './lib/veredicto.mjs';
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';
@@ -436,7 +436,7 @@ export async function main() {
     let lecturaPendiente = lecturaInicial;
     const costosPorSesion = new Map();
 
-    const cerrarProcesosDeTurno = async ({ observador, raizPid, desdeMs, turno }) => {
+    const cerrarProcesosDeTurno = async ({ observador, raizPid, desdeMs, hastaMs, turno }) => {
       if (observador?.desactivado) return;
       let finales = null;
       let motivo = observador?.motivo?.() ?? '';
@@ -456,6 +456,7 @@ export async function main() {
         finales,
         raizPid: Number.isInteger(raizPid) ? raizPid : null,
         desdeMs,
+        hastaMs,
         repo: cfg.repo,
       });
       for (const proceso of seleccion) {
@@ -657,10 +658,14 @@ export async function main() {
           env: envTurno,
         });
       } finally {
+        // La raiz ya termino: a partir de aqui su PID puede reutilizarse y no
+        // debe enlazar procesos que nazcan despues.
+        const hastaMs = Date.now();
         await cerrarProcesosDeTurno({
           observador,
           raizPid: proc?.pid ?? null,
           desdeMs: inicioTurno,
+          hastaMs,
           turno: logBase,
         });
       }
@@ -1035,10 +1040,14 @@ export async function main() {
         try {
           resPrueba = await ejecutarComandoPrueba(cfg.comandoPrueba, cfg.repo, cfg.timeoutMinutos);
         } finally {
+          // La raiz ya termino: a partir de aqui su PID puede reutilizarse y no
+          // debe enlazar procesos que nazcan despues.
+          const hastaMs = Date.now();
           await cerrarProcesosDeTurno({
             observador: observadorPrueba,
             raizPid: resPrueba?.pid ?? null,
             desdeMs: inicioPrueba,
+            hastaMs,
             turno: `r${k}-prueba`,
           });
         }

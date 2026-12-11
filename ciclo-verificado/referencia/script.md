@@ -93,10 +93,15 @@ Claude.
    lectura previa: la cuota agotada se detecta en la salida del turno.
 4. Al terminar cada turno, y la prueba final, cierra lo que quedó vivo:
    - Un observador (un solo PowerShell por turno) anota los procesos que
-     nacen durante el turno.
+     nacen durante el turno y la hora (`vistoMs`) en que los vio vivos.
    - Al terminar, cierra con `taskkill /T` los descendientes del agente y
      los huérfanos de ese repositorio: los que nombran una ruta del repo o
      son navegadores headless. Nunca el script ni sus ancestros.
+   - Un padre solo enlaza con su hijo si se vio vivo cuando el hijo nació
+     (`vistoMs` mayor o igual que el inicio del hijo) o si está en la foto
+     final. Si no se sabe, no se enlaza y la cadena se corta, para no cerrar
+     un PID reutilizado por otra tarea. El hijo directo de la raíz cuenta
+     solo si nació antes de que la raíz terminara (`hastaMs`).
    - Cada cierre queda en `procesosCerrados` y en el log.
 
    Además audita los turnos de OpenCode (por sus eventos) y los de Claude
@@ -318,7 +323,9 @@ prueba final y los ids de conversación:
   vieron.
 - `procesosCerrados`: lo que el script cerró al terminar cada turno, con
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
-  `huerfano`).
+  `huerfano`). Un descendiente enlaza con su padre solo si el observador lo
+  vio vivo cuando nació (o está en la foto final); con un PID reutilizado la
+  cadena se corta y el proceso ajeno no se cierra.
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
 
