@@ -863,8 +863,7 @@ bloque y los controles:
 2. Leer el `resultado.json` de cada bloque: su estado, sus detalles no
    bloqueantes y lo que anotó el verificador. El orquestador no repite la
    revisión del bloque. Desde el 10-12-2026 se quitó la revisión dirigida
-   de Opus (issue #32): el alto riesgo ya lo prueba el verificador (Opus
-   `high` en los bloques delicados), lo que ningún criterio nombra lo busca
+   de Opus (issue #32): el alto riesgo ya lo prueba el verificador, lo que ningún criterio nombra lo busca
    el verificador (regla 3 de `plantillas/verificador.md`), lo que el plan
    no pide también (regla 6), y las uniones entre bloques las cubren el
    paso 1 y la revisión del PR (paso 4).
