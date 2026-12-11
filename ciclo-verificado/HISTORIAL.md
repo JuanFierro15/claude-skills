@@ -1,0 +1,134 @@
+# Ciclo verificado: de dónde salió cada regla
+
+Se lee al cambiar una regla, no al usar la skill. Las reglas están en
+[SKILL.md](SKILL.md) y en `referencia/`; aquí, por qué son así. Al cambiar
+una regla, anotar aquí la fecha, el motivo y la medición. El historial de las
+reglas de delegación y de cuotas está en
+`~/.claude/referencias/delegacion-y-cuotas.md` (fuera del repositorio).
+
+## Modelos del par
+
+- **Desde el 07-12-2026** (OpenCode 2.4 y Claude Code 2.1): DeepSeek
+  implementa y GLM verifica, con OpenCode. Pruebas del 06-12-2026 en
+  `~/.claude/referencias/pruebas-nan/RECOMENDACION.md`: verificando,
+  DeepSeek atrapó 9 de 10 errores sembrados, como Opus, y GLM 8 de 10.
+  Implementando, DeepSeek entregó 3 de 3 bloques y GLM 2 de 3, de 4 a 11
+  veces más lento.
+- **Gemini salió del ciclo** (decisión de Juan, 06-12-2026): toda su cuota
+  queda para Carbon. Con menos del 20 % de la semanal, Carbon queda para los
+  PR de contratos o seguridad y Sonnet revisa los demás (08-12-2026).
+- **El par sin NaN** es el que había antes del 07-12-2026: agy implementa y
+  Sonnet verifica.
+- **Respaldo:** en el primer bloque con el respaldo (03-12-2026), Opus
+  verificando costó 1,90 USD y Sonnet implementando 0,54 (3,5 veces). De ahí
+  el "pendiente de medir".
+- **Costo en NaN:** con la dieta de contexto del `AGENTS.md` de OpenCode, el
+  implementador del bloque o5 gastó 5,2 M de tokens, contra los 20,2 M de o2,
+  que tocó el mismo archivo (07-12-2026).
+- **Effort:** el razonamiento es apenas del 1 al 15 % de los tokens de un
+  turno. Con `#high`, GLM atrapó 4 de 5 errores, contra 3 de 5 con la
+  variante por defecto.
+- **Sin límite diario de NaN** (decisión de Juan, 07-12-2026). El
+  presupuesto diario se agregó y se quitó ese mismo día (`1d9fe03`).
+
+## Script
+
+- `ciclo.mjs` se partió en los módulos de `scripts/lib/` el 08-12-2026 (PR
+  #12), con el código idéntico.
+- **Rutas relativas de `CICLO_AGY`, `CICLO_CLAUDE` y `CICLO_OPENCODE`**
+  (08-12-2026, issue #2): antes, el script revisaba la ruta desde la carpeta
+  de lanzamiento y el agente la buscaba en el `repo`. Dos bloques de Miguel,
+  con un envoltorio de agy en `planificacion/`, cayeron en 2 s con
+  `VEREDICTO_INVALIDO`.
+- **Observador de procesos apagado en las pruebas** (07-12-2026): con él
+  encendido, una suite entera agotó la memoria.
+- **Pruebas con agy falso fuera de todo repositorio:** la prueba C8 llegó a
+  cambiar la rama del repositorio desde donde se corrían las pruebas.
+
+## Criterios (sección 1)
+
+- **Criterio de frontera** (09-12-2026, de la skill `loop-design-check` de
+  ECC): un ciclo que solo exige "las pruebas pasan" se puede cumplir
+  borrando o desactivando la prueba que falla.
+- **Criterio de regresión** (09-12-2026, de las skills `change-impact` y
+  `module-regression` de ECC): los criterios probaban solo lo que cambiaba
+  el bloque, y lo que se rompía en otra pantalla aparecía recién en la
+  revisión del PR.
+- **Dos operaciones seguidas** (08-12-2026): en la etapa 40 de Convite los
+  criterios probaban por separado la recarga fallida y el atajo que evita
+  recargar, y el único bloqueante de fondo (el atajo no miraba el error de
+  la recarga anterior) solo aparecía con una después de la otra. Lo
+  encontró la revisión del PR.
+- **Criterio de mutación** (08-12-2026): en la etapa 40 el verificador
+  aprobó una rama sin prueba y unas pruebas que pasaban sin llegar a la rama
+  que nombraban. Con este criterio, dos bloques atraparon todas sus
+  mutaciones (3 y 5) sin un gasto de más que se notara.
+- **Detector de impeccable** (07-12-2026).
+- **`permitidos` completo:** al primer bloque del presupuesto (03-12-2026)
+  le faltó un archivo en `permitidos`, escaló `FUERA_DE_PERMITIDOS` después
+  de hacer todo el trabajo y la pasada se pagó dos veces.
+
+## Preparar y lanzar (secciones 2 y 3)
+
+- **El implementador corre solo las pruebas de sus archivos** (08-12-2026):
+  en la etapa 40 de Convite, dos de los tres cortes por memoria cayeron en
+  una suite completa del implementador, y la retoma de ese bloque, sin ella
+  y con la suite en 2 procesos, aprobó en la ronda 0 sin cortes.
+
+## Qué hace el script (sección 4)
+
+- **Señales de pruebas debilitadas** (09-12-2026, de la skill
+  `loop-design-check` de ECC). En Karma un `fit` apaga el resto de la suite
+  sin cambiar el código de salida: por eso un `foco` es bloqueante.
+- **Auditoría de OpenCode:** un seguimiento de `cd` que movía la base dejaba
+  esconder salidas, y se quitó (PR #4 de las skills, 08-12-2026): un `cd`
+  solo suma bases. La clasificación en `fuera`, `temporal`, `negado` y
+  `variable`, con la marca de escritura, es del PR #15 (09-12-2026): en la
+  etapa 40 de Convite, un `mv` del verificador a `../../planificacion/...`
+  creó una carpeta fuera del repositorio y se perdió entre 55 avisos.
+- **Auditoría de los turnos de Claude Code** (PR #28, 10-12-2026, issue
+  #20): se lee el historial de sesión de cada turno. Los turnos corren con
+  `--tools` para que no haya herramientas que la auditoría no traduzca ni
+  subagentes. Llegó a `main` durante la poda y se pasó a
+  `referencia/script.md` al fusionarla.
+
+## agy (`referencia/agy.md`)
+
+- **Reglas `deny`** (07-12-2026): con `command(regex:whoami...)`, agy
+  bloqueó `whoami` pero corrió `hostname; whoami`. Con
+  `command(regex:.*whoami.*)` bloqueó los dos y también `echo $(whoami)`.
+  Con `(?i)` solo, corrió `echo uno\nwhoami`, porque `.` no cruza el salto
+  de línea; con `(?is)` lo bloqueó. Con `command(git push origin main)` en
+  `allow`, ese comando igual quedó bloqueado por la `deny`.
+- **`--settings` por sesión:** comprobado con agy real por Miguel, con 1.5.23
+  el 04-12-2026 (el `allow` se reemplaza y la `deny` global sigue), y por
+  Juan, con 1.5.24 el 05-12-2026 (`request-review` en la sesión le gana a
+  `always-proceed`).
+- **Cola segura de las regex** (05-12-2026): con `command(regex:hostname.*)`,
+  agy corrió `hostname; whoami`; con `[^;&|]*` bloqueó el `;` pero corrió
+  `echo $(whoami)`.
+
+## Métricas y escapes (sección 6)
+
+- Desde el 09-12-2026, de las métricas de la skill `santa-method` de ECC:
+  las reglas de la sección 1 nacieron de errores que se escaparon del ciclo,
+  pero se anotaban a mano y sin números.
+
+- **Sin revisión dirigida** (10-12-2026, issue #32): se quitó la revisión
+  dirigida que Opus hacía antes del PR. Casi todo lo que miraba ya lo
+  cubrían el verificador (alto riesgo, regla 3, regla 5), las pruebas sobre
+  la fusión y el revisor del PR. Lo único que solo miraba Opus, lo que el
+  plan no pide, pasó a la regla 6 del verificador, y las uniones entre
+  bloques quedaron en el encargo del revisor del PR. Medición en las
+  transcripciones de tres cierres: 15 a 18 turnos de Opus, 1,5 a 3,2 M
+  tokens releídos de caché y 4 a 15 k de salida por cierre; en las dos
+  etapas completas, del 10 al 20 % de lo que gastó Opus (es un techo: el
+  tramo incluye fusionar y correr pruebas).
+
+## Poda del 10-12-2026
+
+El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos
+anexos (`referencia/script.md` y `referencia/agy.md`). Las fechas y los
+porqués pasaron a este archivo. No cambió ninguna regla. La lista de calidad
+de las pruebas quedó solo en `plantillas/verificador.md`, punto 4: el
+`CLAUDE.md` y el `GEMINI.md` globales apuntan ahí.

@@ -20,9 +20,11 @@ abajo, e intentar romperlo. No lo arreglas tú.
 4. Revisa también las pruebas que escribió el implementador. Es un hallazgo
    bloqueante si:
    - una prueba no ejercita la función que nombra su título;
-   - un rechazo esperado no se acota al error exacto (código o mensaje), por
-     ejemplo un `toThrow()` o `rejects.toThrow()` a secas;
-   - hay un `try/catch` sin una aserción que falle si no se lanza el error;
+   - un rechazo esperado no se acota al error exacto (tipo y código o
+     mensaje), por ejemplo un `toThrow()` o `rejects.toThrow()` a secas, o
+     un `pytest.raises` sin la clase exacta y `match=`;
+   - hay un `try/catch` (o `try/except`) sin una aserción que falle si no se
+     lanza el error;
    - un caso límite no se prueba con el valor límite exacto;
    - el valor esperado se calcula igual que en el código (por ejemplo
      `expect(suma(a, b)).toBe(a + b)`): la prueba repite la lógica del
