@@ -1,0 +1,22 @@
+# Planificación por etapas: de dónde salió cada regla
+
+Se lee al cambiar una regla, no al usar la skill. Las reglas están en
+[SKILL.md](SKILL.md); aquí, por qué son así. Al cambiar una regla, anotar aquí
+la fecha, el motivo y la medición.
+
+- **Escenario sin ventana en etapas de pantallas** (08-12-2026): en la etapa
+  40 de Convite, el envío no elegía la tanda más reciente porque la ruta no
+  traía `mode`. Las pruebas unitarias fijaban `mode` a mano, y el error pasó
+  por el implementador, el verificador, la revisión dirigida y el revisor del
+  PR. Solo lo vio el escenario sin ventana.
+- **`Closes #N` en inglés** (09-12-2026): en el PR #15 de las skills,
+  `Cierra #8` no cerró nada, y #8 y #16 hubo que cerrarlas a mano. La regla
+  vive en el `CLAUDE.md` global.
+- **Sin lectura de `/usage` al abrir y cerrar cada etapa** (decisión de Juan,
+  10-12-2026): medía el porcentaje de la cuenta entera, mezclado con otras
+  sesiones, y casi siempre quedó sin anotar (en el paso 4 faltaron el inicio
+  y el cierre). El gasto por bloque lo da `--metricas` de `ciclo-verificado`.
+- **Poda del 10-12-2026:** la revisión del PR, `Closes #N`, cómo se lanzan las
+  pruebas y los detalles de lanzar el ciclo quedaron en un solo lugar (el
+  `CLAUDE.md` global o la skill `ciclo-verificado`); aquí quedan punteros. No
+  cambió ninguna regla, salvo quitar `/usage`.
