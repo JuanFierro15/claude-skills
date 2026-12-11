@@ -49,7 +49,7 @@ Anexos, que se leen solo cuando hacen falta:
 
 | Rol | Quién | Qué hace |
 |---|---|---|
-| Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, revisión dirigida, commits |
+| Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, commits |
 | Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
 | Verificador | GLM 5.3 Flash de NaN, con OpenCode; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
 | Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
@@ -67,7 +67,7 @@ Anexos, que se leen solo cuando hacen falta:
   familia, y el revisor del PR es de otra (sección 6).
 - Implementa DeepSeek y verifica GLM, aunque DeepSeek sea el más capaz de
   los dos (decisión de Juan): lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en proporción a su
-  tamaño. Detrás siguen la revisión dirigida y la revisión del PR.
+  tamaño. Detrás siguen las pruebas sobre la fusión y la revisión del PR.
 - Gemini no está en el ciclo de Juan: su cuota es para revisar PR (decisión
   de Juan). El motor `agy` sigue en el script para quien no tiene NaN:
   [referencia/agy.md](referencia/agy.md).
@@ -152,8 +152,8 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
     el criterio y en `comandoPrueba`. Las de los llamadores de fuera del
     bloque no van en `permitidos` (si el bloque las toca, escala
     `FUERA_DE_PERMITIDOS`); la prueba propia de lo que cambia sí puede ir.
-  - Si dice "no tests found", el plan lo anota como riesgo y la revisión
-    dirigida (sección 6) mira esos llamadores. Si hace falta una prueba
+  - Si dice "no tests found", el plan lo anota como riesgo y el revisor
+    del PR (sección 6, paso 4) mira esos llamadores. Si hace falta una prueba
     nueva, va como criterio del bloque.
   - Sin `.codegraph/` en el proyecto, los llamadores se buscan con `grep`.
 - Un bloque que cambia algo con estado (un servicio con caché, una carga que
@@ -161,6 +161,10 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   operaciones seguidas: falla y después entra, carga A y después B, vuelve a
   lo mismo. Un error que solo aparece con una operación después de la otra
   no lo atrapan dos criterios que prueban cada caso por separado.
+- Un bloque de alto riesgo (datos persistidos, migraciones, concurrencia,
+  despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
+  existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
+  del PR nadie más lo prueba (sección 6).
 - Un bloque que agrega ramas de código (un `if`, un caso de error, una
   guardia) lleva un criterio de mutación: cada rama nueva tiene una prueba
   que falla sin ella.
@@ -442,26 +446,29 @@ Según el estado:
 1. Fusionar los worktrees (`--no-ff`) y correr todas las pruebas, lint y build
    sobre el resultado. Es casi gratis y atrapa lo que ningún verificador ve:
    la integración entre bloques y las regresiones fuera de ellos.
-2. Revisión dirigida del orquestador, no línea por línea:
-   - los `resultado.json` de cada bloque (sección 5);
-   - los puntos donde se conectan los bloques (contratos front/back, tipos
-     compartidos, migraciones);
-   - lo de alto riesgo, a fondo (datos persistidos, seguridad, RLS,
-     concurrencia, despliegue);
-   - los errores que se tragan en silencio en esos puntos de conexión (la
-     regla 5 de `plantillas/verificador.md`), y los llamadores sin pruebas
-     que anotó el plan (sección 1, criterio de regresión);
-   - lo que el plan no pide: abstracciones, parámetros, opciones o capas
-     para casos que no existen. Se quitan, salvo que el plan los justifique;
-   - lo que ningún criterio cubría.
+2. Leer el `resultado.json` de cada bloque (sección 5): su estado, sus
+   detalles no bloqueantes y lo que anotó el verificador. El orquestador no
+   repite la revisión del bloque: lo que ningún criterio nombra lo intenta
+   romper el verificador con los casos de la regla 3 de
+   `plantillas/verificador.md`, lo que la instrucción no pide lo busca con
+   la regla 6, y las uniones entre bloques las cubren el paso 1 y la
+   revisión del PR (paso 4). El alto riesgo que esos casos no cubren (datos
+   persistidos, concurrencia, despliegue) solo se prueba si va en los
+   criterios (sección 1).
 3. Decidir si las pruebas del verificador se quedan en el repositorio (van en
    el commit del bloque) o se borran. Solo cuentan en la prueba final si
    `comandoPrueba` las incluye.
 4. El PR lo revisa un modelo distinto del que implementó y del que verificó,
    según la regla 4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global.
+   El encargo le pide mirar en especial los puntos donde se conectan los
+   bloques (contratos front/back, tipos compartidos, migraciones), los
+   errores que se tragan en silencio en esas uniones y los llamadores sin
+   pruebas que anotó el plan (sección 1, criterio de regresión): ningún
+   verificador los ve, porque cada uno revisa un solo bloque.
 
 "Todo el código se revisa antes del PR" se cumple así: el verificador lee y
-prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
+prueba cada bloque, y lo que ningún verificador ve (la unión entre bloques)
+lo cubren las pruebas sobre la fusión y el revisor del PR.
 
 ### Métricas y escapes
 
@@ -478,7 +485,7 @@ prueba cada bloque, y el orquestador revisa lo que el verificador no ve.
   conocido salen en "Otros", así que aprobados, escalados, errores y otros
   suman el total.
 - **Escapes:** un escape es un error que pasó el ciclo y lo encontró
-  alguien después: la revisión dirigida, la revisión sin ventana, el
+  alguien después: la revisión sin ventana, el
   revisor del PR o Juan. Se anota el mismo día en
   `~/.claude/referencias/escapes-del-ciclo.md` (fecha, proyecto, etapa y
   bloque, quién lo encontró, qué falló, el tipo y la regla que lo cubre) y
