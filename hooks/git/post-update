@@ -1,0 +1,28 @@
+#!/bin/sh
+# Gancho post-update: encadena al gancho local del repositorio.
+# El control de main y master vive en reference-transaction y pre-push.
+
+nombre=post-update
+
+# Ruta del gancho local, sin lanzar ningún comando de git.
+dir_comun() {
+  if [ -n "${GIT_DIR-}" ]; then
+    d=$GIT_DIR
+  elif [ -d .git ]; then
+    d=.git
+  elif [ -f .git ]; then
+    d=$(sed -n 's/^gitdir: *//p' .git 2>/dev/null | head -n 1 | tr -d '\r')
+  else
+    d=.
+  fi
+  case "$d" in
+    */worktrees/*) d=${d%%/worktrees/*};;
+  esac
+  printf '%s' "$d"
+}
+
+local_hook=$(dir_comun)/hooks/$nombre
+if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
+  exec "$local_hook" "$@"
+fi
+exit 0

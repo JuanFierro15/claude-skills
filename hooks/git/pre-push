@@ -1,0 +1,117 @@
+#!/bin/sh
+# Gancho pre-push.
+# Rechaza empujar a main o master de un remoto con URL no local.
+# Solo actúa con CLAUDECODE y encadena al gancho local del repositorio.
+
+nombre=pre-push
+remoto=${1-}
+
+# Ruta del gancho local, sin lanzar ningún comando de git.
+dir_comun() {
+  if [ -n "${GIT_DIR-}" ]; then
+    d=$GIT_DIR
+  elif [ -d .git ]; then
+    d=.git
+  elif [ -f .git ]; then
+    d=$(sed -n 's/^gitdir: *//p' .git 2>/dev/null | head -n 1 | tr -d '\r')
+  else
+    d=.
+  fi
+  case "$d" in
+    */worktrees/*) d=${d%%/worktrees/*};;
+  esac
+  printf '%s' "$d"
+}
+
+# Llamar al gancho local con la entrada estándar intacta.
+pasar_al_local() {
+  local_hook=$(dir_comun)/hooks/$nombre
+  if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
+    exec "$local_hook" "$@"
+  fi
+  exit 0
+}
+
+# Sin CLAUDECODE no hay nada propio que revisar.
+if [ -z "${CLAUDECODE-}" ]; then
+  pasar_al_local "$@"
+fi
+
+# Leer la entrada una sola vez.
+tmp=$(mktemp "${TMPDIR:-/tmp}/gancho-git-XXXXXX" 2>/dev/null) || tmp=
+if [ -z "$tmp" ]; then
+  # Sin archivo temporal no se puede revisar: se deja pasar.
+  pasar_al_local "$@"
+fi
+cat > "$tmp"
+trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp"; exit 130' HUP INT TERM
+
+# Una URL local es una ruta de disco o file://.
+es_local() {
+  case "$1" in
+    file://*) return 0;;
+    [A-Za-z]:[\\/]*) return 0;;
+    /*|./*|../*) return 0;;
+  esac
+  return 1
+}
+
+# Encadenar con la entrada ya leída.
+pasar_con_entrada() {
+  local_hook=$(dir_comun)/hooks/$nombre
+  codigo=0
+  if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
+    "$local_hook" "$@" < "$tmp"
+    codigo=$?
+  fi
+  rm -f "$tmp"
+  exit "$codigo"
+}
+
+rechazar() {
+  echo "Gancho pre-push: se intentó empujar a $1 en el remoto $remoto ($url)." >&2
+  echo "Todo cambio va en una rama nueva y llega a main por un PR; no busques otra forma de hacerlo." >&2
+  rm -f "$tmp"
+  exit 1
+}
+
+# Si el push no toca main ni master, no se consulta nada más.
+hay_rama=0
+while read -r local_ref local_sha remota_ref remota_sha; do
+  case "$remota_ref" in
+    refs/heads/main|refs/heads/master) hay_rama=1;;
+  esac
+done < "$tmp"
+if [ "$hay_rama" -eq 0 ]; then
+  pasar_con_entrada "$@"
+fi
+
+# La URL se lee de la configuración del remoto, no del segundo argumento,
+# que puede venir reescrito por url.<base>.insteadOf.
+url=
+estado_url=1
+if [ -n "$remoto" ]; then
+  url=$(git config --get "remote.$remoto.url" 2>/dev/null)
+  estado_url=$?
+fi
+if [ "$estado_url" -gt 1 ]; then
+  # Falló git de forma inesperada: con main en juego, se rechaza.
+  rechazar refs/heads/main
+fi
+if [ "$estado_url" -ne 0 ] || [ -z "$url" ]; then
+  # Sin URL configurada no se puede saber a dónde va: se deja pasar.
+  pasar_con_entrada "$@"
+fi
+if es_local "$url"; then
+  pasar_con_entrada "$@"
+fi
+
+# Rechazar cualquier actualización o borrado de main o master.
+while read -r local_ref local_sha remota_ref remota_sha; do
+  case "$remota_ref" in
+    refs/heads/main|refs/heads/master) rechazar "$remota_ref";;
+  esac
+done < "$tmp"
+
+pasar_con_entrada "$@"
