@@ -168,8 +168,10 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   un antes). Los criterios lo dicen así y traen entradas hechas para
   engañarlo: que cumplen casi toda la forma, con un carácter de más en el
   sitio justo (`?@`, `\` en vez de `/`, una letra de unidad), o que se
-  parecen a lo aceptado sin serlo. Cada una con su prueba, y cada guarda de
-  la forma con su mutación.
+  parecen a lo aceptado sin serlo. Cada una lleva su prueba, y el criterio
+  de mutación (más abajo) cubre cada guardia de la forma: si la forma es una
+  expresión regular, cada ancla y cada clase de caracteres cuenta como una
+  rama.
 - Un bloque de alto riesgo (datos persistidos, migraciones, concurrencia,
   despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
   existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
