@@ -16,11 +16,15 @@ import { esObjetoPlano } from './comun.mjs';
 
 const RE_ID_CONVERSACION = /^[A-Za-z0-9-]+$/;
 const TIPO_PASO_LLAMADA = 132;
+// Tipos de paso que no traen llamada en los datos reales: se aceptan solo si de verdad no la traen.
+const TIPOS_PASO_SIN_LLAMADA = new Set([14, 15, 17, 101]);
 const ESTADO_TERMINO = 3;
 const ESTADO_NEGADA = 7;
 const ESTADO_SEGUNDO_PLANO = 6;
 const SERVIDOR_MCP_PERMITIDO = 'engram';
-const HERRAMIENTAS_INTERNAS = new Set(['manage_task', 'update_steps', 'finish']);
+const HERRAMIENTAS_INTERNAS = new Set(['update_steps', 'finish']);
+// manage_task con send_input le escribe al stdin de un proceso vivo: solo se omiten estas acciones.
+const ACCIONES_MANAGE_TASK_OMITIDAS = new Set(['list', 'status', 'kill']);
 const HERRAMIENTAS_ARCHIVO = { read_file: 'read', write_file: 'write', edit_file: 'edit' };
 
 function raizAgyPorDefecto() {
@@ -118,17 +122,24 @@ function leerCampos(buf) {
   return campos;
 }
 
-/** Contenido del primer campo `campo` de tipo texto o mensaje (tipo 2); null si no esta. */
-function primerCampoBytes(buf, campo) {
-  const hallado = leerCampos(buf).find((item) => item.campo === campo && item.tipo === 2);
-  return hallado === undefined ? null : hallado.datos;
+/** El mensaje se lee bien pero el campo buscado aparece mas de una vez. */
+class CampoRepetido extends Error {}
+
+/**
+ * Contenido del campo `campo` de tipo texto o mensaje (tipo 2); null si no esta.
+ * Lanza `CampoRepetido` si aparece mas de una vez, con cualquier tipo de cable.
+ */
+function campoUnicoBytes(buf, campo) {
+  const hallados = leerCampos(buf).filter((item) => item.campo === campo);
+  if (hallados.length > 1) throw new CampoRepetido(`campo ${campo} repetido`);
+  return hallados.length === 1 && hallados[0].tipo === 2 ? hallados[0].datos : null;
 }
 
 /** Sigue una ruta de campos de mensaje; null si algun nivel no existe. */
 function seguirRuta(buf, ruta) {
   let actual = buf;
   for (const campo of ruta) {
-    actual = primerCampoBytes(actual, campo);
+    actual = campoUnicoBytes(actual, campo);
     if (actual === null) return null;
   }
   return actual;
@@ -140,14 +151,15 @@ function texto(bytes) {
 
 /**
  * Llamada del paso (campo 5 -> 4): `{ id, nombre, argumentos (texto JSON) }`;
- * null si no esta o no trae sus tres campos. Lanza si el protobuf no se puede leer.
+ * null si no esta o no trae sus tres campos. Lanza si el protobuf no se puede leer
+ * o si un campo se repite.
  */
 function leerLlamada(payload) {
   const mensaje = seguirRuta(payload, [5, 4]);
   if (mensaje === null) return null;
-  const id = primerCampoBytes(mensaje, 1);
-  const nombre = primerCampoBytes(mensaje, 2);
-  const argumentos = primerCampoBytes(mensaje, 3);
+  const id = campoUnicoBytes(mensaje, 1);
+  const nombre = campoUnicoBytes(mensaje, 2);
+  const argumentos = campoUnicoBytes(mensaje, 3);
   if (id === null || nombre === null || argumentos === null) return null;
   const idTexto = texto(id);
   if (!idTexto.startsWith('call_')) return null;
@@ -166,6 +178,27 @@ function noDisponible(motivo) {
   return { disponible: false, motivo };
 }
 
+/** Motivo del turno cuando la lectura de un paso lanzo: campo repetido o protobuf ilegible. */
+function motivoDeLectura(err, idx) {
+  if (err instanceof CampoRepetido) return `paso ${idx}: campo repetido en el protobuf`;
+  return `paso ${idx}: protobuf ilegible`;
+}
+
+/**
+ * Paso de un tipo que no deberia traer llamada (14, 15, 17, 101): `{ omitir: true }`
+ * si de verdad no la trae, o `{ motivo }` si trae algo en 5 -> 4 o no se puede leer.
+ */
+function revisarPasoSinLlamada(fila, tipo) {
+  let hallado;
+  try {
+    hallado = seguirRuta(fila.step_payload, [5, 4]);
+  } catch (err) {
+    return { motivo: motivoDeLectura(err, fila.idx) };
+  }
+  if (hallado !== null) return { motivo: `paso ${fila.idx}: llamada en un paso de tipo ${tipo}` };
+  return { omitir: true };
+}
+
 /**
  * Traduce un paso 132 a un evento para `auditarAccesosOpencode`. Devuelve
  * `{ omitir: true }`, `{ evento, sinSandbox }` o `{ motivo }` si el turno no se puede auditar entero.
@@ -177,8 +210,8 @@ function traducirPaso(fila, repo) {
   try {
     llamada = leerLlamada(payload);
     if (llamada !== null && llamada.nombre === 'run_command') carpeta = leerCarpetaResultado(payload);
-  } catch {
-    return { motivo: `paso ${fila.idx}: protobuf ilegible` };
+  } catch (err) {
+    return { motivo: motivoDeLectura(err, fila.idx) };
   }
   if (llamada === null) return { motivo: `paso ${fila.idx}: la llamada no esta completa` };
 
@@ -193,6 +226,13 @@ function traducirPaso(fila, repo) {
   }
 
   const { nombre } = llamada;
+  if (nombre === 'manage_task') {
+    if (!Object.hasOwn(argumentos, 'Action')) return { motivo: `paso ${fila.idx}: manage_task sin Action` };
+    if (!ACCIONES_MANAGE_TASK_OMITIDAS.has(argumentos.Action)) {
+      return { motivo: `paso ${fila.idx}: manage_task con Action ${JSON.stringify(argumentos.Action)}` };
+    }
+    return { omitir: true };
+  }
   if (HERRAMIENTAS_INTERNAS.has(nombre)) return { omitir: true };
   if (nombre === 'call_mcp_tool') {
     // Lista blanca exacta: Engram solo lee y escribe su propia memoria.
@@ -230,7 +270,8 @@ function traducirPaso(fila, repo) {
   if (status === ESTADO_NEGADA) state.error = 'permission denied';
   return {
     evento: { type: 'tool_use', part: { type: 'tool', tool, state } },
-    sinSandbox: nombre === 'run_command' && argumentos.BypassSandbox === true,
+    // Un run_command negado (estado 7) no corrio: no cuenta como corrido sin sandbox.
+    sinSandbox: nombre === 'run_command' && argumentos.BypassSandbox === true && status !== ESTADO_NEGADA,
   };
 }
 
@@ -271,8 +312,15 @@ export function eventosDesdeConversacionAgy(ruta, { repo, desde = 0, cargarSqlit
     const eventos = [];
     let comandosSinSandbox = 0;
     for (const fila of filas) {
-      if (Number(fila.step_type) !== TIPO_PASO_LLAMADA) continue;
-      const traducido = traducirPaso({ ...fila, status: Number(fila.status) }, repo);
+      const tipo = Number(fila.step_type);
+      let traducido;
+      if (tipo === TIPO_PASO_LLAMADA) {
+        traducido = traducirPaso({ ...fila, status: Number(fila.status) }, repo);
+      } else if (TIPOS_PASO_SIN_LLAMADA.has(tipo)) {
+        traducido = revisarPasoSinLlamada(fila, tipo);
+      } else {
+        traducido = { motivo: `paso ${fila.idx}: tipo de paso desconocido ${tipo}` };
+      }
       if (traducido.motivo !== undefined) return noDisponible(traducido.motivo);
       if (traducido.omitir) continue;
       eventos.push(traducido.evento);

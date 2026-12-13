@@ -37,7 +37,7 @@ describe('verificador B2.2: argumento requerido', () => {
 
   test('pasos de otro tipo intercalados no cambian el idx del motivo', (t) => {
     const c = carpeta(t);
-    const res = leer(c, [{ tipo: 15, sinLlamada: true }, cmd('echo a'), { tipo: 99, sinLlamada: true }, { herramienta: 'search_web', argumentos: { query: '\n\t' } }]);
+    const res = leer(c, [{ tipo: 15, sinLlamada: true }, cmd('echo a'), { tipo: 101, sinLlamada: true }, { herramienta: 'search_web', argumentos: { query: '\n\t' } }]);
     assert.deepEqual(res, { disponible: false, motivo: 'paso 3: search_web sin query' });
   });
 
@@ -115,7 +115,7 @@ describe('verificador B2.2: argumento requerido', () => {
   test('internas con argumentos raros y engram sin mas campos se omiten', (t) => {
     const c = carpeta(t);
     const res = leer(c, [
-      { herramienta: 'manage_task', argumentos: { Path: 3 } },
+      { herramienta: 'manage_task', argumentos: { Action: 'status', Path: 3 } },
       { herramienta: 'finish', argumentos: {} },
       { herramienta: 'call_mcp_tool', argumentos: { ServerName: 'engram' } },
     ]);

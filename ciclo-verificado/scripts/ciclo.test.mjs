@@ -9648,7 +9648,10 @@ const pasoComando = (comando, extra = {}) => ({
   ...extra,
 });
 const pasoArchivo = (herramienta, ruta, extra = {}) => ({ herramienta, argumentos: { Path: ruta }, ...extra });
-const pasoInterno = (herramienta) => ({ herramienta, argumentos: {} });
+const pasoInterno = (herramienta) => ({
+  herramienta,
+  argumentos: herramienta === 'manage_task' ? { Action: 'status' } : {},
+});
 const pasoMcp = (servidor, herramienta) => ({
   herramienta: 'call_mcp_tool',
   argumentos: { ServerName: servidor, ToolName: herramienta, Arguments: '{}' },
@@ -9763,14 +9766,23 @@ describe('eventosDesdeConversacionAgy: traduccion y auditoria', () => {
     assert.deepEqual(res, { disponible: true, eventos: [], comandosSinSandbox: 0 });
   });
 
-  test('los pasos que no son llamadas (step_type distinto de 132) no se leen', (t) => {
+  test('un paso de tipo conocido sin llamada (step_type 14) se acepta y no agrega eventos', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const res = leerBaseAgy(carpetas, [
+      { tipo: 14, sinLlamada: true },
+      pasoComando('echo hola'),
+    ]);
+    assert.equal(res.disponible, true);
+    assert.equal(res.eventos.length, 1);
+  });
+
+  test('un paso de tipo 14 con bytes basura deja el turno sin auditar', (t) => {
     const carpetas = carpetaAgyPrueba(t);
     const res = leerBaseAgy(carpetas, [
       { tipo: 14, payloadCrudo: Buffer.from([0xff, 0xff, 0xff]) },
       pasoComando('echo hola'),
     ]);
-    assert.equal(res.disponible, true);
-    assert.equal(res.eventos.length, 1);
+    assert.deepEqual(res, { disponible: false, motivo: 'paso 0: protobuf ilegible' });
   });
 
   test('C9. una herramienta desconocida deja el turno no disponible aunque haya otras llamadas validas', (t) => {
@@ -9859,6 +9871,17 @@ describe('eventosDesdeConversacionAgy: traduccion y auditoria', () => {
       ['tipo de cable 3', [0x0b, 0x01], ilegible],
       // lo bien formado pero sin llamada sigue siendo "no esta completa"
       ['campos validos sin llamada', [0x08, 0x01, 0x15, 0x01, 0x02, 0x03, 0x04], incompleta],
+      // limites exactos: varint de 10 bytes (un entero negativo) si, de 11 no
+      ['varint de 10 bytes aceptado', [0x08, ...Array(9).fill(0xff), 0x01], incompleta],
+      ['varint de 11 bytes rechazado', [0x08, ...Array(10).fill(0x80), 0x01], ilegible],
+      // limites exactos: longitud igual a los bytes restantes si, uno mas no
+      ['longitud igual a los bytes restantes aceptada', [0x2a, 0x02, 0x08, 0x01], incompleta],
+      ['longitud un byte mayor a los restantes rechazada', [0x2a, 0x03, 0x08, 0x01], ilegible],
+      // limites exactos: fixed32 con 4 bytes y fixed64 con 8 bytes si, con uno menos no
+      ['fixed32 con 4 bytes aceptado', [0x0d, 0x01, 0x02, 0x03, 0x04], incompleta],
+      ['fixed32 con 3 bytes rechazado', [0x0d, 0x01, 0x02, 0x03], ilegible],
+      ['fixed64 con 8 bytes aceptado', [0x09, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08], incompleta],
+      ['fixed64 con 7 bytes rechazado', [0x09, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07], ilegible],
     ];
     casos.forEach(([nombre, bytes, motivo], i) => {
       const res = leerBaseAgy(carpetas, [{ payloadCrudo: Buffer.from(bytes) }], { id: `conv-${i}` });
@@ -9941,7 +9964,7 @@ describe('eventosDesdeConversacionAgy: traduccion y auditoria', () => {
     fs.writeFileSync(basura, 'esto no es una base de datos sqlite, solo texto'.repeat(10), 'utf8');
     const res = eventosDesdeConversacionAgy(basura, { repo: carpetas.repo });
     assert.equal(res.disponible, false);
-    assert.ok(typeof res.motivo === 'string' && res.motivo.length > 0);
+    assert.ok(res.motivo.startsWith('no se pudo leer la tabla steps: '), res.motivo);
   });
 
   test('C14. con desde solo se leen los pasos con idx >= desde; contarPasosAgy da max(idx) + 1 y 0 sin base', (t) => {
@@ -10148,6 +10171,224 @@ describe('eventosDesdeConversacionAgy: traduccion y auditoria', () => {
   });
 });
 
+describe('eventosDesdeConversacionAgy: revision de Juan (B2.3)', () => {
+  const sinAuditar = (motivo) => ({ disponible: false, motivo });
+  const llamadaEjemplo = (herramienta = 'run_command', argumentos = '{"CommandLine":"echo hola"}') => {
+    const { campoBytes, mensaje } = ayudanteAgy();
+    return mensaje(campoBytes(1, 'call_x'), campoBytes(2, herramienta), campoBytes(3, argumentos));
+  };
+
+  test('C1. un paso de tipo 14, 15, 17 y 101 bien formado y sin llamada no cambia el resultado', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const res = leerBaseAgy(carpetas, [
+      { tipo: 14, sinLlamada: true },
+      { tipo: 15, sinLlamada: true },
+      { tipo: 17, sinLlamada: true },
+      { tipo: 101, sinLlamada: true },
+      pasoComando('echo hola'),
+    ]);
+    assert.equal(res.disponible, true);
+    assert.equal(res.eventos.length, 1);
+  });
+
+  test('C2. un paso de tipo 14, 15, 17 o 101 con llamada en 5.4 deja el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    [14, 15, 17, 101].forEach((tipo, i) => {
+      const res = leerBaseAgy(carpetas, [pasoComando('echo hola'), { tipo, ...pasoComando('echo otro') }], {
+        id: `conv-${i}`,
+      });
+      assert.deepEqual(res, sinAuditar(`paso 1: llamada en un paso de tipo ${tipo}`));
+    });
+  });
+
+  test('C2. caso de Juan: un 133 con write_file fuera es tipo desconocido y con 101 es llamada en un paso de tipo 101', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const escritura = (tipo) => ({ tipo, ...pasoArchivo('write_file', '../../fuera.txt') });
+    const con133 = leerBaseAgy(carpetas, [{ tipo: 14, sinLlamada: true }, escritura(133)], { id: 'a' });
+    assert.deepEqual(con133, sinAuditar('paso 1: tipo de paso desconocido 133'));
+    const con101 = leerBaseAgy(carpetas, [{ tipo: 14, sinLlamada: true }, escritura(101)], { id: 'b' });
+    assert.deepEqual(con101, sinAuditar('paso 1: llamada en un paso de tipo 101'));
+  });
+
+  test('C3. un paso de tipo 14 o 101 con protobuf roto, en cualquier nivel de 5.4, da protobuf ilegible', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes } = ayudanteAgy();
+    const casos = [
+      { tipo: 14, payloadCrudo: Buffer.from([0xff, 0xff, 0xff]) },
+      { tipo: 101, payloadCrudo: Buffer.from([0xff, 0xff, 0xff]) },
+      { tipo: 14, payloadCrudo: campoBytes(5, Buffer.from([0xff, 0xff, 0xff])) },
+      { tipo: 101, payloadCrudo: Buffer.concat([campoBytes(5, campoBytes(1, 'x')), Buffer.from([0x08, 0x80])]) },
+    ];
+    casos.forEach((paso, i) => {
+      const res = leerBaseAgy(carpetas, [{ tipo: 15, sinLlamada: true }, paso], { id: `conv-${i}` });
+      assert.deepEqual(res, sinAuditar('paso 1: protobuf ilegible'), `caso ${i}`);
+    });
+  });
+
+  test('C3. los tipos 0, 99, 131 y 133 dan tipo de paso desconocido, tambien despues de una llamada valida', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    [0, 99, 131, 133].forEach((tipo, i) => {
+      const solo = leerBaseAgy(carpetas, [{ tipo, sinLlamada: true }], { id: `solo-${i}` });
+      assert.deepEqual(solo, sinAuditar(`paso 0: tipo de paso desconocido ${tipo}`));
+      const despues = leerBaseAgy(carpetas, [pasoComando('echo hola'), { tipo, sinLlamada: true }], { id: `despues-${i}` });
+      assert.deepEqual(despues, sinAuditar(`paso 1: tipo de paso desconocido ${tipo}`));
+    });
+  });
+
+  test('C4. manage_task con Action list, status y kill se omite', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    for (const accion of ['list', 'status', 'kill']) {
+      const res = leerBaseAgy(carpetas, [{ herramienta: 'manage_task', argumentos: { Action: accion } }], { id: accion });
+      assert.deepEqual(res, { disponible: true, eventos: [], comandosSinSandbox: 0 }, accion);
+    }
+  });
+
+  test('C4. caso de Juan: manage_task send_input despues de un powershell deja el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const res = leerBaseAgy(carpetas, [
+      pasoComando('powershell', { estado: 6 }),
+      {
+        herramienta: 'manage_task',
+        argumentos: { Action: 'send_input', Input: 'Copy-Item C:/secreto.txt ./copia.txt\n' },
+      },
+    ]);
+    assert.deepEqual(res, sinAuditar('paso 1: manage_task con Action "send_input"'));
+  });
+
+  test('C4. manage_task sin Action da su motivo y con otro valor da el valor en JSON', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const sin = leerBaseAgy(carpetas, [pasoComando('echo a'), { herramienta: 'manage_task', argumentos: { Input: 'x' } }], {
+      id: 'sin',
+    });
+    assert.deepEqual(sin, sinAuditar('paso 1: manage_task sin Action'));
+    const otros = [
+      ['Status', '"Status"'],
+      ['', '""'],
+      [3, '3'],
+      [null, 'null'],
+    ];
+    otros.forEach(([valor, json], i) => {
+      const res = leerBaseAgy(carpetas, [{ herramienta: 'manage_task', argumentos: { Action: valor } }], { id: `otro-${i}` });
+      assert.deepEqual(res, sinAuditar(`paso 0: manage_task con Action ${json}`));
+    });
+    // Tambien con un estado que no termino.
+    const sinTerminar = leerBaseAgy(
+      carpetas,
+      [{ herramienta: 'manage_task', argumentos: { Action: 'send_input' }, estado: 2 }],
+      { id: 'sin-terminar' },
+    );
+    assert.deepEqual(sinTerminar, sinAuditar('paso 0: manage_task con Action "send_input"'));
+  });
+
+  test('C4. update_steps y finish con argumentos vacios se siguen omitiendo', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const res = leerBaseAgy(carpetas, [
+      { herramienta: 'update_steps', argumentos: {} },
+      { herramienta: 'finish', argumentos: {} },
+    ]);
+    assert.deepEqual(res, { disponible: true, eventos: [], comandosSinSandbox: 0 });
+  });
+
+  test('C5. dos campos 5 en el payload dejan el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, mensaje } = ayudanteAgy();
+    const llamada = campoBytes(5, campoBytes(4, llamadaEjemplo()));
+    const res = leerBaseAgy(carpetas, [{ payloadCrudo: mensaje(llamada, llamada) }]);
+    assert.deepEqual(res, sinAuditar('paso 0: campo repetido en el protobuf'));
+  });
+
+  test('C5. dos campos 4 dentro del 5 dejan el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, mensaje } = ayudanteAgy();
+    const cuatro = campoBytes(4, llamadaEjemplo());
+    const res = leerBaseAgy(carpetas, [{ payloadCrudo: campoBytes(5, mensaje(cuatro, cuatro)) }]);
+    assert.deepEqual(res, sinAuditar('paso 0: campo repetido en el protobuf'));
+  });
+
+  test('C5. dos campos 1, dos 2 y dos 3 dentro de la llamada dejan el turno sin auditar', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, mensaje } = ayudanteAgy();
+    const base = [campoBytes(1, 'call_x'), campoBytes(2, 'run_command'), campoBytes(3, '{"CommandLine":"echo a"}')];
+    [0, 1, 2].forEach((i) => {
+      const campos = [...base, base[i]];
+      const payloadCrudo = campoBytes(5, campoBytes(4, mensaje(...campos)));
+      const res = leerBaseAgy(carpetas, [{ payloadCrudo }], { id: `conv-${i}` });
+      assert.deepEqual(res, sinAuditar('paso 0: campo repetido en el protobuf'), `campo ${i + 1}`);
+    });
+  });
+
+  test('C5. caso de Juan: campo 2 finish y despues campo 2 write_file con Path fuera no se omite por tomar el finish', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, mensaje } = ayudanteAgy();
+    const llamada = mensaje(
+      campoBytes(1, 'call_x'),
+      campoBytes(2, 'finish'),
+      campoBytes(2, 'write_file'),
+      campoBytes(3, '{"Path":"../../fuera.txt"}'),
+    );
+    const res = leerBaseAgy(carpetas, [{ payloadCrudo: campoBytes(5, campoBytes(4, llamada)) }]);
+    assert.deepEqual(res, sinAuditar('paso 0: campo repetido en el protobuf'));
+  });
+
+  test('C5. una repeticion con otro tipo de cable tambien cuenta', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, campoVarint, mensaje } = ayudanteAgy();
+    const llamada = mensaje(
+      campoBytes(1, 'call_x'),
+      campoVarint(2, 1),
+      campoBytes(2, 'run_command'),
+      campoBytes(3, '{"CommandLine":"echo a"}'),
+    );
+    const res = leerBaseAgy(carpetas, [{ payloadCrudo: campoBytes(5, campoBytes(4, llamada)) }]);
+    assert.deepEqual(res, sinAuditar('paso 0: campo repetido en el protobuf'));
+  });
+
+  test('C5. dos campos repetidos en cada uno de los cinco niveles de 140.2.6.2.7 de un run_command', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, mensaje } = ayudanteAgy();
+    const niveles = [140, 2, 6, 2, 7];
+    const llamada = campoBytes(5, campoBytes(4, llamadaEjemplo()));
+    niveles.forEach((_, repetido) => {
+      let contenido = Buffer.from('/carpeta');
+      for (let i = niveles.length - 1; i >= 0; i -= 1) {
+        const campo = campoBytes(niveles[i], contenido);
+        contenido = i === repetido ? mensaje(campo, campo) : campo;
+      }
+      const res = leerBaseAgy(carpetas, [{ payloadCrudo: mensaje(llamada, contenido) }], { id: `nivel-${repetido}` });
+      assert.deepEqual(res, sinAuditar('paso 0: campo repetido en el protobuf'), `nivel ${niveles[repetido]} (${repetido})`);
+    });
+  });
+
+  test('C5. en un paso de tipo 101 dos campos 5 tambien dan campo repetido', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, mensaje } = ayudanteAgy();
+    const cinco = campoBytes(5, campoBytes(1, 'sin llamada'));
+    const res = leerBaseAgy(carpetas, [{ tipo: 101, payloadCrudo: mensaje(cinco, cinco) }]);
+    assert.deepEqual(res, sinAuditar('paso 0: campo repetido en el protobuf'));
+  });
+
+  test('C5. un protobuf ilegible sigue dando protobuf ilegible y no campo repetido', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const { campoBytes, mensaje } = ayudanteAgy();
+    const cinco = campoBytes(5, campoBytes(1, 'x'));
+    const res = leerBaseAgy(carpetas, [{ payloadCrudo: mensaje(cinco, cinco, Buffer.from([0xff])) }]);
+    assert.deepEqual(res, sinAuditar('paso 0: protobuf ilegible'));
+  });
+
+  test('C7. un run_command con BypassSandbox true y estado 7 no suma a comandosSinSandbox; con estado 3 y 6 si', (t) => {
+    const carpetas = carpetaAgyPrueba(t);
+    const con = (comando, estado) => ({
+      herramienta: 'run_command',
+      argumentos: { CommandLine: comando, BypassSandbox: true },
+      estado,
+    });
+    const res = leerBaseAgy(carpetas, [con('a', 7), con('b', 3), con('c', 6)]);
+    assert.equal(res.disponible, true);
+    assert.equal(res.eventos.length, 3);
+    assert.equal(res.comandosSinSandbox, 2);
+  });
+});
+
 describe('auditoria de los turnos de agy en el ciclo', () => {
   // Cada ciclo usa su propia carpeta de conversaciones (CICLO_AGY_CONVERSACIONES, fijada por
   // ejecutarCiclo) y una carpeta temporal que no contiene al repo, para que `../../x` salga `fuera`.
@@ -10325,6 +10566,39 @@ describe('auditoria de los turnos de agy en el ciclo', () => {
     ]);
     assert.deepEqual(res.resultado.accesosFuera, []);
     assert.ok(res.stderr.includes('r0 implementador: auditoria no disponible (paso 0: write_file sin Path)'));
+  });
+
+  test('B2.3 C10. un manage_task send_input deja el turno en turnosSinAuditar y el ciclo termina APROBADO', (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    fs.writeFileSync(env.escenario, JSON.stringify([
+      conPasos(pasoImpl(), 'ci-1', [
+        pasoComando('powershell', { estado: 6 }),
+        { herramienta: 'manage_task', argumentos: { Action: 'send_input', Input: 'Copy-Item C:/secreto.txt ./copia.txt\n' } },
+      ]),
+      conPasos(pasoVerifAgy(hacerVeredicto('APROBADO')), 'cv-1', sinAccesosAgy),
+    ]), 'utf8');
+    const res = correrAgyAuditado(env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.turnosSinAuditar, [
+      { turno: 'r0-implementador', motor: 'agy', motivo: 'paso 1: manage_task con Action "send_input"' },
+    ]);
+    assert.deepEqual(res.resultado.accesosFuera, []);
+  });
+
+  test('B2.3 C10. un paso de tipo 133 con llamada deja el turno en turnosSinAuditar y el ciclo termina APROBADO', (t) => {
+    const env = crearEntorno(t, { pasos: [] });
+    fs.writeFileSync(env.escenario, JSON.stringify([
+      conPasos(pasoImpl(), 'ci-1', [{ tipo: 133, ...pasoArchivo('write_file', '../../fuera.txt') }]),
+      conPasos(pasoVerifAgy(hacerVeredicto('APROBADO')), 'cv-1', sinAccesosAgy),
+    ]), 'utf8');
+    const res = correrAgyAuditado(env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.turnosSinAuditar, [
+      { turno: 'r0-implementador', motor: 'agy', motivo: 'paso 0: tipo de paso desconocido 133' },
+    ]);
+    assert.deepEqual(res.resultado.accesosFuera, []);
   });
 
   test('I6. dos run_command con BypassSandbox true dejan la linea de log y resultado.json no cambia de forma', (t) => {
