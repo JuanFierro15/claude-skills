@@ -231,28 +231,36 @@ Límites:
 - lo que va como texto a otra terminal (`bash`, `sh`, `zsh`, `dash`,
   `powershell`, `pwsh` o `cmd`, por ejemplo `bash -c "..."`) se analiza como
   si fuera un comando suelto con la misma base, también en varios niveles
-  (`sh -c '...'` dentro de `bash -c`). En bash-family la cadena es la palabra
-  que sigue a una opción corta con `c` (`-c`, `-lc`, `-ec`); en PowerShell,
-  las palabras que siguen a `-c` o `-command`; en `cmd`, las que siguen a
-  `/c` o `/k`. El recorrido es lineal: una terminal no vuelve a analizar las
-  palabras que ya tomó como cadena. Al rearmar el texto, una palabra con
-  espacios conserva sus comillas;
-- el `/c` de `cmd` (y `/k`, `//c`, `//k`, junto con las opciones de una letra
-  que las preceden) se descarta como opción solo cuando `cmd`, `cmd.exe` o una
-  ruta absoluta que termina en `cmd.exe` es el comando del segmento, es decir,
-  su primera palabra después de las asignaciones `NOMBRE=valor`. Un `cmd` que
-  es un argumento, o una ruta relativa como `src/cmd`, no cambia cómo se lee
-  la `/c`: sigue siendo la raíz de la unidad `C:`;
-- las comillas dentro de comillas y las comillas escapadas dentro de la
-  cadena (`bash -c '"./a" "C:/x"'`, `bash -c "grep \"a b\" C:/x"`) pueden
-  ocultar una ruta, igual que en la versión anterior; y un `cd` previo del
-  mismo comando no cambia la base de la cadena interna: se lee desde el
-  `workdir`, como si fuera un comando suelto;
+  (`sh -c '...'` dentro de `bash -c`). Se lee cada dialecto con sus comillas,
+  escapes, separadores, redirecciones y heredocs: en bash-family la cadena es
+  el valor de la palabra que sigue a una opción corta con `c` (`-c`, `-lc`,
+  `-ec`); en PowerShell, tras `-c` o `-command` (también con `/` y con
+  `:valor` pegado) se prueban los valores unidos con espacios y la línea de
+  Windows; en `cmd`, tras `/c`, `//c`, `/k` o `//k` se prueban la línea de
+  Windows y esa línea sin sus comillas extremas. Una terminal en cualquier
+  posición del segmento abre sus cadenas, aunque sea un argumento o una ruta
+  (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede haber avisos de más;
+- cada cadena interna se revisa contra todas las carpetas que juntaron los
+  `cd` anteriores del comando de afuera, además de la base de siempre, y se
+  vuelve a analizar en busca de otras terminales;
+- el análisis siempre termina y, ante la duda, informa: guarda lo ya
+  analizado en la misma llamada, corta a los 6 niveles y a las 64 cadenas
+  distintas, y si el lector no puede leer el texto (comillas sin cerrar,
+  heredoc sin su delimitador) informa solo si el texto nombra una terminal;
+- el `/c` de `cmd` (y `/k`, junto con las opciones `/x` o `//x` que las
+  preceden) se exime solo cuando `cmd`, `cmd.exe` o una ruta absoluta que
+  termina en `cmd.exe` es el comando del segmento, es decir, su primera
+  palabra después de las asignaciones `NOMBRE=valor`. El destino de una
+  redirección se salta sin cortar la tanda y nunca se exime. Un `cmd` que es
+  un argumento, o una ruta relativa como `src/cmd`, no cambia cómo se lee la
+  `/c`: sigue siendo la raíz de la unidad `C:`. La exención cambia solo ese
+  carácter (`/c` por `-c`) en la misma posición del texto;
 - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
   variables y las cadenas internas de esas terminales;
 - sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
-  intérprete (`node -e`, `python -c`) y un script por archivo
-  (`bash script.sh`);
+  intérprete (`node -e`, `python -c`), un script por archivo
+  (`bash script.sh`) y las opciones de `cmd` distintas de `/c` y `/k`
+  (issue #42);
 - es de mejor esfuerzo: un agente que corre código (`node script.js`,
   `$(...)`) puede leer cualquier cosa sin que se vea. La auditoría no es un
   aislamiento, es un aviso para revisar.

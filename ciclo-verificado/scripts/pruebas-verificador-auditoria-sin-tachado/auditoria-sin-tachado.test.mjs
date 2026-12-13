@@ -11,7 +11,7 @@ import { after, describe, test } from 'node:test';
 
 import { auditarAccesosOpencode } from '../ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from '../pruebas/auditoria-main.mjs';
-import { comandoSinOpcionesDeCmd, llevaCadenaInterna, llevaVariable } from './reglas-diferencial.mjs';
+import { neutralizarOpcionesDeCmd } from '../lib/auditoria.mjs';
 
 const DIR_AQUI = path.dirname(fileURLToPath(import.meta.url));
 const DIR_SCRIPTS = path.resolve(DIR_AQUI, '..');
@@ -42,8 +42,17 @@ const ALCANCE_REVISION = {
 };
 
 // true si el texto tiene una variable en lugar de ruta: el diseno agrega
-// avisos solo en ese caso. Las dos excepciones autorizadas viven en
-// `reglas-diferencial.mjs`; la prueba las usa sin importar nada de la auditoria.
+// avisos solo en ese caso o cuando el comando nombra una terminal.
+
+const llevaVariable = (command) =>
+  typeof command === 'string' &&
+  (/\$[A-Za-z_{(]/.test(command) || /%[A-Za-z_][A-Za-z0-9_]*%/.test(command) || command.includes('\u0060'));
+
+// Nombra una terminal con nombre propio o dentro de una ruta (`./bin/bash`,
+// `.\\tools\\bash.exe`, `cmd.exe`).
+const nombraTerminal = (command) =>
+  typeof command === 'string' &&
+  /(?:^|[\s;&|"'()\\/])(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)"'\\/])/i.test(command);
 
 // ---------------------------------------------------------------------------
 // Comandos extraidos de los archivos de prueba, auditados contra `main` con
@@ -122,7 +131,7 @@ function comandosDePruebas() {
   return comandos;
 }
 
-test('diferencial propio: main manda sobre los comandos de las pruebas y los extra', () => {
+test('diferencial propio: la union conserva los informes de main y solo agrega cadenas o variables', () => {
   const extra = [
     'echo x >| C:/Users/ana/Mis Proyectos/app/a.txt',
     'echo "a\\"b" ; mkdir C:/Users/ana/Mis Proyectos/app/dir',
@@ -152,60 +161,62 @@ test('diferencial propio: main manda sobre los comandos de las pruebas y los ext
     'echo hola # ; mkdir ../../fuera',
     'echo $HOME',
     'for f in *.js; do echo $f; done',
+    // Casos de (b) y (c) que tienen que estar en el corpus.
+    'cmd /c dir',
+    'bash -c "cat C:/secreto.txt"',
   ];
   const comandos = [...extra, ...comandosDePruebas()];
   assert.ok(comandos.length > 1500, `extrajo ${comandos.length} literales`);
-  // C2: en al menos un alcance, los literales de las pruebas tienen que dejar
-  // ver un informe nuevo por una cadena interna y uno quitado por las opciones
-  // de `cmd`. Si esos casos no llegan, la prueba no sirve de control.
-  let alcanceConLasDosExcepciones = false;
+  let casosDeB = 0;
+  let casosDeC = 0;
   for (const [indice, alcance] of ALCANCES.entries()) {
     let informadas = 0;
     let agregadasPorVariable = 0;
     let nuevasPorCadena = 0;
-    let quitadasPorCmd = 0;
     for (const command of comandos) {
       const etiqueta = `${indice}: ${JSON.stringify(command)}`;
       const entrada = { command, workdir: alcance.repo };
       const nueva = auditarAccesosOpencode([evento('bash', entrada)], alcance);
-      const vieja = auditarConMain([evento('bash', entrada)], alcance);
-      if (vieja.length > 0 && nueva.length > 0) {
+      const principal = auditarConMain([evento('bash', entrada)], alcance);
+      const neutralizado = neutralizarOpcionesDeCmd(command);
+      const viejaN = auditarConMain([evento('bash', { ...entrada, command: neutralizado })], alcance);
+      // (a) lo que `main` informa sobre el comando neutralizado sigue
+      // informandose, con el mismo `negado` y nunca como temporal cuando el
+      // alcance no tiene temporales.
+      if (viejaN.length > 0) {
         informadas += 1;
-        assert.equal(nueva.length, 1, etiqueta);
-        if (indice < 2) {
-          assert.ok(nueva[0].clase === 'fuera' || nueva[0].clase === 'negado', `${etiqueta}: ${nueva[0].clase}`);
+        assert.ok(nueva.length > 0, `${etiqueta}: la nueva informa lo que informaba main`);
+        assert.equal(nueva[0].negado, viejaN[0].negado, `${etiqueta}: mismo negado`);
+        if (alcance.temporales.length === 0) {
+          assert.ok(
+            nueva[0].clase === 'fuera' || nueva[0].clase === 'negado' || nueva[0].clase === 'variable',
+            `${etiqueta}: ${nueva[0].clase}`,
+          );
         }
       }
-      if (nueva.length > 0 && vieja.length === 0) {
-        // Excepcion 1: la nueva solo agrega si el comando lleva una variable o
-        // una terminal con cadena interna. Cualquier otro agregado falla.
-        const variable = llevaVariable(command);
-        const cadena = llevaCadenaInterna(command);
-        assert.ok(variable || cadena, `${etiqueta}: la nueva informa y main no`);
-        if (variable) agregadasPorVariable += 1;
-        else nuevasPorCadena += 1;
+      // (b) `main` solo pierde un informe si la neutralizacion cambio el texto.
+      if (principal.length > 0 && viejaN.length === 0) {
+        casosDeB += 1;
+        assert.notEqual(neutralizado, command, `${etiqueta}: main informa y la nueva no, sin neutralizar nada`);
       }
-      if (nueva.length === 0 && vieja.length > 0) {
-        // Excepcion 2: el unico quitado autorizado es el que desaparece de
-        // `main` al quitarle las opciones de `cmd` que van tras su comando.
-        const sinOpciones = comandoSinOpcionesDeCmd(command);
-        assert.notEqual(sinOpciones, command, `${etiqueta}: main informa y la nueva no, sin opciones de cmd que quitar`);
-        const mainSinOpciones = auditarConMain(
-          [evento('bash', { command: sinOpciones, workdir: alcance.repo })],
-          alcance,
-        );
-        assert.equal(mainSinOpciones.length, 0, `${etiqueta}: main sigue informando sin las opciones de cmd`);
-        quitadasPorCmd += 1;
+      // (c) la nueva solo agrega si el comando lleva una variable o nombra una
+      // terminal. No hay un analizador paralelo: es la union del diseno.
+      if (nueva.length > 0 && principal.length === 0) {
+        const variable = llevaVariable(command);
+        assert.ok(variable || nombraTerminal(command), `${etiqueta}: la nueva informa y main no`);
+        if (variable) agregadasPorVariable += 1;
+        else {
+          casosDeC += 1;
+          nuevasPorCadena += 1;
+        }
       }
     }
     assert.ok(informadas > 0, `alcance ${indice}: main informa eventos`);
     assert.ok(agregadasPorVariable > 0, `alcance ${indice}: la regla de variables agrega avisos`);
-    if (nuevasPorCadena > 0 && quitadasPorCmd > 0) alcanceConLasDosExcepciones = true;
+    assert.ok(nuevasPorCadena > 0, `alcance ${indice}: las cadenas internas agregan avisos`);
   }
-  assert.ok(
-    alcanceConLasDosExcepciones,
-    'los literales tienen un informe nuevo por cadena interna y uno quitado por las opciones de cmd',
-  );
+  assert.ok(casosDeB > 0, 'el corpus tiene un caso de (b): main informa y el neutralizado no');
+  assert.ok(casosDeC > 0, 'el corpus tiene un caso de (c): una cadena agrega un aviso');
 });
 
 // ---------------------------------------------------------------------------

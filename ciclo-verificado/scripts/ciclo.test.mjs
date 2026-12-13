@@ -7918,7 +7918,9 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
 
   test('C4: las cadenas anidadas se analizan en todos los niveles', () => {
     unicoFuera('bash -c "sh -c \'cat ../../x\'"');
-    unicoFuera('cmd /c "bash -c \'cat ../../x\'"');
+    // La cadena de `cmd` se lee como `cmd`: bash recibe entre comillas dobles
+    // la cadena que `cmd` vuelve a partir.
+    unicoFuera('cmd /c bash -c "cat ../../x"');
   });
 
   test('C5: la cadena interna con un temporal sale como temporal, igual que suelta', () => {
@@ -7982,11 +7984,15 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       'cmd /c dir',
       'cmd /c "type src\\a.txt"',
       'cmd //c dir',
-      'cmd /d /c dir',
       'CMD.EXE /C dir',
       'cmd /k dir',
     ];
     for (const command of sinFalsaAlarma) assert.deepEqual(accesos(command), [], command);
+    // Una opcion de una letra antes de la cadena sigue siendo una ruta para
+    // `main` (`/d` es `D:\`): se informa.
+    for (const command of ['cmd /d /c dir', 'cmd /q /c dir', 'cmd /s /c dir']) {
+      assert.deepEqual(accesos(command).map((acceso) => acceso.clase), ['fuera'], command);
+    }
   });
 
   test('C2: la busqueda de cadenas es lineal y no repite las palabras de la cadena', () => {
@@ -8000,8 +8006,8 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     ].join('\n');
     const cmdRepetido = 'cmd /c ';
     const casos = [
-      [`${cmdRepetido.repeat(200)}dir`, []],
-      [`${'pwsh -c '.repeat(200)}ls`, []],
+      [`${cmdRepetido.repeat(200)}dir`, ['fuera']],
+      [`${'pwsh -c '.repeat(200)}ls`, ['fuera']],
       [`${'bash -c '.repeat(50)}ls`, []],
     ];
     for (const [command, esperado] of casos) {
@@ -8034,11 +8040,14 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       auditarAccesosOpencode([evento(command)], conEspacios).map((acceso) => acceso.clase);
     const casos = [
       ['cmd //c type "C:/Users/ana/Mis Proyectos/app/a.txt"', []],
-      ['powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"', []],
-      ['cmd /c "C:/Users/ana/Mis Proyectos/app/a.txt"', []],
+      ['powershell -c "Get-Content \'C:/Users/ana/Mis Proyectos/app/a.txt\'"', []],
+      ['cmd /c "C:/Users/ana/Mis Proyectos/app/a.txt"', ['fuera']],
       ['cmd //c type "C:/Users/ana/Mi Temp/a.log"', ['temporal']],
-      ['powershell -c Get-Content "C:/Users/ana/Mi Temp/a.log"', ['temporal']],
-      ['powershell -c "C:/Users/ana/Mi Temp/a.log"', ['temporal']],
+      // PowerShell recibe los valores unidos con espacios: la ruta con
+      // espacios se parte y la primera mitad sale del repositorio.
+      ['powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"', ['fuera']],
+      ['powershell -c Get-Content "C:/Users/ana/Mi Temp/a.log"', ['fuera']],
+      ['powershell -c "C:/Users/ana/Mi Temp/a.log"', ['fuera']],
     ];
     for (const [command, esperado] of casos) assert.deepEqual(clasesCon(command), esperado, command);
     // Un `cmd` anidado sigue siendo texto, no una ruta hecha pedazos.
@@ -8050,6 +8059,177 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     for (const command of ['bash -c', 'powershell -c', 'cmd /c', 'cmd /k', 'pwsh -Command']) {
       assert.deepEqual(accesos(command), [], command);
     }
+  });
+
+  test('C2: el /c y el /k de cmd se eximen solo en la tanda de opciones de su comando', () => {
+    // Sin exencion: `cmd` es el comando del segmento y la opcion va en su tanda.
+    for (const command of [
+      'cmd /c dir',
+      'CMD /C dir',
+      'cmd.exe /k dir',
+      'FOO=bar cmd /c dir',
+      'cmd /c',
+      'cmd //c dir',
+      // El destino de una redireccion no corta la tanda de opciones...
+      'cmd > x /c dir',
+      // ...y una opcion `//x` deja seguir buscando la de la cadena.
+      'cmd //d /c dir',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+    // Fuera: el destino de una redireccion no se exime, una opcion de una
+    // letra sigue siendo una ruta y un `cmd` que es argumento no abre la tanda.
+    for (const command of [
+      'cmd > /c',
+      'cmd < /c',
+      'cmd > /d /c dir',
+      'cmd /d /c dir',
+      'cmd /c /c',
+      'cmd /c /d',
+      'cp -r src/cmd /c',
+      'ls src/cmd /c',
+      'ls src/cmd /c README.md',
+      'grep cmd /c',
+      'cd > cmd /c',
+      'echo cmd /c',
+      // Una palabra entre comillas no es la opcion de `cmd`.
+      'cmd "/c" dir',
+    ]) {
+      unicoFuera(command);
+    }
+    // La ruta absoluta de `cmd.exe` esta fuera del alcance: la exencion del
+    // `/c` no oculta ese acceso.
+    unicoFuera('C:/Windows/System32/cmd.exe /c dir');
+  });
+
+  test('C3: la cadena interna se construye como la recibe la terminal hija', () => {
+    for (const command of [
+      'bash -c \'"./leer.sh" "C:/secreto.txt"\'',
+      'sh -c \'"./run.sh" && cat "/etc/passwd"\'',
+      'powershell -c \'"./run.ps1" "C:/secreto.txt"\'',
+      'cmd /c ""./leer.bat" "C:/secreto.txt""',
+      'bash -c "grep \\"foo bar\\" C:/secreto.txt"',
+      'bash -c "cp \\"a b.txt\\" C:/fuera/x.txt"',
+      'powershell -c "C:/repo/proyecto/ok.ps1; Remove-Item C:/secreto.txt"',
+      'powershell -c "C:/Temp/ok.ps1; Remove-Item C:/secreto.txt"',
+      'cmd /c "C:/repo/proyecto/ok.bat && del C:/secreto.txt"',
+      'cmd /c "C:/repo/proyecto/tool.exe C:/secreto.txt"',
+      'bash -c "cat ../../x"',
+      'pwsh -c "Get-Content \'C:/otra dir/x\'"',
+    ]) {
+      unicoFuera(command);
+    }
+    assert.deepEqual(accesos('bash -c "cat C:/Temp/a.txt"').map((acceso) => acceso.clase), ['temporal']);
+    for (const command of [
+      'cmd /c "cmd /c dir"',
+      'cmd //c "cmd /c dir"',
+      'bash -c "cmd /c dir"',
+      'bash -c ls',
+      'bash -c',
+      'powershell -c',
+      'bash -c ""',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('C3: los valores con espacios llegan como los recibe cada terminal', () => {
+    const conEspacios = {
+      repo: 'C:/Users/ana/Mis Proyectos/app',
+      bloqueDir: BLOQUE,
+      temporales: ['C:/Users/ana/Mi Temp'],
+    };
+    const clasesCon = (command) =>
+      auditarAccesosOpencode([evento(command)], conEspacios).map((acceso) => acceso.clase);
+    assert.deepEqual(clasesCon('cmd //c type "C:/Users/ana/Mis Proyectos/app/a.txt"'), []);
+    assert.deepEqual(clasesCon('powershell -c "Get-Content \'C:/Users/ana/Mis Proyectos/app/a.txt\'"'), []);
+    assert.deepEqual(clasesCon('cmd //c type "C:/Users/ana/Mi Temp/a.log"'), ['temporal']);
+    // PowerShell recibe la ruta con espacios partida en dos palabras.
+    assert.deepEqual(clasesCon('powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"'), ['fuera']);
+  });
+
+  test('C4: toda palabra con nombre de terminal abre sus candidatas, en cualquier posicion', () => {
+    for (const command of [
+      'bash -c "cat C:/secreto.txt"',
+      'SHELL=./sh pwsh -c sh -c "cat C:/secreto.txt"',
+      'FOO=tools/bash powershell -c builtin cd',
+      'timeout 5 bash -c "cat C:/secreto.txt"',
+      './bin/bash -c "cat C:/secreto.txt"',
+      '.\\tools\\bash.exe -c "cat C:/secreto.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    assert.deepEqual(accesos('./bin/bash -c "ls"'), []);
+    // Con la copia de `main` estos comandos no informan.
+    for (const command of [
+      'bash -c "cat C:/secreto.txt"',
+      'SHELL=./sh pwsh -c sh -c "cat C:/secreto.txt"',
+      'FOO=tools/bash powershell -c builtin cd',
+      'timeout 5 bash -c "cat C:/secreto.txt"',
+      '.\\tools\\bash.exe -c "cat C:/secreto.txt"',
+    ]) {
+      assert.deepEqual(auditarConMain([evento(command)], ALCANCE), [], command);
+    }
+  });
+
+  test('C5: la cadena interna se revisa desde las bases de los cd anteriores', () => {
+    const enSub = { workdir: `${REPO}/sub` };
+    unicoFuera('cd .. && bash -c "cat ../secreto.txt"', enSub);
+    assert.deepEqual(accesos('cd .. && bash -c "cat ./secreto.txt"', enSub), []);
+    unicoFuera('cd C:/bloques/b1 && cmd //c type ../proyecto/secreto.txt');
+    unicoFuera('cd .. && cmd //c type ../secreto.txt', enSub);
+  });
+
+  test('C6: el analisis siempre termina y, ante la duda, informa', () => {
+    const medir = (command) => {
+      const inicio = Date.now();
+      const lista = accesos(command);
+      return { clases: lista.map((acceso) => acceso.clase), ms: Date.now() - inicio };
+    };
+    for (const command of ['cmd /c '.repeat(30) + 'dir', 'pwsh -c '.repeat(30) + 'ls']) {
+      const { clases, ms } = medir(command);
+      assert.deepEqual(clases, ['fuera'], command);
+      assert.ok(ms < 1000, `${command.slice(0, 20)}: ${ms} ms`);
+    }
+    const cien = Array.from({ length: 100 }, (_, i) => `bash -c "ls d${i}"`).join('; ');
+    const muchas = medir(cien);
+    assert.deepEqual(muchas.clases, ['fuera']);
+    assert.ok(muchas.ms < 1000, `100 cadenas: ${muchas.ms} ms`);
+    const pocas = medir('bash -c ls; '.repeat(200));
+    assert.deepEqual(pocas.clases, []);
+    assert.ok(pocas.ms < 1000, `200 cadenas iguales: ${pocas.ms} ms`);
+    // El lector no puede cerrar la comilla: informa porque nombra una terminal.
+    unicoFuera('bash -c "cat C:/x');
+    // Sin terminal que analizar, lo mismo que `main`.
+    for (const command of ['echo "hola', "cat > a.txt <<'EOF'\nit's bash -c fine\nEOF", "ls # don't", 'ls # bash -c "cat C:/secreto.txt"']) {
+      assert.deepEqual(
+        accesos(command).map((acceso) => acceso.clase),
+        auditarConMain([evento(command)], ALCANCE).map((acceso) => acceso.clase),
+        command,
+      );
+    }
+  });
+
+  test('C7: dos llamadas seguidas no se contaminan', () => {
+    const conTemporal = { repo: REPO, bloqueDir: BLOQUE, temporales: [TEMPORAL] };
+    const sinTemporal = { repo: REPO, bloqueDir: BLOQUE, temporales: [] };
+    const auditar = (command, alcance, extra = {}) =>
+      auditarAccesosOpencode([evento(command, extra)], alcance).map((acceso) => acceso.clase);
+    assert.deepEqual(auditar('bash -c "cat C:/Temp/a.txt"', conTemporal), ['temporal']);
+    assert.deepEqual(auditar('bash -c "cat C:/Temp/a.txt"', sinTemporal), ['fuera']);
+    // La misma cadena y la misma base, con otro alcance, no reusa el resultado
+    // anterior.
+    const enSub = { workdir: 'C:/a/b/sub' };
+    assert.deepEqual(auditar('bash -c "cat ../x"', { ...conTemporal, repo: 'C:/a/b' }, enSub), []);
+    assert.deepEqual(auditar('bash -c "cat ../x"', { ...conTemporal, repo: 'C:/a/b/sub' }, enSub), ['fuera']);
+    const primera = auditar('bash -c "cat ../../x"', conTemporal);
+    assert.deepEqual(auditar('bash -c "cat ../../x"', conTemporal), primera);
+    // El mismo evento auditado dos veces da lo mismo.
+    const fijo = evento('bash -c "cat ../../x"');
+    assert.deepEqual(
+      auditarAccesosOpencode([fijo], conTemporal),
+      auditarAccesosOpencode([fijo], conTemporal),
+    );
   });
 });
 

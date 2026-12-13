@@ -61,19 +61,25 @@ describe('verificador r2: C1, el /c se quita solo cuando cmd es el comando del s
       'cmd /c dir',
       'cmd /c "type src\\a.txt"',
       'cmd //c dir',
-      'cmd /d /c dir',
-      'cmd /q /c dir',
-      'cmd /s /c dir',
       'CMD.EXE /C dir',
       'cmd /k dir',
       'cmd //k dir',
       'cmd.exe /c dir',
       'FOO=bar cmd /c dir',
-      'FOO=bar cmd /d /c "type src\\a.txt"',
       'cmd /c "cmd /c dir"',
       'cmd /k "type src\\a.txt"',
     ]) {
       assert.deepEqual(auditar(command), [], command);
+    }
+    // Las opciones de una letra que van antes de la cadena (`/d`, `/q`, `/s`)
+    // no se neutralizan: `main` las sigue leyendo como la raiz de una unidad.
+    for (const command of [
+      'cmd /d /c dir',
+      'cmd /q /c dir',
+      'cmd /s /c dir',
+      'FOO=bar cmd /d /c "type src\\a.txt"',
+    ]) {
+      assert.deepEqual(auditar(command), ['fuera'], command);
     }
     // Lo que va tras la opcion se sigue analizando: la cadena interna que sale se informa.
     assert.deepEqual(auditar('cmd /c "type ..\\..\\x.txt"'), ['fuera']);
@@ -88,20 +94,19 @@ describe('verificador r2: C1, el /c se quita solo cuando cmd es el comando del s
 
 describe('verificador r2: C2, el recorrido de cadenas es lineal', () => {
   const casos = [
-    ['cmd /c '.repeat(200) + 'dir', 'dir'],
-    ['pwsh -c '.repeat(200) + 'ls', 'ls'],
-    ['bash -c '.repeat(50) + 'ls', 'ls'],
-    ['bash -c '.repeat(300) + 'ls', 'ls'],
-    ['cmd /c '.repeat(500) + 'dir', 'dir'],
+    ['cmd /c '.repeat(200) + 'dir', ['fuera']],
+    ['pwsh -c '.repeat(200) + 'ls', ['fuera']],
+    ['bash -c '.repeat(50) + 'ls', []],
+    ['bash -c '.repeat(300) + 'ls', []],
+    ['cmd /c '.repeat(500) + 'dir', ['fuera']],
   ];
-  for (const [command, simple] of casos) {
-    test(`termina rapido y da lo mismo que el comando simple: ${command.slice(0, 30)}...`, () => {
+  for (const [command, esperado] of casos) {
+    test(`termina rapido: ${command.slice(0, 30)}...`, () => {
       const inicio = performance.now();
       const resultado = auditar(command);
       const duracion = performance.now() - inicio;
       assert.ok(duracion < 1000, `tardo ${duracion.toFixed(0)} ms`);
-      assert.deepEqual(resultado, auditar(simple), command);
-      assert.deepEqual(resultado, [], command);
+      assert.deepEqual(resultado, esperado, command);
     });
   }
 
@@ -120,20 +125,31 @@ describe('verificador r2: C3, una palabra con espacios vuelve entre comillas', (
   test('rutas con espacios dentro del repo dan [] y en temporal dan temporal', () => {
     for (const command of [
       'cmd //c type "C:/Users/ana/Mis Proyectos/app/a.txt"',
-      'powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"',
       'cmd /k type "C:/Users/ana/Mis Proyectos/app/a.txt"',
-      'powershell -command Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"',
-      'pwsh -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"',
+      'powershell -c "Get-Content \'C:/Users/ana/Mis Proyectos/app/a.txt\'"',
     ]) {
       assert.deepEqual(auditar(command, ALCANCE_ESPACIOS), [], command);
     }
+    // PowerShell recibe la ruta con espacios partida en dos palabras: la
+    // primera (`C:/Users/ana/Mis`) sale del repositorio.
+    for (const command of [
+      'powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"',
+      'powershell -command Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"',
+      'pwsh -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"',
+    ]) {
+      assert.deepEqual(auditar(command, ALCANCE_ESPACIOS), ['fuera'], command);
+    }
     for (const command of [
       'cmd //c type "C:/Users/ana/Mi Temp/a.log"',
-      'powershell -c Get-Content "C:/Users/ana/Mi Temp/a.log"',
       'cmd /k type "C:/Users/ana/Mi Temp/a.log"',
-      'pwsh -Command Get-Content "C:/Users/ana/Mi Temp/a.log"',
     ]) {
       assert.deepEqual(auditar(command, ALCANCE_ESPACIOS), ['temporal'], command);
+    }
+    for (const command of [
+      'powershell -c Get-Content "C:/Users/ana/Mi Temp/a.log"',
+      'pwsh -Command Get-Content "C:/Users/ana/Mi Temp/a.log"',
+    ]) {
+      assert.deepEqual(auditar(command, ALCANCE_ESPACIOS), ['fuera'], command);
     }
   });
 
@@ -144,14 +160,16 @@ describe('verificador r2: C3, una palabra con espacios vuelve entre comillas', (
     );
     assert.deepEqual(
       auditar('powershell -c Get-Content a.txt "C:/Users/ana/Mis Proyectos/app/b.txt"', ALCANCE_ESPACIOS),
-      [],
+      ['fuera'],
     );
   });
 
   test('cadena de una sola palabra: una ruta absoluta conserva sus comillas', () => {
-    assert.deepEqual(auditar('cmd /c "C:/Users/ana/Mis Proyectos/app/a.txt"', ALCANCE_ESPACIOS), []);
-    assert.deepEqual(auditar('cmd /c "C:/Users/ana/Mi Temp/a.log"', ALCANCE_ESPACIOS), ['temporal']);
-    assert.deepEqual(auditar('pwsh -c "C:/Users/ana/Mi Temp/a.log"', ALCANCE_ESPACIOS), ['temporal']);
+    // `cmd` vuelve a leer la linea sin las comillas extremas, asi que la ruta
+    // se parte; PowerShell recibe la linea de Windows y tambien la partida.
+    assert.deepEqual(auditar('cmd /c "C:/Users/ana/Mis Proyectos/app/a.txt"', ALCANCE_ESPACIOS), ['fuera']);
+    assert.deepEqual(auditar('cmd /c "C:/Users/ana/Mi Temp/a.log"', ALCANCE_ESPACIOS), ['fuera']);
+    assert.deepEqual(auditar('pwsh -c "C:/Users/ana/Mi Temp/a.log"', ALCANCE_ESPACIOS), ['fuera']);
   });
 
   test('rearmar el segmento sin las opciones de cmd conserva la ruta con espacios', () => {
@@ -181,7 +199,7 @@ describe('verificador r2: C5, terminal con la opcion y nada detras', () => {
     for (const command of ['bash -c', 'powershell -c', 'cmd /c', 'cmd /k', 'pwsh -Command', 'sh -c', 'zsh -c']) {
       assert.deepEqual(auditar(command), [], command);
     }
-    assert.deepEqual(auditar('cmd /d /c'), []);
+    assert.deepEqual(auditar('cmd /d /c'), ['fuera']);
     assert.deepEqual(auditar('cmd /d dir'), ['fuera']);
     assert.deepEqual(auditar('cmd /d dir').length, main('cmd /d dir'));
     assert.deepEqual(auditar('echo hola && bash -c'), []);
