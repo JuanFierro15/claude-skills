@@ -825,7 +825,7 @@ test('C5: un solo intento conserva las Rondas de hoy y muestra su implementador'
   assert.ok(filaBloque(formatearMetricasMd(recolectarMetricas(raiz)), 'solo').includes('| sonnet@high | 1 | 1 |'));
 });
 
-test('C6: Implementó toma lo que sigue al primer dos puntos, luego parUsado y luego ?', (t) => {
+test('C6: Implementó toma lo que sigue al primer dos puntos, luego parUsado y sin ninguno —', (t) => {
   const raiz = crearRaiz(t);
   escribirJson(
     path.join(raiz, 'con-dos-puntos', 'resultado.json'),

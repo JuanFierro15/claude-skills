@@ -133,7 +133,7 @@ function implementadorCompleto(datos) {
 
 // Texto despues del primer ':' del implementador; null si no queda nada.
 function textoImplementador(valor) {
-  if (valor === null) return null;
+  if (typeof valor !== 'string') return null;
   const corte = valor.indexOf(':');
   const resto = corte === -1 ? valor : valor.slice(corte + 1);
   return resto.length > 0 ? resto : null;
@@ -361,7 +361,7 @@ function celdaImplementadores(bloque) {
 
 function celdaRondas(bloque) {
   if ((bloque.intentos ?? 0) <= 1) return textoCampo(bloque.correcciones);
-  const antes = bloque.correccionesAnteriores === null ? '?' : String(bloque.correccionesAnteriores);
+  const antes = bloque.correccionesAnteriores == null ? '?' : String(bloque.correccionesAnteriores);
   return `${textoCampo(bloque.correcciones)} (${antes} antes)`;
 }
 

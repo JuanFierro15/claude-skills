@@ -56,8 +56,8 @@ function filaBloque(md, nombre) {
 }
 
 // C1: la fila completa conserva las columnas de tokens, USD y duracion.
-test('V-C1: la fila de R conserva las columnas de siempre despues de Intentos', () => {
-  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'verificador-relanzados-'));
+test('V-C1: la fila de R conserva las columnas de siempre despues de Intentos', (t) => {
+  const raiz = crearRaiz(t);
   escribirJson(
     path.join(raiz, 'R', 'resultado-intento1.json'),
     resultado({
@@ -84,12 +84,11 @@ test('V-C1: la fila de R conserva las columnas de siempre despues de Intentos', 
     '| R | APROBADO | nan/deepseek-v4-flash#high → sonnet@high | 0 (2 antes) | 2 | 1 k | 200 | 50 | 0,12 | 1 min |',
   );
   assert.ok(md.includes('| Bloque | Estado | Implementó | Rondas | Intentos | Entrada | Caché | Salida | USD | Duración |'));
-  fs.rmSync(raiz, { recursive: true, force: true });
 });
 
 // C2: valor limite, el relanzado aprobado sin correcciones validas cae en r? tras relanzar.
-test('V-C2: un relanzado sin correcciones del final va a r? tras relanzar y las dos mapas suman aprobados', () => {
-  const raiz = crearRaiz({ after() {} });
+test('V-C2: un relanzado sin correcciones del final va a r? tras relanzar y las dos mapas suman aprobados', (t) => {
+  const raiz = crearRaiz(t);
   escribirJson(
     path.join(raiz, 'R', 'resultado-intento1.json'),
     resultado({ estado: 'ESCALADO', codigo: 'NO_CONVERGE', correcciones: 2 }),
@@ -110,8 +109,8 @@ test('V-C2: un relanzado sin correcciones del final va a r? tras relanzar y las 
 });
 
 // C3: los repetidos seguidos se juntan, pero un repetido no seguido no se junta.
-test('V-C3: DeepSeek, Sonnet y DeepSeek no se juntan y las rondas suman 3 antes', () => {
-  const raiz = crearRaiz({ after() {} });
+test('V-C3: DeepSeek, Sonnet y DeepSeek no se juntan y las rondas suman 3 antes', (t) => {
+  const raiz = crearRaiz(t);
   escribirJson(
     path.join(raiz, 'R', 'resultado-intento1.json'),
     resultado({ correcciones: 2, modelos: { implementador: 'opencode:nan/deepseek-v4-flash#high' } }),
@@ -132,8 +131,8 @@ test('V-C3: DeepSeek, Sonnet y DeepSeek no se juntan y las rondas suman 3 antes'
 });
 
 // C4: correcciones negativas y no enteras de un intento anterior y del final.
-test('V-C4: correcciones negativa y decimal cuentan como invalidas', () => {
-  const raiz = crearRaiz({ after() {} });
+test('V-C4: correcciones negativa y decimal cuentan como invalidas', (t) => {
+  const raiz = crearRaiz(t);
   escribirJson(
     path.join(raiz, 'anterior-negativa', 'resultado-intento1.json'),
     resultado({ correcciones: -1 }),
@@ -163,8 +162,8 @@ test('V-C4: correcciones negativa y decimal cuentan como invalidas', () => {
 });
 
 // C6: varios dos puntos y dos puntos al final.
-test('V-C6: varios dos puntos corta en el primero y un implementador que termina en dos puntos da ?', () => {
-  const raiz = crearRaiz({ after() {} });
+test('V-C6: varios dos puntos corta en el primero y un implementador que termina en dos puntos da ?', (t) => {
+  const raiz = crearRaiz(t);
   escribirJson(
     path.join(raiz, 'varios-dos-puntos', 'resultado.json'),
     resultado({ modelos: { implementador: 'opencode:nan/modelo:extra' } }),
@@ -179,8 +178,8 @@ test('V-C6: varios dos puntos corta en el primero y un implementador que termina
 });
 
 // C7: el JSON por ciclo.mjs --json trae los campos nuevos y el orden de intentos.
-test('V-C7: --json expone correccionesAnteriores e implementadores en orden 1, 2, final', () => {
-  const raiz = crearRaiz({ after() {} });
+test('V-C7: --json expone correccionesAnteriores e implementadores en orden 1, 2, final', (t) => {
+  const raiz = crearRaiz(t);
   escribirJson(
     path.join(raiz, 'R', 'resultado-intento2.json'),
     resultado({ estado: 'ESCALADO', codigo: 'NO_CONVERGE', correcciones: 1, parUsado: 'respaldo', modelos: {} }),
@@ -207,8 +206,8 @@ test('V-C7: --json expone correccionesAnteriores e implementadores en orden 1, 2
 });
 
 // C11: --metricas no escribe ni modifica nada en la carpeta que lee.
-test('V-C11: correr --metricas no cambia ni agrega archivos en la carpeta leida', () => {
-  const raiz = crearRaiz({ after() {} });
+test('V-C11: correr --metricas no cambia ni agrega archivos en la carpeta leida', (t) => {
+  const raiz = crearRaiz(t);
   escribirJson(path.join(raiz, 'R', 'resultado-intento1.json'), resultado({ correcciones: 2 }));
   escribirJson(path.join(raiz, 'R', 'resultado.json'), resultado({ correcciones: 0 }));
   const huella = (dir) => {
