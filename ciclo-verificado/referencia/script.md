@@ -237,16 +237,23 @@ Límites:
   `-ec`); en PowerShell, tras `-c` o `-command` (también con `/` y con
   `:valor` pegado) se prueban los valores unidos con espacios y la línea de
   Windows; en `cmd`, tras `/c`, `//c`, `/k` o `//k` se prueban la línea de
-  Windows y esa línea sin sus comillas extremas. Una terminal en cualquier
+  Windows y esa línea sin sus comillas extremas. Las cadenas de `cmd` y de
+  PowerShell se leen además como POSIX: un `bash` de Git Bash lanzado desde
+  `cmd` o PowerShell recibe su línea de comando con las comillas simples
+  intactas, así que `cmd /c "bash -c 'cat ../../x'"` se analiza también con el
+  lector de bash (basta con que una lectura salga). Una terminal en cualquier
   posición del segmento abre sus cadenas, aunque sea un argumento o una ruta
-  (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede haber avisos de más;
+  (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede haber avisos de más. Las
+  opciones de cadena se abren una sola vez por segmento, aunque haya varias
+  terminales de la misma familia antes;
 - cada cadena interna se revisa contra todas las carpetas que juntaron los
   `cd` anteriores del comando de afuera, además de la base de siempre, y se
   vuelve a analizar en busca de otras terminales;
 - el análisis siempre termina y, ante la duda, informa: guarda lo ya
-  analizado en la misma llamada, corta a los 6 niveles y a las 64 cadenas
-  distintas, y si el lector no puede leer el texto (comillas sin cerrar,
-  heredoc sin su delimitador) informa solo si el texto nombra una terminal;
+  analizado y las cadenas ya revisadas en la misma llamada, corta a los 6
+  niveles y a las 64 cadenas distintas, y si el lector no puede leer el texto
+  (comillas sin cerrar, heredoc sin su delimitador) informa solo si el texto
+  nombra una terminal;
 - el `/c` de `cmd` (y `/k`, junto con las opciones `/x` o `//x` que las
   preceden) se exime solo cuando `cmd`, `cmd.exe` o una ruta absoluta que
   termina en `cmd.exe` es el comando del segmento, es decir, su primera

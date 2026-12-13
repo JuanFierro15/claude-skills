@@ -433,7 +433,9 @@ function comandoSaleDelRepo(comando, alcance, base) {
 // interna se construye desde los valores de las palabras que esa terminal
 // recibe y se analiza como un comando suelto: rutas fuera del alcance y, otra
 // vez, terminales anidadas. Se lee cada dialecto con sus comillas, escapes,
-// separadores, redirecciones y heredocs. Ante cualquier duda (lector que no
+// separadores, redirecciones y heredocs. Las cadenas de `cmd` y PowerShell se
+// leen ademas como POSIX: un `bash` de Git Bash lanzado desde ahi recibe sus
+// comillas simples intactas. Ante cualquier duda (lector que no
 // puede leer el texto, demasiada profundidad o demasiadas cadenas) se informa.
 // Queda fuera `-EncodedCommand` de PowerShell, el codigo de un interprete
 // (`node -e`, `python -c`), un script por archivo (`bash script.sh`) y las
@@ -915,40 +917,60 @@ function lineaDeWindows(valores) {
   return valores.map(valorParaLineaDeWindows).join(' ');
 }
 
-// Cadenas internas que abre la terminal de `palabras[indice]`, construidas
-// desde los valores de las palabras ya leidas (nunca rearmando el texto).
-function cadenasDeTerminal(palabras, indice, terminal) {
+// Familia de una terminal: la de su dialecto. Las terminales de la misma
+// familia comparten sus opciones de cadena.
+function familiaDeTerminal(terminal) {
+  return dialectoDeTerminal(terminal);
+}
+
+// Cadenas que abre la opcion de cadena de `palabras[indice]` para la familia
+// `familia`, si esa palabra es una opcion de la familia. Cada opcion se abre
+// una sola vez, aunque antes hayan pasado varias terminales de la familia.
+function cadenasDeOpcion(palabras, indice, familia) {
+  const palabra = palabras[indice];
   const cadenas = [];
-  if (terminal === 'cmd') {
-    for (let j = indice + 1; j < palabras.length; j += 1) {
-      if (!RE_OPCION_CMD_CON_C.test(palabras[j].valor)) continue;
-      const valores = palabras.slice(j + 1).map((palabra) => palabra.valor);
-      if (valores.length === 0) continue;
-      const linea = lineaDeWindows(valores);
-      cadenas.push(linea);
-      if (linea.startsWith('"') && linea.endsWith('"')) cadenas.push(linea.slice(1, -1));
-    }
+  if (familia === DIALECTO_CMD) {
+    if (!RE_OPCION_CMD_CON_C.test(palabra.valor)) return cadenas;
+    const valores = palabras.slice(indice + 1).map((otra) => otra.valor);
+    if (valores.length === 0) return cadenas;
+    const linea = lineaDeWindows(valores);
+    cadenas.push(linea);
+    if (linea.startsWith('"') && linea.endsWith('"')) cadenas.push(linea.slice(1, -1));
     return cadenas;
   }
-  if (terminal === 'powershell' || terminal === 'pwsh') {
-    for (let j = indice + 1; j < palabras.length; j += 1) {
-      const opcion = RE_OPCION_POWERSHELL_CON_C.exec(palabras[j].valor);
-      if (opcion === null) continue;
-      const valores = [];
-      if (opcion[1] !== undefined) valores.push(opcion[1]);
-      for (let k = j + 1; k < palabras.length; k += 1) valores.push(palabras[k].valor);
-      if (valores.length === 0) continue;
-      cadenas.push(valores.join(' '));
-      cadenas.push(lineaDeWindows(valores));
-    }
+  if (familia === DIALECTO_POWERSHELL) {
+    const opcion = RE_OPCION_POWERSHELL_CON_C.exec(palabra.valor);
+    if (opcion === null) return cadenas;
+    const valores = [];
+    if (opcion[1] !== undefined) valores.push(opcion[1]);
+    for (let k = indice + 1; k < palabras.length; k += 1) valores.push(palabras[k].valor);
+    if (valores.length === 0) return cadenas;
+    cadenas.push(valores.join(' '));
+    cadenas.push(lineaDeWindows(valores));
     return cadenas;
   }
-  for (let j = indice + 1; j < palabras.length; j += 1) {
-    if (RE_OPCION_POSIX_CON_C.test(palabras[j].valor) && palabras[j + 1] !== undefined) {
-      cadenas.push(palabras[j + 1].valor);
-    }
+  if (RE_OPCION_POSIX_CON_C.test(palabra.valor) && palabras[indice + 1] !== undefined) {
+    cadenas.push(palabras[indice + 1].valor);
   }
   return cadenas;
+}
+
+// Nombre de la terminal de una palabra, si lo es.
+function terminalDePalabra(palabra) {
+  for (const forma of [palabra.valor, palabra.crudo]) {
+    const nombre = nombreDeTerminalDeTexto(forma);
+    if (TERMINALES_ANIDADAS.has(nombre)) return nombre;
+  }
+  return null;
+}
+
+// Dialectos con que se lee una cadena: el de la terminal y, si es de Windows
+// (`cmd` o PowerShell), tambien POSIX. Un `bash` de Git Bash lanzado desde
+// `cmd` o PowerShell recibe su linea de comando con las comillas simples
+// intactas, asi que la cadena tambien se lee como POSIX: basta con que una
+// lectura salga.
+function dialectosDeCadena(dialectoHijo) {
+  return dialectoHijo === DIALECTO_POSIX ? [DIALECTO_POSIX] : [dialectoHijo, DIALECTO_POSIX];
 }
 
 // Base acumulada de un segmento: un `cd` que sale no se informa aqui (ya lo
@@ -982,7 +1004,9 @@ function claveDeAnalisis(dialecto, texto, bases) {
 
 // Recorre los segmentos de un texto, acumula las bases de los `cd` y analiza
 // cada cadena interna contra todas las bases juntadas hasta su segmento. No
-// salta palabras: toda palabra con nombre de terminal abre sus candidatas.
+// salta palabras: toda palabra con nombre de terminal habilita las opciones de
+// su familia y cada opcion abre sus cadenas una sola vez. Las cadenas ya
+// revisadas en la misma llamada se saltan enteras.
 function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
   if (profundidad > MAX_PROFUNDIDAD_ANIDADA) return true;
   const clave = claveDeAnalisis(dialecto, texto, bases);
@@ -995,37 +1019,44 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
   }
   let basesActuales = bases;
   for (const segmento of leido.segmentos) {
+    // Familias de terminal ya vistas en el segmento: una opcion de cadena que
+    // las sigue se abre una sola vez, no una vez por cada terminal.
+    const dialectosHijos = new Set();
     for (let i = 0; i < segmento.palabras.length; i += 1) {
       const palabra = segmento.palabras[i];
-      let terminal = null;
-      for (const forma of [palabra.valor, palabra.crudo]) {
-        const nombre = nombreDeTerminalDeTexto(forma);
-        if (TERMINALES_ANIDADAS.has(nombre)) {
-          terminal = nombre;
-          break;
-        }
+      const terminal = terminalDePalabra(palabra);
+      if (terminal !== null) {
+        dialectosHijos.add(familiaDeTerminal(terminal));
+        continue;
       }
-      if (terminal === null) continue;
-      const dialectoHijo = dialectoDeTerminal(terminal);
-      for (const cadena of cadenasDeTerminal(segmento.palabras, i, terminal)) {
-        const claveCadena = claveDeAnalisis(dialectoHijo, cadena, basesActuales);
-        if (!estado.memo.has(claveCadena)) {
-          estado.cadenas += 1;
-          if (estado.cadenas > MAX_CADENAS_ANIDADAS) {
-            estado.memo.set(clave, true);
-            return true;
+      for (const dialectoHijo of dialectosHijos) {
+        for (const cadena of cadenasDeOpcion(segmento.palabras, i, dialectoHijo)) {
+          estado.candidatas += 1;
+          for (const dialectoLectura of dialectosDeCadena(dialectoHijo)) {
+            const claveCadena = claveDeAnalisis(dialectoLectura, cadena, basesActuales);
+            // Mismo dialecto, texto y bases: ya se reviso en esta llamada.
+            if (estado.revisadas.has(claveCadena)) continue;
+            estado.revisadas.add(claveCadena);
+            estado.revisiones += 1;
+            if (!estado.memo.has(claveCadena)) {
+              estado.cadenas += 1;
+              if (estado.cadenas > MAX_CADENAS_ANIDADAS) {
+                estado.memo.set(clave, true);
+                return true;
+              }
+            }
+            const neutralizada = neutralizarOpcionesDeCmd(cadena, dialectoLectura);
+            for (const baseActual of basesActuales) {
+              if (comandoSaleDelRepo(neutralizada, alcance, baseActual)) {
+                estado.memo.set(clave, true);
+                return true;
+              }
+            }
+            if (analizarCadenas(cadena, dialectoLectura, basesActuales, alcance, estado, profundidad + 1)) {
+              estado.memo.set(clave, true);
+              return true;
+            }
           }
-        }
-        const neutralizada = neutralizarOpcionesDeCmd(cadena, dialectoHijo);
-        for (const baseActual of basesActuales) {
-          if (comandoSaleDelRepo(neutralizada, alcance, baseActual)) {
-            estado.memo.set(clave, true);
-            return true;
-          }
-        }
-        if (analizarCadenas(cadena, dialectoHijo, basesActuales, alcance, estado, profundidad + 1)) {
-          estado.memo.set(clave, true);
-          return true;
         }
       }
     }
@@ -1035,17 +1066,31 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
   return false;
 }
 
+// Revisiones de la ultima auditoria anidada: cuantas candidatas se abrieron y
+// cuantas se neutralizaron y revisaron de verdad (las que no estaban ya
+// revisadas en la llamada). Lo usan las pruebas de C7 para comprobar que no se
+// repite el trabajo. Es informacion de las pruebas: no cambia el resultado.
+let ultimasCuentasAnidadas = { candidatas: 0, revisiones: 0 };
+
+export function cuentasDeUltimaAuditoriaAnidada() {
+  return { ...ultimasCuentasAnidadas };
+}
+
 // Analiza las cadenas internas del comando. El memo y el conteo de cadenas son
 // por llamada de nivel superior: dos auditorias seguidas no se contaminan.
 function analisisAnidado(comando, alcance, base) {
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
   const bases = typeof base === 'string' && base.length > 0 ? [base] : [];
   if (bases.length === 0) return false;
-  const estado = { memo: new Map(), cadenas: 0 };
+  const estado = { memo: new Map(), cadenas: 0, revisadas: new Set(), candidatas: 0, revisiones: 0 };
+  ultimasCuentasAnidadas = { candidatas: 0, revisiones: 0 };
   try {
-    return analizarCadenas(comando, DIALECTO_POSIX, bases, alcance, estado, 0);
+    const resultado = analizarCadenas(comando, DIALECTO_POSIX, bases, alcance, estado, 0);
+    ultimasCuentasAnidadas = { candidatas: estado.candidatas, revisiones: estado.revisiones };
+    return resultado;
   } catch {
     // Ante la duda, informa: ninguna excepcion sale del analisis anidado.
+    ultimasCuentasAnidadas = { candidatas: estado.candidatas, revisiones: estado.revisiones };
     return true;
   }
 }

@@ -138,8 +138,7 @@ describe('verificador p2: C3, la cadena interna usa la misma base', () => {
 describe('verificador p2: C4, anidado en varios niveles', () => {
   test('dos y tres niveles se informan', () => {
     assert.deepEqual(clases('bash -c "sh -c \'cat ../../profundo.txt\'"'), ['fuera']);
-    // La cadena de `cmd` se lee como `cmd`: bash recibe la cadena entre
-    // comillas dobles, que es la que `cmd` no trata como literal.
+    assert.deepEqual(clases('cmd /c "bash -c \'cat ../../profundo.txt\'"'), ['fuera']);
     assert.deepEqual(clases('cmd /c bash -c "cat ../../profundo.txt"'), ['fuera']);
     assert.deepEqual(clases('bash -c "sh -c \'bash -c \\"cat ../../profundo.txt\\"\'"'), ['fuera']);
   });

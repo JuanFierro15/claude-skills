@@ -45,6 +45,7 @@ import {
   validarVeredictoParcial,
 } from './ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
+import { cuentasDeUltimaAuditoriaAnidada } from './lib/auditoria.mjs';
 
 const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_SKILL = path.resolve(DIR_SCRIPTS, '..');
@@ -7918,9 +7919,43 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
 
   test('C4: las cadenas anidadas se analizan en todos los niveles', () => {
     unicoFuera('bash -c "sh -c \'cat ../../x\'"');
-    // La cadena de `cmd` se lee como `cmd`: bash recibe entre comillas dobles
-    // la cadena que `cmd` vuelve a partir.
+    unicoFuera('cmd /c "bash -c \'cat ../../x\'"');
+    // Con comillas dobles, `cmd` las vuelve a partir; la lectura POSIX de la
+    // cadena tambien encuentra el `bash` de adentro.
     unicoFuera('cmd /c bash -c "cat ../../x"');
+  });
+
+  test('C1: las cadenas de cmd y PowerShell tambien se leen como POSIX', () => {
+    for (const command of [
+      'cmd /c "bash -c \'cat ../../x\'"',
+      'cmd /c "bash -c \'cat C:/secreto.txt\'"',
+      'cmd /c "sh -lc \'cat C:/secreto.txt\'"',
+      'cmd //c "bash -c \'cat C:/secreto.txt\'"',
+      'cmd /c "bash -c \'cat ../../profundo.txt\'"',
+      'powershell -c "bash -c \'cat C:/secreto.txt\'"',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of ['cmd /c "bash -c \'ls\'"', 'cmd /c "bash -c \'cat ./a.txt\'"']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('C7: el analisis no repite el trabajo de cada terminal', () => {
+    // En 300 terminales solo hay dos cadenas distintas (`bash` y `ls`): cada
+    // opcion de cadena se abre una vez (300 candidatas, no 300*150) y cada
+    // cadena distinta se revisa una sola vez.
+    assert.deepEqual(accesos(`${'bash -c '.repeat(300)}ls`), []);
+    const { candidatas, revisiones } = cuentasDeUltimaAuditoriaAnidada();
+    assert.ok(candidatas <= 304, `candidatas: ${candidatas}`);
+    assert.ok(revisiones <= 4, `revisiones: ${revisiones}`);
+    for (const repeticiones of [300, 2000]) {
+      const command = `${'bash -c '.repeat(repeticiones)}ls`;
+      const inicio = Date.now();
+      assert.deepEqual(accesos(command), []);
+      const duracion = Date.now() - inicio;
+      assert.ok(duracion < 200, `${repeticiones} terminales tardaron ${duracion} ms`);
+    }
   });
 
   test('C5: la cadena interna con un temporal sale como temporal, igual que suelta', () => {
