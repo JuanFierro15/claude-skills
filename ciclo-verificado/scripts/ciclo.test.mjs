@@ -8813,9 +8813,97 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     const barra = '\\';
     const salto = '\n';
     unicoFuera(`bash -c ${barra}${salto}  "cat C:/secreto.txt"`);
-    assert.deepEqual(accesos(`bash -c ${barra}${salto}  "ls"`), []);
+    // Ronda 4: la `\` con salto de linea ya no se salta; el lector devuelve
+    // error y, ante la duda, informa (antes daba []).
+    unicoFuera(`bash -c ${barra}${salto}  "ls"`);
     unicoFuera('echo {#}; bash -c "cat C:/secreto.txt"');
     assert.deepEqual(accesos('echo {#}; bash -c "ls"'), []);
+  });
+
+  test('r4 C1: la continuacion de linea informa en cualquier posicion', () => {
+    const barra = '\\';
+    const salto = '\n';
+    for (const command of [
+      `echo {${barra}${salto}#}; bash -c "cat C:/secreto.txt"`,
+      `echo }${barra}${salto}#; bash -c "cat C:/secreto.txt"`,
+      `bash -c 2> ${barra}${salto}  /dev/null "cat C:/secreto.txt"`,
+      `bash -c 2>${barra}${salto}&1 "cat C:/secreto.txt"`,
+      `bash -c 2${barra}${salto}>/dev/null "cat C:/secreto.txt"`,
+      `bash -c ${barra}${salto}  "cat C:/secreto.txt"`,
+      `bash -c "ls ${barra}${salto}  a.txt"`,
+      // Dentro de comillas dobles el lector tampoco modela la continuacion:
+      // el texto no se puede leer y el comando nombra una terminal.
+      `echo "a ${barra}${salto} b" ; bash -c "ls"`,
+    ]) {
+      unicoFuera(command);
+    }
+    // Un comando que no nombra ninguna terminal no cambia.
+    assert.deepEqual(accesos(`node --test ${barra}${salto}  a.mjs`), []);
+  });
+
+  test('r4 C2: cada forma de redireccion se reconoce o informa', () => {
+    for (const command of [
+      'bash -c >|/dev/null "cat C:/secreto.txt"',
+      'bash -c >| salida.log "cat C:/secreto.txt"',
+      'bash -c <&- "cat C:/secreto.txt"',
+      'bash -c <&0 "cat C:/secreto.txt"',
+      'cmd //c 0<&1 "type C:/secreto.txt"',
+      'bash -c > | "cat C:/secreto.txt"',
+      // `&>` y `&>>` no separan el segmento: la cadena sigue en el segmento
+      // de la terminal.
+      'bash -c &>salida.log "cat C:/secreto.txt"',
+      'bash -c &>>salida.log "cat C:/secreto.txt"',
+      // `>&-` no lleva destino: la palabra siguiente sigue siendo la cadena.
+      'bash -c 2>&- "cat ../../x"',
+      // `<&-` tampoco: lo que sigue pegado no es su destino y la cadena se ve.
+      'bash -c <&-../../x',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      'bash -c >|salida.log "ls"',
+      'bash -c <&- "ls"',
+      'bash -c 2>&1 "ls"',
+      'bash -c &>>salida.log "ls"',
+      'bash -c 2>/dev/null "ls"',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('r4 C3: una cadena interna ilegible informa aunque no nombre una terminal', () => {
+    unicoFuera('bash -c "ls \\\\\n  a.txt"');
+    assert.deepEqual(accesos('bash -c "ls a.txt"'), []);
+  });
+
+  test('r4 C4: la sintaxis que el tokenizador de main no modela informa', () => {
+    for (const command of [
+      "bash -c \"# don't\ncd && cat 'secreto.txt'\"",
+      "bash -c 'echo \"\\\"\"; cd; cat \"secreto.txt\"'",
+      "bash -c \"# don't\ncp --target-directory=C:/otra 'a.txt'\"",
+      "bash -c 'echo \"\\\"\"; cp \"--target-directory=C:/otra\" \"a.txt\"'",
+      "bash -c 'echo \"\\\"\"; git \"-CC:/otra\" status'",
+      "bash -c 'echo \"\\\"\"; git -C \"D:otro\" status'",
+      'bash -c "ls # nada"',
+      // Un heredoc dentro de la cadena informa aunque su cuerpo no nombre
+      // ninguna ruta.
+      'bash -c "cat <<EOF\nhola\nEOF"',
+      // Una `\` seguida de comilla simple tambien informa.
+      'bash -c "echo \\\'x\\\'"',
+    ]) {
+      unicoFuera(command);
+    }
+    unicoFuera("bash -c 'echo \"\\\"\"; cd ..; cat \"../secreto.txt\"'", { workdir: `${REPO}/sub` });
+    unicoFuera("bash -c 'echo \"\\\"\"; cd ..; cd ..; ls \"a\"'", { workdir: `${REPO}/sub` });
+    // Sin `\"`, comentarios ni heredocs, la cadena se lee como siempre.
+    for (const command of [
+      'bash -c "echo \\"hola\\""',
+      'bash -c "ls"',
+      'bash -c "cat a.txt"',
+      'bash -c "echo \'hola\'"',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
   });
 
   test('C3: el destino de una redireccion no es la cadena de la terminal', () => {

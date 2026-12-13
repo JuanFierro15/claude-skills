@@ -482,13 +482,27 @@ function esEspacioDeTexto(caracter) {
   return caracter === ' ' || caracter === '\t';
 }
 
+// Fin de una duplicacion de descriptor (`>&N`, `<&N`, `>&-`, `<&-`): consume
+// los digitos o el `-`. Devuelve `desde` si no hay ninguno (el `&` forma parte
+// del operador y lo que sigue es la palabra del destino).
+function finDeDuplicacion(texto, desde) {
+  let m = desde;
+  while (m < texto.length && texto[m] >= '0' && texto[m] <= '9') m += 1;
+  if (m > desde) return m;
+  if (texto[desde] === '-') return desde + 1;
+  return desde;
+}
+
 // Lee la redireccion que empieza en `posicion`, si la hay. Devuelve el fin del
 // operador, si la palabra que sigue es su destino y, en POSIX, si abre un
-// heredoc. `2>&1` y `>&2` no llevan destino.
+// heredoc. Reconoce `>`, `>>`, `>|`, `<`, `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`,
+// `&>` y `&>>`, con descriptor numerico opcional delante. `>&N`, `<&N`, `>&-`
+// y `<&-` no llevan destino aparte.
 function leerRedireccion(texto, posicion, dialecto) {
   let i = posicion;
   if (dialecto === DIALECTO_POSIX && texto[i] === '&' && texto[i + 1] === '>') {
     i += 2;
+    if (texto[i] === '>') i += 1;
     return { fin: i, destino: true };
   }
   if (dialecto === DIALECTO_POWERSHELL && texto[i] === '*') i += 1;
@@ -498,15 +512,16 @@ function leerRedireccion(texto, posicion, dialecto) {
   if (operador === '>') {
     let j = i + 1;
     if (texto[j] === '>') j += 1;
+    if (texto[j] === '|') return { fin: j + 1, destino: true };
     if (texto[j] === '&') {
-      let k = j + 1;
-      while (k < texto.length && texto[k] >= '0' && texto[k] <= '9') k += 1;
+      const k = finDeDuplicacion(texto, j + 1);
       if (k > j + 1) return { fin: k, destino: false };
       return { fin: j + 1, destino: true };
     }
     return { fin: j, destino: true };
   }
-  // `<`: `<<<` entrega una palabra y `<<`/`<<-` abren un heredoc.
+  // `<`: `<<<` entrega una palabra, `<<`/`<<-` abren un heredoc y `<&` no lleva
+  // destino (`<&N`, `<&-`).
   let j = i + 1;
   if (texto[j] === '<') {
     j += 1;
@@ -515,6 +530,11 @@ function leerRedireccion(texto, posicion, dialecto) {
     return { fin: j, destino: false, heredoc: true, quitarTabs: false };
   }
   if (texto[j] === '>') j += 1;
+  if (texto[j] === '&') {
+    const k = finDeDuplicacion(texto, j + 1);
+    if (k > j + 1) return { fin: k, destino: false };
+    return { fin: j + 1, destino: true };
+  }
   return { fin: j, destino: true };
 }
 
@@ -597,12 +617,11 @@ function leerSegmentos(texto, dialecto) {
             if (c === '\\') {
               const siguiente = texto[k + 1];
               if (siguiente === undefined) return null;
+              // Ante la duda, informa: una `\` seguida de salto de linea no se
+              // modela ni dentro de comillas dobles.
+              if (siguiente === '\n' || siguiente === '\r') return null;
               if (siguiente === '"' || siguiente === '\\' || siguiente === '$' || siguiente === '\u0060') {
                 valor += siguiente;
-                k += 2;
-                continue;
-              }
-              if (siguiente === '\n') {
                 k += 2;
                 continue;
               }
@@ -625,7 +644,10 @@ function leerSegmentos(texto, dialecto) {
         if (caracter === '\\') {
           const siguiente = texto[j + 1];
           if (siguiente === undefined) return null;
-          if (siguiente !== '\n') valor += siguiente;
+          // Una `\` seguida de salto de linea fuera de comillas simples no se
+          // modela: el lector no puede leer el texto.
+          if (siguiente === '\n' || siguiente === '\r') return null;
+          valor += siguiente;
           j += 2;
           continue;
         }
@@ -747,22 +769,29 @@ function leerSegmentos(texto, dialecto) {
         continue;
       }
     }
-    // Una `\` seguida de salto de linea fuera de comillas no es nada: ni
-    // palabra ni separador.
-    if (esPosix && caracter === '\\' && texto[i + 1] === '\n') {
-      i += 2;
-      continue;
-    }
+    // Una `\` seguida de salto de linea fuera de comillas simples no se modela:
+    // el lector no puede cerrar la palabra y el texto devuelve error.
     const redireccion = leerRedireccion(texto, i, dialecto);
     if (redireccion !== null) {
       i = redireccion.fin;
       const objetivo = saltarEspacios(i);
       const hayPalabra =
         objetivo < texto.length && texto[objetivo] !== '\n' && texto[objetivo] !== '\r';
-      if (hayPalabra) {
+      if (redireccion.destino) {
+        // Ante la duda, informa: una redireccion sin destino no se modela.
+        if (!hayPalabra) return { error: true };
+        const palabra = leerPalabra(objetivo);
+        if (palabra === null || palabra.fin === objetivo) return { error: true };
+        palabra.esDestinoDeRedireccion = true;
+        palabras.push(palabra);
+        i = palabra.fin;
+        if (redireccion.heredoc) {
+          heredocs.push({ delimitador: palabra.valor, quitarTabs: Boolean(redireccion.quitarTabs) });
+        }
+      } else if (hayPalabra) {
         const palabra = leerPalabra(objetivo);
         if (palabra === null) return { error: true };
-        palabra.esDestinoDeRedireccion = Boolean(redireccion.destino);
+        palabra.esDestinoDeRedireccion = false;
         palabras.push(palabra);
         i = palabra.fin;
         if (redireccion.heredoc) {
@@ -1011,12 +1040,41 @@ function comillasMezcladasParecenRuta(valor) {
   return valor.includes("'") && valor.includes('"') && /[\\/]/.test(valor);
 }
 
+// Sintaxis que el tokenizador de `main` no modela dentro de una cadena interna:
+// una `\` seguida de comilla (`\"`, `\'`), un comentario `#` con la regla del
+// lector POSIX o un heredoc (`<<` o `<<-`, no `<<<`). Ante la duda, informa:
+// la cadena se informa sin seguir sus `cd` ni sus opciones.
+function cadenaConSintaxisOpaca(texto) {
+  let comilla = null;
+  for (let i = 0; i < texto.length; i += 1) {
+    const caracter = texto[i];
+    if (caracter === '\\') {
+      const siguiente = texto[i + 1];
+      if (siguiente === '"' || siguiente === "'") return true;
+      i += 1;
+      continue;
+    }
+    if (comilla !== null) {
+      if (caracter === comilla) comilla = null;
+      continue;
+    }
+    if (caracter === '"' || caracter === "'") {
+      comilla = caracter;
+      continue;
+    }
+    if (caracter === '#' && (i === 0 || ' \t\r\n;&|()'.includes(texto[i - 1]))) return true;
+    if (caracter === '<' && texto[i + 1] === '<' && texto[i + 2] !== '<') return true;
+  }
+  return false;
+}
+
 // Revisa palabra por palabra el texto de una cadena interna con los valores
 // del lector (los destinos de redireccion incluidos), contra las bases de su
-// segmento. Se suma a la revision de `comandoSaleDelRepo` sobre la cadena.
+// segmento. Se suma a la revision de `comandoSaleDelRepo` sobre la cadena. Una
+// cadena que el lector no puede leer informa siempre: ante la duda, informa.
 function cadenaConRutaFuera(cadena, dialecto, bases, alcance) {
   const leido = leerSegmentos(cadena, dialecto);
-  if (leido.error) return false;
+  if (leido.error) return true;
   for (const segmento of leido.segmentos) {
     for (const palabra of segmento.palabras) {
       const valor = palabra.valor;
@@ -1056,6 +1114,12 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
       // suya para las siguientes.
       const terminal = terminalDePalabra(palabra);
       for (const dialectoHijo of dialectosHijos) {
+        // Las cadenas de una familia POSIX (`bash -c`) se abren al leer el
+        // texto como POSIX. Cuando el texto se lee como `cmd` o PowerShell,
+        // sus comillas simples no son comillas y el valor siguiente se parte
+        // en pedazos: la misma lectura POSIX, que siempre se hace, ya abre la
+        // opcion con sus palabras enteras.
+        if (dialectoHijo === DIALECTO_POSIX && dialecto !== DIALECTO_POSIX) continue;
         for (const cadena of cadenasDeOpcion(segmento.palabras, i, dialectoHijo)) {
           estado.candidatas += 1;
           for (const dialectoLectura of dialectosDeCadena(dialectoHijo)) {
@@ -1064,6 +1128,13 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
             if (estado.revisadas.has(claveCadena)) continue;
             estado.revisadas.add(claveCadena);
             estado.revisiones += 1;
+            // Ante la duda, informa: una cadena interna con sintaxis que el
+            // tokenizador de `main` no modela (barra antes de comilla,
+            // comentario o heredoc) informa sin seguir sus `cd` ni opciones.
+            if (dialectoLectura === DIALECTO_POSIX && cadenaConSintaxisOpaca(cadena)) {
+              estado.memo.set(clave, true);
+              return true;
+            }
             if (!estado.memo.has(claveCadena)) {
               estado.cadenas += 1;
               if (estado.cadenas > MAX_CADENAS_ANIDADAS) {

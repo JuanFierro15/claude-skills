@@ -261,14 +261,21 @@ Límites:
   `-command` (también con `/` y con `:valor` pegado) se prueban los valores que
   no son destinos unidos con espacios y la línea de Windows; en `cmd`, tras
   `/c`, `//c`, `/k` o `//k` se prueban la línea de Windows y esa línea sin sus
-  comillas extremas, sin los destinos de redirección. Una `\` seguida de salto
-  de línea fuera de comillas no cuenta, y un `#` abre comentario solo al
-  principio del texto o después de espacio, tabulador, salto de línea, `;`,
-  `&`, `|`, `(` o `)`; después de `{` o `}` es parte de la palabra. Las
-  cadenas de `cmd` y de PowerShell se leen además como POSIX: un `bash` de Git
-  Bash lanzado desde `cmd` o PowerShell recibe su línea de comando con las
-  comillas simples intactas, así que `cmd /c "bash -c 'cat ../../x'"` se
-  analiza también con el lector de bash (basta con que una lectura salga). Una
+  comillas extremas, sin los destinos de redirección. Las redirecciones se
+  reconocen con descriptor numérico opcional delante: `>`, `>>`, `>|`, `<`,
+  `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`, `&>` y `&>>`; `>&N`, `<&N`, `>&-` y
+  `<&-` no llevan destino aparte. Una `\` seguida de salto de línea fuera de
+  comillas simples y del cuerpo de un heredoc, y una redirección sin destino,
+  hacen que el lector no pueda leer el texto: ante la duda, se informa. Un `#`
+  abre comentario solo al principio del texto o después de espacio, tabulador,
+  salto de línea, `;`, `&`, `|`, `(` o `)`; después de `{` o `}` es parte de la
+  palabra. Las cadenas de `cmd` y de PowerShell se leen además como POSIX: un
+  `bash` de Git Bash lanzado desde `cmd` o PowerShell recibe su línea de
+  comando con las comillas simples intactas, así que `cmd /c "bash -c 'cat
+  ../../x'"` se analiza también con el lector de bash (basta con que una
+  lectura salga); una opción de cadena de bash-family se abre en la lectura
+  POSIX de la cadena, porque en la de `cmd` o PowerShell sus comillas simples
+  no son comillas y el valor se parte en pedazos. Una
   terminal en cualquier posición del segmento abre sus cadenas, aunque sea un
   argumento o una ruta (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede
   haber avisos de más. Una palabra que es a la vez opción de cadena y nombre
@@ -280,12 +287,18 @@ Límites:
   revisa palabra por palabra con los valores del lector (los destinos de
   redirección incluidos; una palabra con comillas simples y dobles a la vez
   que parece ruta se informa) y se vuelve a analizar en busca de otras
-  terminales;
+  terminales. Una cadena interna con sintaxis que el tokenizador de `main` no
+  modela —una `\` seguida de `"` o de `'`, un comentario `#` con la regla de
+  arriba o un heredoc (`<<` o `<<-`)— informa `fuera` sin intentar seguir sus
+  `cd` ni sus opciones: es la parte "ante la duda, informa". Una cadena que el
+  lector no puede leer también informa, nombre o no una terminal;
 - el análisis siempre termina y, ante la duda, informa: guarda lo ya
   analizado y las cadenas ya revisadas en la misma llamada, corta a los 6
   niveles y a las 64 cadenas distintas, y si el lector no puede leer el texto
-  (comillas sin cerrar, heredoc sin su delimitador) informa solo si el texto
-  nombra una terminal;
+  (comillas sin cerrar, heredoc sin su delimitador, una `\` con salto de
+  línea, una redirección sin destino) informa: una cadena interna informa
+  siempre, y el texto del comando informa si nombra una terminal. Por eso hay
+  avisos de más en comandos raros pero legítimos;
 - `cmd /c` se sigue leyendo como la raíz de la unidad `C:`, igual que en
   `main`: no hay exención que lo tape, así que `cmd /c dir` da `fuera`.
   Arreglar eso queda para la issue #42;

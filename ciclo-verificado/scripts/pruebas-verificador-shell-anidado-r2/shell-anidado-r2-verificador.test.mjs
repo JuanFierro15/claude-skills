@@ -192,6 +192,13 @@ describe('verificador r2: C3, una palabra con espacios vuelve entre comillas', (
       auditar('"C:/Users/ana/Mis Proyectos/app/cmd.exe" /c "type ..\\..\\x.txt"', ALCANCE_ESPACIOS),
       ['fuera'],
     );
+    // El hermano con `//c` no corta en `comandoSaleDelRepo` por el `/c`: pasa
+    // por el analisis anidado y conserva la ruta con espacios de `cmd.exe`.
+    assert.deepEqual(auditar('"C:/Users/ana/Mis Proyectos/app/cmd.exe" //c dir', ALCANCE_ESPACIOS), []);
+    assert.deepEqual(
+      auditar('"C:/Users/ana/Mis Proyectos/app/cmd.exe" //c "type ..\\..\\x.txt"', ALCANCE_ESPACIOS),
+      ['fuera'],
+    );
   });
 
   test('el cmd /c de la cadena interna se lee como en main', () => {

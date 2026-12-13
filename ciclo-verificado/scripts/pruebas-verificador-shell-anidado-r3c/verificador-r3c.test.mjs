@@ -44,13 +44,18 @@ describe('r3c: criterios exactos', () => {
     unicoFuera('pwsh -c cd > salida.log');
     unicoFuera('cmd /c 2>/dev/null "type C:/secreto.txt"');
     unicoFuera('cmd /c > salida.log "del C:/secreto.txt"');
+    // Hermanos con `//c`: no cortan en `comandoSaleDelRepo` por el `/c` y
+    // pasan por el analisis anidado.
+    unicoFuera('cmd //c 2>/dev/null "type C:/secreto.txt"');
+    unicoFuera('cmd //c > salida.log "del C:/secreto.txt"');
     unicoFuera('pwsh -c:"Copy-Item C:/secreto.txt tools/bash"');
   });
 
   test('C3: casos [] exactos del criterio', () => {
     const barra = '\\';
     const salto = '\n';
-    esNada(`bash -c ${barra}${salto}  "ls"`);
+    // Ronda 4: la continuacion de linea ya no se salta; ante la duda, informa.
+    unicoFuera(`bash -c ${barra}${salto}  "ls"`);
     esNada('echo {#}; bash -c "ls"');
     esNada('bash -c 2>/dev/null "ls"');
   });
@@ -61,6 +66,8 @@ describe('r3c: criterios exactos', () => {
       'bash -c "# don\'t\ncat \'C:/secreto.txt\'"',
       "bash -c \"cat <<'EOF'\nit's\nEOF\ncat 'C:/secreto.txt'\"",
       'cmd /c "bash -c \'echo \\\\\\"; cat \\"C:/secreto.txt\\"\'"',
+      // Hermano con `//c`, que pasa por el analisis anidado.
+      'cmd //c "bash -c \'echo \\\\\\"; cat \\"C:/secreto.txt\\"\'"',
     ]) {
       unicoFuera(command);
     }

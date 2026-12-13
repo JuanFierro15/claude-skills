@@ -534,7 +534,11 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   Una terminal en cualquier posición abre cadenas (aunque sea un argumento o
   una ruta), así que puede haber avisos de más. Ante la duda informa: un
   lector que no puede leer el texto, más de 6 niveles de terminales o más de
-  64 cadenas distintas dan un aviso. `cmd /c` se sigue leyendo como la raíz
+  64 cadenas distintas dan un aviso. También informa `fuera` la sintaxis que
+  el lector no modela: una `\` seguida de salto de línea, una redirección sin
+  destino o desconocida, o una cadena interna con `\"`, `\'`, comentarios o
+  heredocs. Es a propósito: da avisos de más en comandos raros pero legítimos,
+  y nunca uno de menos. `cmd /c` se sigue leyendo como la raíz
   de `C:` igual que en `main` (issue #42), así que `cmd /c dir` da `fuera`.
   Sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
   intérprete (`node -e`, `python -c`), un script por archivo
