@@ -9,8 +9,7 @@ import {
   iniciarObservadorProcesos,
   parsearListaProcesos,
 } from '../ciclo.mjs';
-
-const RUTA_CICLO = new URL('../ciclo.mjs', import.meta.url);
+import { ejecutarProcesoConLimite } from '../lib/procesos.mjs';
 
 // Proceso de prueba. `vistoMs` por defecto null (formato viejo del observador).
 const P = (pid, ppid, nombre, comando, inicioMs, vistoMs = null) => ({
@@ -34,7 +33,7 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
     assert.deepEqual(elegirProcesosACerrar({ vistos, finales, raizPid: R, desdeMs: D, repo: REPO }), []);
     // El ultimo elemento de la lista de finales: sin el padre en el mapa (formato viejo), tampoco.
     assert.deepEqual(
-      elegirProcesosACerrar({ vistos: [], finales, raizPid: R, desdeMs: D, repo: REPO }),
+      elegirProcesosACerrar({ vistos: [], finales, raizPid: R, desdeMs: D, hastaMs: D + 400, repo: REPO }),
       [],
     );
   });
@@ -49,6 +48,7 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
         finales,
         raizPid: R,
         desdeMs: D,
+        hastaMs: D + 400,
         repo: REPO,
       }).map((p) => [p.pid, p.regla]);
     assert.deepEqual(elegir(D + 100), [[600, 'descendiente']]);
@@ -62,7 +62,7 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
       P(500, R, 'node', 'A', D + 10),
       P(600, 500, 'node', 'B', D + 100),
     ];
-    const elegidos = elegirProcesosACerrar({ vistos: [], finales, raizPid: R, desdeMs: D, repo: REPO });
+    const elegidos = elegirProcesosACerrar({ vistos: [], finales, raizPid: R, desdeMs: D, hastaMs: D + 400, repo: REPO });
     assert.deepEqual(
       elegidos.map((p) => [p.pid, p.regla]),
       [
@@ -77,7 +77,7 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
     const finales = [P(600, 500, 'node', 'node trabajo.mjs', D + 100)];
     for (const vistoMs of [null, -1, Number.NaN, Number.POSITIVE_INFINITY, 'ayer', {}]) {
       const vistos = [P(500, R, 'node', 'padre', D + 10, vistoMs)];
-      const entrada = { vistos, finales, raizPid: R, desdeMs: D, repo: REPO };
+      const entrada = { vistos, finales, raizPid: R, desdeMs: D, hastaMs: D + 400, repo: REPO };
       assert.deepEqual(elegirProcesosACerrar(entrada), [], `vistoMs=${String(vistoMs)}`);
       // Repetir la llamada no cambia nada (pureza).
       assert.deepEqual(elegirProcesosACerrar(entrada), [], `repetido vistoMs=${String(vistoMs)}`);
@@ -96,6 +96,7 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
         finales,
         raizPid: R,
         desdeMs: D,
+        hastaMs: D + 400,
         repo: REPO,
       }).map((p) => [p.pid, p.regla]);
 
@@ -106,7 +107,7 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
   });
 
   // C6: hijo directo de la raiz contra hastaMs, con limites exactos.
-  test('C6: hijo directo de la raiz no se elige con inicioMs H+1; con H y H-1 si; sin hastaMs como hoy', () => {
+  test('C6: hijo directo de la raiz no se elige con inicioMs H+1; con H y H-1 si; sin hastaMs valido no se elige', () => {
     const H = 1200;
     const elegir = (hastaMs, inicioMs) =>
       elegirProcesosACerrar({
@@ -120,10 +121,11 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
     assert.deepEqual(elegir(H, H + 1), []);
     assert.deepEqual(elegir(H, H), [[600, 'descendiente']]);
     assert.deepEqual(elegir(H, H - 1), [[600, 'descendiente']]);
-    assert.deepEqual(elegir(undefined, H + 1), [[600, 'descendiente']]);
-    // hastaMs no numerico o no finito: cuenta como hoy.
-    assert.deepEqual(elegir('ayer', H + 1), [[600, 'descendiente']]);
-    assert.deepEqual(elegir(Number.NaN, H + 1), [[600, 'descendiente']]);
+    // hastaMs ausente o invalido: lado seguro, ningun hijo directo se elige.
+    assert.deepEqual(elegir(undefined, H + 1), []);
+    assert.deepEqual(elegir('ayer', H + 1), []);
+    assert.deepEqual(elegir(Number.NaN, H + 1), []);
+    assert.deepEqual(elegir(null, H + 1), []);
     // El segundo y el ultimo elemento de la lista: uno elegido y otro no.
     const mezcla = elegirProcesosACerrar({
       vistos: [],
@@ -141,31 +143,30 @@ describe('Verificador de pid reutilizado: elegirProcesosACerrar', () => {
   });
 
   // C8: el script y sus ancestros nunca se eligen aunque no tengan vistoMs.
-  test('C8: el script y sus ancestros sin vistoMs nunca se eligen', () => {
-    // Ancestro del script en finales, encadenado a la raiz, todo sin vistoMs.
+  test('C8: el padre y el abuelo del script, solo en vistos sin vistoMs, siguen protegidos', () => {
+    const abuelo = 909;
+    // Relacion real: el padre de process.pid es process.ppid y el de este, 909.
+    const vistos = [P(process.ppid, abuelo, 'shell', 'shell', D + 10)];
     const finales = [
-      P(process.pid, 909, 'node', 'node ciclo.test.mjs', D + 50),
-      P(process.ppid, process.pid, 'shell', 'shell', D + 30),
-      P(600, process.ppid, 'node', 'node trabajo.mjs', D + 100),
+      P(process.pid, process.ppid, 'node', 'node ciclo.test.mjs', D + 50),
+      P(abuelo, R, 'node', `node ${REPO}/abuelo.mjs`, D + 5),
     ];
     const elegidos = elegirProcesosACerrar({
-      vistos: [P(909, R, 'node', 'bisabuelo', D + 5)],
+      vistos,
       finales,
       raizPid: R,
       desdeMs: D,
+      hastaMs: D + 400,
       repo: REPO,
     });
     assert.deepEqual(elegidos.map((p) => p.pid), []);
-    // Aunque la cadena de ancestros tenga vistoMs valido, siguen excluidos.
-    const conVisto = [
-      P(process.pid, 909, 'node', 'node ciclo.test.mjs', D + 50),
-      P(600, process.pid, 'node', 'node hijo del script.mjs', D + 100),
-    ];
+    // Aunque el ancestro solo en vistos tenga vistoMs valido, sigue excluido.
     const elegidos2 = elegirProcesosACerrar({
-      vistos: [P(909, R, 'node', 'bisabuelo', D + 5, D + 10)],
-      finales: conVisto,
+      vistos: [{ ...vistos[0], vistoMs: D + 10 }],
+      finales,
       raizPid: R,
       desdeMs: D,
+      hastaMs: D + 400,
       repo: REPO,
     });
     assert.deepEqual(elegidos2.map((p) => p.pid), []);
@@ -250,6 +251,7 @@ describe('Verificador de pid reutilizado: observador y ciclo', () => {
         finales,
         raizPid: 100,
         desdeMs: 1000,
+        hastaMs: 5000,
         repo: 'C:/repo',
       }).map((p) => [p.pid, p.regla]),
       [[600, 'descendiente']],
@@ -264,6 +266,7 @@ describe('Verificador de pid reutilizado: observador y ciclo', () => {
         finales: soloBajo.finales,
         raizPid: 100,
         desdeMs: 1000,
+        hastaMs: 5000,
         repo: 'C:/repo',
       }),
       [],
@@ -296,19 +299,56 @@ describe('Verificador de pid reutilizado: observador y ciclo', () => {
     }
   });
 
-  // C7: ciclo.mjs pasa hastaMs en las dos llamadas al cierre, con Date.now() en el finally.
-  test('C7: ciclo.mjs toma hastaMs con Date.now() en los dos finally y lo pasa a cerrarProcesosDeTurno', () => {
-    const fuente = fs.readFileSync(RUTA_CICLO, 'utf8');
-    const tomas = fuente.match(/const hastaMs = Date\.now\(\);/g) ?? [];
-    assert.equal(tomas.length, 2, 'deben tomarse dos veces hastaMs con Date.now()');
-    const llamadas = fuente.match(/await cerrarProcesosDeTurno\(\{[\s\S]*?\}\);/g) ?? [];
-    assert.equal(llamadas.length, 2);
-    for (const llamada of llamadas) assert.match(llamada, /\bhastaMs\b/);
-    // hastaMs se toma antes de pedir la foto final: en el finally, tras terminar la raiz.
-    for (const bloque of fuente.split('} finally {').slice(1)) {
-      if (bloque.includes('const hastaMs = Date.now();')) {
-        assert.ok(bloque.indexOf('const hastaMs = Date.now();') < bloque.indexOf('cerrarProcesosDeTurno'));
-      }
-    }
+  // C7: comportamiento del cierre por turno. La hora del cierre es la del
+  // evento `exit`, no la de `close`: un proceso con ppid = raizPid que nace
+  // despues del exit no se cierra aunque la promesa resuelva mas tarde.
+  test('C7: un hijo con ppid = raizPid nacido despues del exit no se cierra aunque close llegue tarde', async () => {
+    const antes = Date.now();
+    const res = await ejecutarProcesoConLimite({
+      cmd: process.execPath,
+      args: [
+        '-e',
+        [
+          "const { spawn } = require('node:child_process');",
+          "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1200)'], {",
+          '  detached: true,',
+          "  stdio: ['ignore', 'inherit', 'inherit'],",
+          '  windowsHide: true,',
+          '}).unref();',
+          "console.log('ok');",
+        ].join('\n'),
+      ],
+      limiteMs: 30000,
+    });
+    const alResolver = Date.now();
+    assert.equal(res.timedOut, false);
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.stdout, 'ok\n');
+    assert.ok(Number.isFinite(res.finMs), 'la promesa no trajo finMs');
+    assert.ok(alResolver - res.finMs >= 1000, `finMs=${res.finMs} al resolver=${alResolver}`);
+
+    // El hijo fabricado nace entre el exit y el close (PID reutilizado).
+    const nacido = res.finMs + 100;
+    const finales = [P(600, res.pid, 'node', 'node C:/otra/servidor.mjs', nacido)];
+    const conExit = elegirProcesosACerrar({
+      vistos: [],
+      finales,
+      raizPid: res.pid,
+      desdeMs: antes,
+      hastaMs: res.finMs,
+      repo: 'C:/repo',
+    });
+    assert.deepEqual(conExit, []);
+    // Con la hora de `close` el mismo hijo si se cerraria: por eso importa la
+    // hora del exit.
+    const conClose = elegirProcesosACerrar({
+      vistos: [],
+      finales,
+      raizPid: res.pid,
+      desdeMs: antes,
+      hastaMs: alResolver,
+      repo: 'C:/repo',
+    });
+    assert.deepEqual(conClose.map((p) => p.pid), [600]);
   });
 });

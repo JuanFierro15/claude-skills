@@ -44,6 +44,7 @@ async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
       salida: `${res.combinada}${res.spawnError}\n`,
       timedOut: res.timedOut,
       pid: res.pid ?? null,
+      finMs: res.finMs ?? null,
     };
   }
   return {
@@ -51,6 +52,7 @@ async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
     salida: res.combinada,
     timedOut: res.timedOut,
     pid: res.pid ?? null,
+    finMs: res.finMs ?? null,
   };
 }
 
@@ -659,8 +661,9 @@ export async function main() {
         });
       } finally {
         // La raiz ya termino: a partir de aqui su PID puede reutilizarse y no
-        // debe enlazar procesos que nazcan despues.
-        const hastaMs = Date.now();
+        // debe enlazar procesos que nazcan despues. `finMs` es la hora del
+        // evento `exit`; `close` puede llegar mucho mas tarde.
+        const hastaMs = Number.isFinite(proc?.finMs) ? proc.finMs : Date.now();
         await cerrarProcesosDeTurno({
           observador,
           raizPid: proc?.pid ?? null,
@@ -1041,8 +1044,9 @@ export async function main() {
           resPrueba = await ejecutarComandoPrueba(cfg.comandoPrueba, cfg.repo, cfg.timeoutMinutos);
         } finally {
           // La raiz ya termino: a partir de aqui su PID puede reutilizarse y no
-          // debe enlazar procesos que nazcan despues.
-          const hastaMs = Date.now();
+          // debe enlazar procesos que nazcan despues. `finMs` es la hora del
+          // evento `exit`; `close` puede llegar mucho mas tarde.
+          const hastaMs = Number.isFinite(resPrueba?.finMs) ? resPrueba.finMs : Date.now();
           await cerrarProcesosDeTurno({
             observador: observadorPrueba,
             raizPid: resPrueba?.pid ?? null,

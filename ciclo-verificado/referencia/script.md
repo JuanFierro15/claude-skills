@@ -101,8 +101,17 @@ Claude.
      (`vistoMs` mayor o igual que el inicio del hijo) o si está en la foto
      final. Si no se sabe, no se enlaza y la cadena se corta, para no cerrar
      un PID reutilizado por otra tarea. El hijo directo de la raíz cuenta
-     solo si nació antes de que la raíz terminara (`hastaMs`).
+     solo si nació antes o a la misma hora en que la raíz terminó
+     (`hastaMs`, la hora del evento `exit`, no la de `close`); si no hay una
+     hora válida, no se enlaza. Si las listas muestran una instancia más
+     nueva de la raíz que no es la del script, el hijo no es de la raíz.
    - Cada cierre queda en `procesosCerrados` y en el log.
+
+   Límite conocido en Unix: `inicioMs` sale de `ps -o etimes`, que cuenta
+   segundos enteros, así que puede quedar hasta casi un segundo antes del
+   nacimiento real. Un PID reutilizado dentro de ese mismo segundo todavía
+   puede enlazar un proceso ajeno; se corrige en un issue aparte cambiando
+   el observador de Unix.
 
    Además audita los turnos de OpenCode (por sus eventos) y los de Claude
    Code (por su historial de sesión en

@@ -391,7 +391,10 @@ si algo de otra tarea se cayó:
 - `procesosCerrados`: si algo de otra tarea se cayó durante el ciclo, mirar
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
-  quedar vivo un proceso del turno, pero no se cierra uno de otra tarea.
+  quedar vivo un proceso del turno, pero no se cierra uno de otra tarea. En
+  Unix `inicioMs` sale de `etimes` en segundos, así que un PID reutilizado
+  dentro del mismo segundo todavía podría enlazar un proceso ajeno (límite
+  conocido, issue aparte).
 
 Según el estado:
 

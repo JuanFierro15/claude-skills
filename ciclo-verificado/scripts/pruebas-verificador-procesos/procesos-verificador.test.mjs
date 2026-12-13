@@ -19,7 +19,7 @@ describe('Verificador de procesos: ataques a elegirProcesosACerrar', () => {
     const vistos = [P(30, raizPid, 'node', 'eslabon en el limite', 1000, 2000)];
     const finales = [P(40, 30, 'node', 'nieto', 2000)];
     assert.deepEqual(
-      elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo: 'C:/repo' }).map((p) => [p.pid, p.regla]),
+      elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, hastaMs: 3000, repo: 'C:/repo' }).map((p) => [p.pid, p.regla]),
       [[40, 'descendiente']],
     );
   });
@@ -75,9 +75,9 @@ describe('Verificador de procesos: ataques a elegirProcesosACerrar', () => {
     let finales = [P(50, 40, 'node', 'bisnieto', 2500)];
     const vistosCopia = structuredClone(vistos);
     const finalesCopia = structuredClone(finales);
-    const uno = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, repo: 'C:/repo' });
-    const dos = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, repo: 'C:/repo' });
-    const tres = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, repo: 'C:/repo' });
+    const uno = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, hastaMs: 3000, repo: 'C:/repo' });
+    const dos = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, hastaMs: 3000, repo: 'C:/repo' });
+    const tres = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, hastaMs: 3000, repo: 'C:/repo' });
     assert.deepEqual(uno, dos);
     assert.deepEqual(dos, tres);
     assert.deepEqual(vistos, vistosCopia);
