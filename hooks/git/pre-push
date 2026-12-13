@@ -1,0 +1,180 @@
+#!/bin/sh
+# Gancho pre-push.
+# Rechaza empujar a main o master de un remoto con alguna URL no local.
+# Solo actúa con CLAUDECODE y encadena al gancho local del repositorio.
+
+nombre=pre-push
+remoto=${1-}
+url=
+
+# Ruta del gancho local, sin lanzar ningún comando de git.
+dir_comun() {
+  if [ -n "${GIT_COMMON_DIR-}" ]; then
+    d=$GIT_COMMON_DIR
+  elif [ -n "${GIT_DIR-}" ]; then
+    d=$GIT_DIR
+  elif [ -d .git ]; then
+    d=.git
+  elif [ -f .git ]; then
+    d=$(sed -n 's/^gitdir: *//p' .git 2>/dev/null | head -n 1 | tr -d '\r')
+  else
+    d=.
+  fi
+  # En un worktree la carpeta común está en el archivo commondir y puede
+  # venir relativa a esta carpeta.
+  if [ -f "$d/commondir" ]; then
+    c=$(sed -n '1p' "$d/commondir" 2>/dev/null | tr -d '\r')
+    case "$c" in
+      /*|[A-Za-z]:[\\/]*) d=$c;;
+      *) d=$d/$c;;
+    esac
+  fi
+  printf '%s' "$d"
+}
+
+# Llamar al gancho local con la entrada estándar intacta.
+pasar_al_local() {
+  local_hook=$(dir_comun)/hooks/$nombre
+  if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
+    exec "$local_hook" "$@"
+  fi
+  exit 0
+}
+
+# Encadenar con la entrada ya leída, sin archivo temporal.
+pasar_con_entrada() {
+  local_hook=$(dir_comun)/hooks/$nombre
+  codigo=0
+  if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
+    if [ -n "$entrada" ]; then
+      printf '%s\n' "$entrada" | "$local_hook" "$@"
+    else
+      "$local_hook" "$@"
+    fi
+    codigo=$?
+  fi
+  exit "$codigo"
+}
+
+# Una URL local es una ruta de disco o file://.
+es_local() {
+  case "$1" in
+    file://*) return 0;;
+    [A-Za-z]:[\\/]*) return 0;;
+    /*|./*|../*) return 0;;
+  esac
+  return 1
+}
+
+# Clasifica una lista de URLs (una por línea): 0 si alguna no es local,
+# 1 si todas son locales y 2 si no hay ninguna.
+estado_urls() {
+  vistas=0
+  ajena=0
+  while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    vistas=1
+    if ! es_local "$u"; then
+      ajena=1
+    fi
+  done <<FIN
+$1
+FIN
+  if [ "$vistas" -eq 0 ]; then
+    return 2
+  fi
+  if [ "$ajena" -eq 1 ]; then
+    return 0
+  fi
+  return 1
+}
+
+# ¿El primer argumento es un remoto configurado? Se lee git remote por línea.
+es_remoto() {
+  lista_remotos=$(git remote 2>/dev/null) || return 1
+  while IFS= read -r r; do
+    if [ "$r" = "$1" ]; then
+      return 0
+    fi
+  done <<FIN
+$lista_remotos
+FIN
+  return 1
+}
+
+rechazar() {
+  echo "Gancho pre-push: se intentó empujar a $1 en el remoto $remoto ($url)." >&2
+  echo "Todo cambio va en una rama nueva y llega a main por un PR; no busques otra forma de hacerlo." >&2
+  exit 1
+}
+
+# Sin CLAUDECODE no hay nada propio que revisar.
+if [ -z "${CLAUDECODE-}" ]; then
+  pasar_al_local "$@"
+fi
+
+# Leer la entrada una sola vez.
+entrada=$(cat)
+
+# La ref remota se cuenta desde el final: los dos últimos campos de la línea
+# no tienen espacios, aunque la expresión local sí (HEAD@{0 seconds ago}).
+hay_rama=0
+while IFS= read -r linea; do
+  sin_sha=${linea% *}
+  remota_ref=${sin_sha##* }
+  case "$remota_ref" in
+    refs/heads/main|refs/heads/master) hay_rama=1;;
+  esac
+done <<FIN
+$entrada
+FIN
+if [ "$hay_rama" -eq 0 ]; then
+  pasar_con_entrada "$@"
+fi
+
+# Sin primer argumento no se sabe a dónde va el push.
+if [ -z "$remoto" ]; then
+  rechazar refs/heads/main
+fi
+
+if es_remoto "$remoto"; then
+  # Remoto con nombre: cuentan todas sus url y pushurl.
+  urls=$(git config --get-all "remote.$remoto.url" 2>/dev/null)
+  estado_url=$?
+  pushurls=$(git config --get-all "remote.$remoto.pushurl" 2>/dev/null)
+  estado_pushurl=$?
+  if [ "$estado_url" -gt 1 ] || [ "$estado_pushurl" -gt 1 ]; then
+    # Falló git de forma inesperada: con main en juego, se rechaza.
+    rechazar refs/heads/main
+  fi
+  url=$urls
+  estado_urls "$urls
+$pushurls"
+  caso=$?
+  if [ "$caso" -eq 2 ]; then
+    # Remoto con nombre y sin URL configurada: no se sabe a dónde va.
+    rechazar refs/heads/main
+  fi
+  if [ "$caso" -eq 1 ]; then
+    pasar_con_entrada "$@"
+  fi
+else
+  # Sin remoto con nombre, el primer argumento es la URL que se escribió.
+  url=$remoto
+  if es_local "$url"; then
+    pasar_con_entrada "$@"
+  fi
+fi
+
+# Rechazar cualquier actualización o borrado de main o master.
+while IFS= read -r linea; do
+  sin_sha=${linea% *}
+  remota_ref=${sin_sha##* }
+  case "$remota_ref" in
+    refs/heads/main|refs/heads/master) rechazar "$remota_ref";;
+  esac
+done <<FIN
+$entrada
+FIN
+
+pasar_con_entrada "$@"

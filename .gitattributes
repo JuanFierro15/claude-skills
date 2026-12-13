@@ -1,0 +1,3 @@
+# Los ganchos de git deben correr con finales de línea LF, también en Windows.
+hooks/git/* text eol=lf
+hooks/**/*.test.mjs text eol=lf
