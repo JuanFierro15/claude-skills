@@ -14,6 +14,7 @@ import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarRe
 import { mostrarMetricas } from './lib/metricas.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
 import { contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, rutaSesionClaude } from './lib/sesion-claude.mjs';
+import { contarPasosAgy, eventosDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
 
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
 export { parsearPorcelain, coincideGlob, coincideAlgunGlob, estaEnCarpeta, diferenciaInstantaneas } from './lib/archivos.mjs';
@@ -25,6 +26,7 @@ export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evalu
 export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './lib/presupuesto-gemini.mjs';
 export { auditarAccesosOpencode } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
+export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy } from './lib/sesion-agy.mjs';
 
 // Herramientas que la auditoria traduce (lib/sesion-claude.mjs). Sin Task no hay
 // subagentes, cuyas llamadas no se auditan.
@@ -544,6 +546,42 @@ export async function main() {
       }
     };
 
+    // Audita un turno de agy con la conversacion que dejo en disco. Ningun error
+    // de lectura tumba el ciclo: el turno queda sin auditar.
+    const auditarTurnoAgy = ({ salidaCrudo, conversacionId, pasosAntes, errorAntes, logBase, ronda, rol }) => {
+      let motivoSinAuditar = null;
+      try {
+        const idSalida = typeof salidaCrudo?.conversation_id === 'string' ? salidaCrudo.conversation_id : '';
+        if (errorAntes !== null) {
+          throw new Error(errorAntes);
+        } else if (idSalida.length === 0) {
+          motivoSinAuditar = 'la salida no trae conversation_id';
+        } else {
+          const ruta = rutaConversacionAgy(idSalida);
+          // Si la conversacion cambio de id, la base es nueva y se lee desde el primer paso.
+          const desde = conversacionId && idSalida !== conversacionId ? 0 : pasosAntes;
+          const lectura = eventosDesdeConversacionAgy(ruta, { repo: cfg.repo, desde });
+          if (!lectura.disponible) {
+            motivoSinAuditar = lectura.motivo;
+          } else {
+            const temporales = carpetasTemporales([os.tmpdir()]);
+            const accesos = auditarAccesosOpencode(lectura.eventos, { repo: cfg.repo, bloqueDir, temporales });
+            huboAuditoria = true;
+            registrarAccesos(accesos, { logBase, ronda, rol });
+            if (lectura.comandosSinSandbox > 0) {
+              log(`r${ronda} ${rol}: agy corrio ${lectura.comandosSinSandbox} comandos fuera del sandbox`);
+            }
+          }
+        }
+      } catch (err) {
+        motivoSinAuditar = `error al leer la conversacion: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      if (motivoSinAuditar !== null) {
+        registrarSinAuditar({ logBase, motor: 'agy', motivo: motivoSinAuditar });
+        log(`r${ronda} ${rol}: auditoria no disponible (${motivoSinAuditar})`);
+      }
+    };
+
     const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
@@ -571,6 +609,18 @@ export async function main() {
           lineasAntes = contarLineasSesion(rutaSesionClaude(conversacionId));
         } catch (err) {
           errorAntes = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      // Con --conversation agy sigue agregando pasos a la misma base: se cuentan
+      // antes del turno para auditar despues solo los que dejo este turno.
+      let pasosAntes = 0;
+      let errorAntesAgy = null;
+      if (motorCfg.motor === 'agy' && conversacionId) {
+        try {
+          pasosAntes = contarPasosAgy(rutaConversacionAgy(conversacionId));
+        } catch (err) {
+          errorAntesAgy = err instanceof Error ? err.message : String(err);
         }
       }
 
@@ -720,7 +770,15 @@ export async function main() {
         if (esClaude) {
           auditarTurnoClaude({ salidaCrudo, conversacionId, lineasAntes, errorAntes, logBase, ronda, rol });
         } else {
-          registrarSinAuditar({ logBase, motor: 'agy', motivo: 'agy no se audita (issue #21)' });
+          auditarTurnoAgy({
+            salidaCrudo,
+            conversacionId,
+            pasosAntes,
+            errorAntes: errorAntesAgy,
+            logBase,
+            ronda,
+            rol,
+          });
         }
       }
 

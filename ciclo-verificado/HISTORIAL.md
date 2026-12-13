@@ -91,6 +91,23 @@ reglas de delegación y de cuotas está en
   `--tools` para que no haya herramientas que la auditoría no traduzca ni
   subagentes. Llegó a `main` durante la poda y se pasó a
   `referencia/script.md` al fusionarla.
+- **Auditoría de los turnos de agy** (11-12-2026, issue #21):
+  la salida de `agy -p` no trae las llamadas, pero cada conversación queda en
+  una base SQLite (`~/.gemini/antigravity-cli/conversations/<id>.db`, tabla
+  `steps`) cuyos pasos de herramienta se leen con `node:sqlite`. Medido en
+  agy 1.5.28 con 84 conversaciones reales: los pasos `step_type = 132` son
+  las llamadas, su `status` dice si corrieron (3), se negaron (7), siguen en
+  segundo plano (6) o no terminaron (2), y el `step_payload` es un protobuf
+  sin esquema publicado. Se traduce a los mismos eventos que ya lee
+  `auditarAccesosOpencode`, con la estrategia del historial de Claude Code.
+  Una herramienta que no se conoce deja el turno sin auditar en vez de
+  adivinar; la excepción es Engram (`call_mcp_tool` con servidor `engram`),
+  que solo lee y escribe su propia memoria. Los `run_command` con
+  `BypassSandbox: true` no cambian `resultado.json`: solo dejan una línea en
+  el log. La revisión de Juan del PR #39 agregó cuatro reglas contra la lista
+  vacía falsa: lista blanca de tipos de paso (D1), `manage_task` solo con
+  `list`, `status` o `kill` (D2), campo repetido deja el turno sin auditar
+  (D3) y un `run_command` negado no cuenta como corrido sin sandbox (D5).
 
 ## agy (`referencia/agy.md`)
 
