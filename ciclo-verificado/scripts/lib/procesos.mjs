@@ -29,6 +29,10 @@ export function resolverPollProcesosMs(valor = process.env.CICLO_POLL_PROCESOS_M
   return entero > 0 ? entero : POLL_PROCESOS_MS_DEFECTO;
 }
 
+function vistoMsValido(valor) {
+  return typeof valor === 'number' && Number.isFinite(valor) && valor >= 0 ? valor : null;
+}
+
 function procesoValido(proceso) {
   return (
     esObjetoPlano(proceso) &&
@@ -69,6 +73,7 @@ export function parsearListaProcesos(salida) {
       nombre: proceso.nombre,
       comando: proceso.comando,
       inicioMs: proceso.inicioMs,
+      vistoMs: vistoMsValido(proceso.vistoMs),
     });
   }
   return procesos;
@@ -92,24 +97,34 @@ function esNavegadorHeadless(proceso) {
   return String(proceso.comando ?? '').toLowerCase().includes('--headless');
 }
 
-function indiceInstancias(procesos) {
+// Indice de instancias por PID. La foto final cuenta como "visto vivo" en
+// +Infinity: todo proceso de esa foto nacio antes de tomarla y seguia vivo
+// despues del nacimiento de cualquier hijo de las listas. Una instancia que
+// aparece varias veces conserva el vistoMs mas alto.
+function indiceInstancias(vistos, finales) {
   const mapa = new Map();
-  for (const proceso of procesos) {
-    if (!procesoValido(proceso)) continue;
+  const agregar = (proceso, vistoMs) => {
+    if (!procesoValido(proceso)) return;
     let instancias = mapa.get(proceso.pid);
     if (!instancias) {
       instancias = [];
       mapa.set(proceso.pid, instancias);
     }
-    if (!instancias.some((p) => p.inicioMs === proceso.inicioMs)) {
-      instancias.push(proceso);
+    const existente = instancias.find((p) => p.inicioMs === proceso.inicioMs);
+    if (!existente) {
+      instancias.push({ ...proceso, vistoMs });
+      return;
     }
-  }
+    if (vistoMs === null) return;
+    if (existente.vistoMs === null || vistoMs > existente.vistoMs) existente.vistoMs = vistoMs;
+  };
+  for (const proceso of vistos) agregar(proceso, vistoMsValido(proceso.vistoMs));
+  for (const proceso of finales) agregar(proceso, Number.POSITIVE_INFINITY);
   return mapa;
 }
 
-// Instancia de `pid` que pudo haber sido el padre de un proceso nacido en `inicioMax`.
-function buscarInstancia(mapa, pid, inicioMax) {
+// Instancia de `pid` con el inicioMs mas alto que no pase de `inicioMax`.
+function instanciaMasNueva(mapa, pid, inicioMax) {
   const instancias = mapa.get(pid);
   if (!instancias) return null;
   let mejor = null;
@@ -120,25 +135,65 @@ function buscarInstancia(mapa, pid, inicioMax) {
   return mejor;
 }
 
+// Ancestros del script: sin exigir vistoMs. Proteger de mas es el lado seguro,
+// aunque el padre solo se haya visto en una pasada sin hora.
+function buscarInstanciaAncestro(mapa, pid, inicioMax) {
+  return instanciaMasNueva(mapa, pid, inicioMax);
+}
+
+// Regla estricta para descendientes: el padre es la instancia mas nueva de su
+// ppid nacida antes o a la misma hora que el hijo y, ademas, tiene que haberse
+// visto viva cuando el hijo nacio (vistoMs >= inicio del hijo). Si esa
+// instancia no lo cumple no hay padre: una instancia mas vieja murio antes de
+// que naciera la mas nueva.
+function buscarInstanciaPadreVivo(mapa, pid, inicioMax) {
+  const padre = instanciaMasNueva(mapa, pid, inicioMax);
+  if (!padre || padre.vistoMs === null || padre.vistoMs < inicioMax) return null;
+  return padre;
+}
+
+// La raiz del turno tambien puede morir y reutilizarse su PID. Un hijo directo
+// cuenta solo si nacio antes o a la misma hora en que termino la raiz
+// (`hastaMs`, la hora del evento `exit`). Si las listas traen una instancia mas
+// nueva de `raizPid` nacida a esa hora o antes y no es la raiz verdadera (su
+// ppid no es el del script), el padre es otro proceso y el hijo no es de la
+// raiz. Sin `hastaMs` valido no se enlaza: dejar un proceso vivo es el lado
+// seguro.
+function enlazaConLaRaiz(proceso, raizPid, mapa, hastaMs) {
+  if (hastaMs === null || !Number.isFinite(hastaMs)) return false;
+  if (proceso.inicioMs > hastaMs) return false;
+  const instanciaRaiz = instanciaMasNueva(mapa, raizPid, proceso.inicioMs);
+  if (instanciaRaiz && instanciaRaiz.ppid !== process.pid) return false;
+  return true;
+}
+
 function pidAncestros(mapa) {
   const ancestros = new Set([process.pid]);
+  // El padre del script se protege aunque las listas no traigan al script.
   if (Number.isInteger(process.ppid) && process.ppid > 0) ancestros.add(process.ppid);
-  let actual = buscarInstancia(mapa, process.pid, Number.POSITIVE_INFINITY);
+  const instanciasVisitadas = new Set();
+  let actual = buscarInstanciaAncestro(mapa, process.pid, Number.POSITIVE_INFINITY);
   for (let vueltas = 0; actual && actual.ppid > 0 && vueltas < 1000; vueltas += 1) {
-    if (ancestros.has(actual.ppid)) break;
+    const clave = `${actual.pid}:${actual.inicioMs}`;
+    if (instanciasVisitadas.has(clave)) break;
+    instanciasVisitadas.add(clave);
     ancestros.add(actual.ppid);
-    actual = buscarInstancia(mapa, actual.ppid, actual.inicioMs);
+    actual = buscarInstanciaAncestro(mapa, actual.ppid, actual.inicioMs);
   }
   return ancestros;
 }
 
-function esDescendienteDe(proceso, raizPid, mapa, desdeMs) {
+function esDescendienteDe(proceso, raizPid, mapa, desdeMs, hastaMs) {
   if (proceso.pid === raizPid) return false;
   let actual = proceso;
   const visitados = new Set([`${proceso.pid}:${proceso.inicioMs}`]);
   for (let vueltas = 0; vueltas < 1000; vueltas += 1) {
-    if (actual.ppid === raizPid) return true;
-    const padre = buscarInstancia(mapa, actual.ppid, actual.inicioMs);
+    if (actual.ppid === raizPid) {
+      // La raiz ya termino cuando se cierra y su PID tambien se reutiliza:
+      // solo es hijo directo si nacio antes o a la misma hora en que termino.
+      return enlazaConLaRaiz(actual, raizPid, mapa, hastaMs);
+    }
+    const padre = buscarInstanciaPadreVivo(mapa, actual.ppid, actual.inicioMs);
     if (!padre) return false;
     if (padre.inicioMs < desdeMs) return false;
     const clave = `${padre.pid}:${padre.inicioMs}`;
@@ -183,14 +238,19 @@ function esHuerfanoDeEsteRepo(proceso, finales, repoNormalizado) {
 /**
  * Elige, entre los procesos vivos al terminar un turno, los que nacieron desde
  * `desdeMs` y son descendientes de `raizPid` o huerfanos de este repositorio.
- * Nunca devuelve el proceso del script ni sus ancestros.
+ * Un enlace padre-hijo exige que el padre se haya visto vivo cuando nacio el
+ * hijo; `hastaMs` limita los hijos directos de la raiz a los nacidos antes o a
+ * la misma hora en que la raiz termino. Un `hastaMs` ausente o invalido no
+ * enlaza ningun hijo directo: dejar un proceso vivo es el lado seguro. Nunca
+ * devuelve el proceso del script ni sus ancestros.
  */
-export function elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo }) {
-  const listaVistos = Array.isArray(vistos) ? vistos : [];
+export function elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, hastaMs, repo }) {
+  const listaVistos = Array.isArray(vistos) ? vistos.filter(procesoValido) : [];
   const listaFinales = Array.isArray(finales) ? finales.filter(procesoValido) : [];
-  const mapa = indiceInstancias([...listaVistos.filter(procesoValido), ...listaFinales]);
+  const mapa = indiceInstancias(listaVistos, listaFinales);
   const ancestros = pidAncestros(mapa);
   const desde = typeof desdeMs === 'number' && Number.isFinite(desdeMs) ? desdeMs : 0;
+  const hasta = typeof hastaMs === 'number' && Number.isFinite(hastaMs) ? hastaMs : null;
   const raiz = Number.isInteger(raizPid) && raizPid > 0 ? raizPid : null;
   const repoNormalizado = normalizarComparacion(repo).replace(/\/+$/, '');
   const elegidos = [];
@@ -202,7 +262,7 @@ export function elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo 
     if (ancestros.has(proceso.pid)) continue;
 
     let regla = null;
-    if (raiz !== null && esDescendienteDe(proceso, raiz, mapa, desde)) {
+    if (raiz !== null && esDescendienteDe(proceso, raiz, mapa, desde, hasta)) {
       regla = REGLA_DESCENDIENTE;
     } else if (esHuerfanoDeEsteRepo(proceso, listaFinales, repoNormalizado)) {
       regla = REGLA_HUERFANO;
@@ -251,13 +311,15 @@ function escaparComillasSimplesPowerShell(texto) {
 function cuerpoListaPowerShell() {
   return [
     'function ListaProcesos {',
+    '  $vistoMs = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()',
     '  $lista = @(Get-CimInstance Win32_Process | ForEach-Object {',
     '    [pscustomobject]@{',
     '      pid = [int]$_.ProcessId;',
     '      ppid = [int]$_.ParentProcessId;',
     '      nombre = [string]$_.Name;',
     '      comando = if ($_.CommandLine) { [string]$_.CommandLine } else { "" };',
-    '      inicioMs = if ($_.CreationDate) { [long]([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }',
+    '      inicioMs = if ($_.CreationDate) { [long]([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 };',
+    '      vistoMs = [long]$vistoMs',
     '    }',
     '  })',
     '  return (ConvertTo-Json -InputObject $lista -Compress -Depth 3)',
@@ -292,6 +354,7 @@ const trigger = process.argv[1];
 const pollMs = Number(process.argv[2]);
 function lista() {
   let salida = '';
+  const vistoMs = Date.now();
   try {
     salida = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args=,etimes='], {
       encoding: 'utf8',
@@ -312,6 +375,7 @@ function lista() {
       nombre: m[3],
       comando: m[4],
       inicioMs: ahora - Number(m[5]) * 1000,
+      vistoMs,
     });
   }
   return procesos;
@@ -441,13 +505,20 @@ export function iniciarObservadorProcesos(pollMs) {
   }
 
   const vistos = [];
-  const clavesVistas = new Set();
+  const instanciasVistas = new Map();
   const agregarLista = (lista) => {
     for (const proceso of lista) {
       const clave = `${proceso.pid}:${proceso.inicioMs}`;
-      if (clavesVistas.has(clave)) continue;
-      clavesVistas.add(clave);
-      vistos.push(proceso);
+      const previo = instanciasVistas.get(clave);
+      if (!previo) {
+        const instancia = { ...proceso };
+        instanciasVistas.set(clave, instancia);
+        vistos.push(instancia);
+        continue;
+      }
+      const vistoMs = vistoMsValido(proceso.vistoMs);
+      if (vistoMs === null) continue;
+      if (!Number.isFinite(previo.vistoMs) || vistoMs > previo.vistoMs) previo.vistoMs = vistoMs;
     }
   };
 
@@ -563,6 +634,7 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
     let timedOut = false;
     let timer = null;
     let forceTimer = null;
+    let finMs = null;
 
     const finalizar = (resultado) => {
       if (settled) return;
@@ -586,6 +658,7 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
         stderr: '',
         combinada: '',
         pid: null,
+        finMs: null,
       });
       return;
     }
@@ -607,6 +680,7 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
           stderr,
           combinada,
           pid: child.pid ?? null,
+          finMs,
         });
       }, 500);
       forceTimer.unref();
@@ -630,7 +704,15 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
         stderr,
         combinada,
         pid: child.pid ?? null,
+        finMs,
       });
+    });
+
+    // `close` puede llegar mucho despues de que la raiz termino (un hijo que
+    // dejo la salida abierta). La hora del evento `exit` es la hora real en
+    // que se libero el PID de la raiz.
+    child.on('exit', () => {
+      if (finMs === null) finMs = Date.now();
     });
 
     child.on('close', (code) => {
@@ -642,6 +724,7 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
         stderr,
         combinada,
         pid: child.pid ?? null,
+        finMs,
       });
     });
   });

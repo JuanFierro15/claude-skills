@@ -95,6 +95,7 @@ function correr(env, { claude = [], agy = [] }) {
       CICLO_PROCESOS_CMD: 'ninguno',
       CICLO_CUPO_NAN: path.join(env.raiz, 'sin-cupo.json'),
       CLAUDE_CONFIG_DIR: env.cfgClaude,
+      CICLO_AGY_CONVERSACIONES: path.join(env.cfgClaude, 'agy-conversaciones'),
       CICLO_TEMPORALES: path.join(env.raiz, 'tmp-aparte'),
     },
   });
@@ -192,9 +193,9 @@ describe('verificador B2: lo que SKILL.md dice del log', () => {
     });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.resultado.turnosSinAuditar.length, 2);
-    // Observado: el verificador Claude deja su linea por turno; el turno de agy no deja ninguna.
+    // Observado: cada turno sin auditar deja su linea, tambien el de agy (issue #21).
     assert.equal(res.log.includes('r0 verificador: auditoria no disponible (no se encontro el historial de la sesion)'), true);
-    assert.equal(res.log.some((l) => l.startsWith('r0 implementador: auditoria no disponible')), false);
+    assert.equal(res.log.includes('r0 implementador: auditoria no disponible (no se encontro la conversacion de agy)'), true);
     // Observado: con turnos sin auditar pero ninguno auditado, no sale ninguna linea `auditoria:` al final.
     assert.deepEqual(res.log.filter((l) => l.startsWith('auditoria:')), []);
   });

@@ -14,9 +14,9 @@ test('ataque: el motor (raiz) vivo con el script como padre no se cierra como hu
 });
 
 test('ataque: hijo del motor ya muerto si se cierra como descendiente', () => {
-  const raiz = P(500, 999, 'node.exe', 'agy', AHORA - 50000);
+  const raiz = P(500, process.pid, 'node.exe', 'agy', AHORA - 50000);
   const hijo = P(600, 500, 'node.exe', 'node server.js', AHORA - 2000);
-  const r = elegirProcesosACerrar({ vistos: [raiz], finales: [hijo], raizPid: 500, desdeMs: AHORA - 60000, repo: 'C:/repo' });
+  const r = elegirProcesosACerrar({ vistos: [raiz], finales: [hijo], raizPid: 500, desdeMs: AHORA - 60000, hastaMs: AHORA, repo: 'C:/repo' });
   assert.deepEqual(r.map((p) => [p.pid, p.regla]), [[600, 'descendiente']]);
 });
 
