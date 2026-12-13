@@ -93,11 +93,25 @@ Claude.
    lectura previa: la cuota agotada se detecta en la salida del turno.
 4. Al terminar cada turno, y la prueba final, cierra lo que quedó vivo:
    - Un observador (un solo PowerShell por turno) anota los procesos que
-     nacen durante el turno.
+     nacen durante el turno y la hora (`vistoMs`) en que los vio vivos.
    - Al terminar, cierra con `taskkill /T` los descendientes del agente y
      los huérfanos de ese repositorio: los que nombran una ruta del repo o
      son navegadores headless. Nunca el script ni sus ancestros.
+   - Un padre solo enlaza con su hijo si se vio vivo cuando el hijo nació
+     (`vistoMs` mayor o igual que el inicio del hijo) o si está en la foto
+     final. Si no se sabe, no se enlaza y la cadena se corta, para no cerrar
+     un PID reutilizado por otra tarea. El hijo directo de la raíz cuenta
+     solo si nació antes o a la misma hora en que la raíz terminó
+     (`hastaMs`, la hora del evento `exit`, no la de `close`); si no hay una
+     hora válida, no se enlaza. Si las listas muestran una instancia más
+     nueva de la raíz que no es la del script, el hijo no es de la raíz.
    - Cada cierre queda en `procesosCerrados` y en el log.
+
+   Límite conocido en Unix: `inicioMs` sale de `ps -o etimes`, que cuenta
+   segundos enteros, así que puede quedar hasta casi un segundo antes del
+   nacimiento real. Un PID reutilizado dentro de ese mismo segundo todavía
+   puede enlazar un proceso ajeno; se corrige en un issue aparte cambiando
+   el observador de Unix.
 
    Además audita los turnos de OpenCode (por sus eventos) y los de Claude
    Code (por su historial de sesión en
@@ -318,7 +332,9 @@ prueba final y los ids de conversación:
   vieron.
 - `procesosCerrados`: lo que el script cerró al terminar cada turno, con
   `turno`, `pid`, `nombre`, `comando` y `regla` (`descendiente` o
-  `huerfano`).
+  `huerfano`). Un descendiente enlaza con su padre solo si el observador lo
+  vio vivo cuando nació (o está en la foto final); con un PID reutilizado la
+  cadena se corta y el proceso ajeno no se cierra.
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
 

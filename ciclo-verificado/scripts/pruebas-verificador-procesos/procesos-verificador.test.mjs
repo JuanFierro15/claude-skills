@@ -3,16 +3,23 @@ import { describe, test } from 'node:test';
 
 import { elegirProcesosACerrar, resolverPollProcesosMs } from '../ciclo.mjs';
 
-const P = (pid, ppid, nombre, comando, inicioMs) => ({ pid, ppid, nombre, comando, inicioMs });
+const P = (pid, ppid, nombre, comando, inicioMs, vistoMs = null) => ({
+  pid,
+  ppid,
+  nombre,
+  comando,
+  inicioMs,
+  vistoMs,
+});
 
 describe('Verificador de procesos: ataques a elegirProcesosACerrar', () => {
   test('eslabon con inicioMs === desdeMs si cuenta para la cadena (limite exacto)', () => {
     const raizPid = 10;
     const desdeMs = 1000;
-    const vistos = [P(30, raizPid, 'node', 'eslabon en el limite', 1000)];
+    const vistos = [P(30, raizPid, 'node', 'eslabon en el limite', 1000, 2000)];
     const finales = [P(40, 30, 'node', 'nieto', 2000)];
     assert.deepEqual(
-      elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, repo: 'C:/repo' }).map((p) => [p.pid, p.regla]),
+      elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, hastaMs: 3000, repo: 'C:/repo' }).map((p) => [p.pid, p.regla]),
       [[40, 'descendiente']],
     );
   });
@@ -64,13 +71,13 @@ describe('Verificador de procesos: ataques a elegirProcesosACerrar', () => {
   });
 
   test('es pura: dos llamadas con las mismas entradas dan lo mismo y no mutan nada', () => {
-    const vistos = [P(30, 10, 'node', 'padre', 1500), P(40, 30, 'node', 'hijo', 2000)];
+    const vistos = [P(30, 10, 'node', 'padre', 1500, 2100), P(40, 30, 'node', 'hijo', 2000, 2600)];
     let finales = [P(50, 40, 'node', 'bisnieto', 2500)];
     const vistosCopia = structuredClone(vistos);
     const finalesCopia = structuredClone(finales);
-    const uno = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, repo: 'C:/repo' });
-    const dos = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, repo: 'C:/repo' });
-    const tres = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, repo: 'C:/repo' });
+    const uno = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, hastaMs: 3000, repo: 'C:/repo' });
+    const dos = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, hastaMs: 3000, repo: 'C:/repo' });
+    const tres = elegirProcesosACerrar({ vistos, finales, raizPid: 10, desdeMs: 1000, hastaMs: 3000, repo: 'C:/repo' });
     assert.deepEqual(uno, dos);
     assert.deepEqual(dos, tres);
     assert.deepEqual(vistos, vistosCopia);
