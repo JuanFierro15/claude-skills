@@ -161,6 +161,17 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   operaciones seguidas: falla y después entra, carga A y después B, vuelve a
   lo mismo. Un error que solo aparece con una operación después de la otra
   no lo atrapan dos criterios que prueban cada caso por separado.
+- Un bloque que reconoce o compara un formato de texto (una URL, una ruta,
+  un comando, una línea de configuración) no lo hace con una lista de casos
+  a rechazar: el plan fija la forma exacta que se acepta, y todo lo que no
+  la cumple entera sigue como antes del cambio (o se rechaza, si no había
+  un antes). Los criterios lo dicen así y traen entradas hechas para
+  engañarlo: que cumplen casi toda la forma, con un carácter de más en el
+  sitio justo (`?@`, `\` en vez de `/`, una letra de unidad), o que se
+  parecen a lo aceptado sin serlo. Cada una lleva su prueba, y el criterio
+  de mutación (más abajo) cubre cada guardia de la forma: si la forma es una
+  expresión regular, cada ancla y cada clase de caracteres cuenta como una
+  rama.
 - Un bloque de alto riesgo (datos persistidos, migraciones, concurrencia,
   despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
   existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
