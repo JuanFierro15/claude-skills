@@ -43,8 +43,9 @@ describe('Verificador pid-reutilizado-r2: C1 ancestros en toda la cadena', () =>
     );
   });
 
-  test('ruptura: solo el ancestro en vistos, sin vistoMs, y el abuelo primero en la lista', () => {
-    // El abuelo es el primer elemento y el ultimo (dos posiciones distintas).
+  test('ruptura: solo el ancestro en vistos, sin vistoMs, y el abuelo ultimo en la lista', () => {
+    // El abuelo 777 va ultimo en finales: hay que subir desde el padre para
+    // encontrarlo, no basta con mirar la primera posicion.
     const vistos = [P(process.ppid, 777, 'shell', 'shell', 1100)];
     const finales = [
       P(process.pid, process.ppid, 'node', 'node ciclo.test.mjs', 1200),
@@ -113,12 +114,13 @@ describe('Verificador pid-reutilizado-r2: C2 raiz con PID reutilizado', () => {
   });
 
   test('ruptura: la instancia ajena de la raiz nace despues que el hijo, el hijo si se elige', () => {
-    // El hijo nacio en 1500; la instancia ajena de la raiz en 1600 (no nacio
-    // antes o a la misma hora que el hijo): la regla no la considera.
+    // El hijo nacio en 1599; la instancia ajena de la raiz en 1600 (un ms
+    // despues, no nacio antes o a la misma hora que el hijo): la regla no la
+    // considera.
     const vistos = [P(100, process.pid, 'node', 'raiz del turno', 1000, 1100)];
     const finales = [
       P(100, 999, 'node', 'padre ajeno', 1600),
-      P(600, 100, 'node', 'node C:/otra/servidor.mjs', 1500),
+      P(600, 100, 'node', 'node C:/otra/servidor.mjs', 1599),
     ];
     assert.deepEqual(
       elegirProcesosACerrar({ vistos, finales, raizPid: 100, desdeMs: 1000, hastaMs: 2000, repo: 'C:/repo' }).map(

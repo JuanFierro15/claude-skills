@@ -873,6 +873,16 @@ describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
       [],
     );
   });
+
+  test('process.ppid sigue protegido aunque process.pid no aparezca en ninguna lista', () => {
+    // Ni `vistos` ni `finales` traen al script: la unica proteccion de su padre
+    // es agregar process.ppid a los ancestros antes de recorrer la cadena.
+    const finales = [P(process.ppid, 100, 'node', 'node C:/repo/padre.mjs', 1100)];
+    assert.deepEqual(
+      elegirProcesosACerrar({ vistos: [], finales, raizPid: 100, desdeMs: 1000, hastaMs: 2000, repo: 'C:/repo' }),
+      [],
+    );
+  });
 });
 
 describe('Ciclo completo end-to-end con agy-falso', () => {
@@ -6724,7 +6734,11 @@ describe('Procesos que quedan vivos', () => {
   // exit de la raiz y su `close` (el PID ya liberado) no se cierra.
   test('C7: un hijo nacido despues del exit de la raiz no se cierra en ninguno de los dos cierres', async (t) => {
     const env = crearEntorno(t, {
-      ciclo: { comandoPrueba: 'node prueba-lenta.mjs' },
+      // `&&` obliga a la terminal a crear un proceso aparte para node: con un
+      // unico comando simple, `/bin/sh -c` hace exec sobre el mismo PID y el
+      // holder recibiria el PID de ciclo.mjs (interbloqueo); con dos comandos
+      // tiene que esperar al primero, asi que process.ppid es la terminal.
+      ciclo: { comandoPrueba: 'node prueba-lenta.mjs && node -e 0' },
       pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))],
     });
     const rutaAgente = path.join(env.raiz, 'raiz-agente.txt');
