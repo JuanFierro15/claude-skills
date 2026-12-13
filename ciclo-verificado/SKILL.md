@@ -392,9 +392,12 @@ si algo de otra tarea se cayó:
   `menosAserciones` o `configuracion` que no pida la instrucción se revisa en
   el diff antes del PR.
 - `procesosCerrados`: si algo de otra tarea se cayó durante el ciclo, mirar
-  aquí. El cierre reconoce a los descendientes por su PID, y si Windows
-  reutiliza el PID de un padre que el observador no alcanzó a ver, puede
-  cerrar un proceso de otra tarea (issue #11).
+  aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
+  cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
+  quedar vivo un proceso del turno, pero no se cierra uno de otra tarea. En
+  Unix `inicioMs` sale de `etimes` en segundos, así que un PID reutilizado
+  dentro del mismo segundo todavía podría enlazar un proceso ajeno (límite
+  conocido, issue aparte).
 
 Según el estado:
 
@@ -478,10 +481,12 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
 - **Métricas:** `node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs"
   --metricas <carpeta>` recorre la carpeta (una etapa, o todo
   `planificacion/`) y escribe en Markdown la tabla de "Métricas del ciclo"
-  del `REPORTE.md`: cada bloque con su estado, su par, sus rondas, sus
-  intentos (suma los `resultado-intento<N>.json`), sus tokens, su costo en
-  USD y su duración; un resumen (aprobados por ronda, escalados por código,
-  relanzados) y una tabla por modelo. Con `--json` da los mismos datos
+  del `REPORTE.md`: cada bloque con su estado, quién implementó cada
+  intento, sus rondas (con las de los intentos anteriores: `0 (2 antes)`),
+  sus intentos (suma los `resultado-intento<N>.json`), sus tokens, su costo
+  en USD y su duración; un resumen (aprobados por ronda, aparte los que
+  aprobaron tras relanzar; escalados por código; relanzados) y una tabla por
+  modelo. Con `--json` da los mismos datos
   crudos. Solo lee: no escribe ni lanza nada. Un `resultado.json` roto sale
   en "Archivos que no se pudieron leer", sin cortar el resto; una carpeta
   sin ningún resultado válido no cuenta como bloque. Los bloques sin estado
