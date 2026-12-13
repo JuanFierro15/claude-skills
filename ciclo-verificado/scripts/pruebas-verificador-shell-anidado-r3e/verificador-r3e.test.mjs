@@ -56,11 +56,10 @@ describe('verificador r3e: criterios exactos', () => {
       unicoFuera(command);
     }
     unicoFuera('cmd //c b^ash -c "cd .. && cat ../secreto.txt"', { workdir: 'C:/repo/proyecto/sub' });
-    for (const command of [
-      'cmd //c "bash -c \'cat ./a.txt\'"',
-      'cmd //c "bash -c \'ls\'"',
-      'cmd //c echo a^&b',
-    ]) {
+    // Aviso de mas aceptado: la lectura de cmd parte las comillas simples y
+    // abre la cadena de bash igual que la lectura POSIX.
+    unicoFuera('cmd //c "bash -c \'cat ./a.txt\'"');
+    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c echo a^&b']) {
       esNada(command);
     }
   });

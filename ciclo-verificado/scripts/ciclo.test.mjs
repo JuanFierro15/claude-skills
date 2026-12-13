@@ -8462,7 +8462,35 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       // cadena interna queda dentro, pero el comando de afuera ya sale.
       unicoFuera(command);
     }
-    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c "bash -c \'cat ./a.txt\'"']) {
+    assert.deepEqual(accesos('cmd //c "bash -c \'ls\'"'), []);
+    // Aviso de mas aceptado (ante la duda, informa): la lectura `cmd` parte
+    // las comillas simples y abre la cadena de `bash -c` igual que la POSIX.
+    unicoFuera('cmd //c "bash -c \'cat ./a.txt\'"');
+  });
+
+  test('C1: las lecturas de cmd y PowerShell abren siempre las cadenas de bash', () => {
+    for (const command of [
+      'pwsh -c "bash -c *>salida.log \'cat C:/secreto.txt\'"',
+      'pwsh -c "bash -c *>nul \'cp --target-directory=C:/otra a.txt\'"',
+      'cmd //c "echo it\'s & bash -c cd & echo that\'s"',
+      'cmd //c "bash --rcfile={cfg} -c \'cp --target-directory=C:/otra a.txt\'"',
+      // Los casos de escapes siguen informando.
+      'cmd //c b^ash -c "cp --target-directory=C:/otra a.txt"',
+      'cmd //c bash ^-c "cp --target-directory=C:/otra a.txt"',
+      'pwsh -c \'b`ash -c "cp --target-directory=C:/otra a.txt"\'',
+    ]) {
+      unicoFuera(command);
+    }
+    unicoFuera('cmd //c "echo it\'s & cd .. & bash -c \'cat ../secreto.txt\' & echo that\'s"', {
+      workdir: `${REPO}/sub`,
+    });
+  });
+
+  test('C2: el aviso de mas de cmd con comillas simples se acepta', () => {
+    // Ante la duda, informa: la lectura `cmd` parte las comillas simples y
+    // abre la cadena de `bash -c`, aunque la ruta quede dentro.
+    unicoFuera('cmd //c "bash -c \'cat ./a.txt\'"');
+    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c "bash -c ls"']) {
       assert.deepEqual(accesos(command), [], command);
     }
   });
@@ -9023,13 +9051,10 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     unicoFuera(`cmd //c b${circunflejo}ash -c "cd .. && cat ../secreto.txt"`, {
       workdir: `${REPO}/sub`,
     });
-    // No se abren las opciones POSIX en la lectura de cmd o PowerShell: sin
-    // escape, las mismas cadenas siguen dentro.
-    for (const command of [
-      'cmd //c "bash -c \'cat ./a.txt\'"',
-      'cmd //c "bash -c \'ls\'"',
-      'cmd //c echo a^&b',
-    ]) {
+    // Aviso de mas aceptado: la lectura de cmd parte las comillas simples y
+    // abre la cadena de bash igual que la lectura POSIX.
+    unicoFuera('cmd //c "bash -c \'cat ./a.txt\'"');
+    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c echo a^&b']) {
       assert.deepEqual(accesos(command), [], command);
     }
   });

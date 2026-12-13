@@ -105,9 +105,9 @@ describe('verificador r3d: criterios exactos', () => {
     }
     unicoFuera("bash -c 'echo \"\\\"\"; cd ..; cat \"../secreto.txt\"'", { workdir: 'C:/repo/proyecto/sub' });
     unicoFuera("bash -c 'echo \"\\\"\"; cd ..; cd ..; ls \"a\"'", { workdir: 'C:/repo/proyecto/sub' });
-    // El filtro de familia POSIX: la opcion de bash no se abre en la lectura
-    // de cmd; si se abriera, este comando daria un aviso de mas.
-    esNada("cmd //c \"bash -c 'cat ./a.txt'\"");
+    // Aviso de mas aceptado: la lectura de cmd parte las comillas simples y
+    // abre la cadena de bash igual que la lectura POSIX.
+    unicoFuera("cmd //c \"bash -c 'cat ./a.txt'\"");
     for (const command of [
       'bash -c "echo \\"hola\\""',
       'bash -c "ls"',

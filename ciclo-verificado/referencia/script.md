@@ -275,9 +275,11 @@ Límites:
   `bash` de Git Bash lanzado desde `cmd` o PowerShell recibe su línea de
   comando con las comillas simples intactas, así que `cmd /c "bash -c 'cat
   ../../x'"` se analiza también con el lector de bash (basta con que una
-  lectura salga); una opción de cadena de bash-family se abre en la lectura
-  POSIX de la cadena, porque en la de `cmd` o PowerShell sus comillas simples
-  no son comillas y el valor se parte en pedazos. Ante la duda, se informa un
+  lectura salga); una opción de cadena de bash-family se abre en las dos
+  lecturas, también en la de `cmd` o PowerShell, donde sus comillas simples no
+  son comillas y el valor se parte en pedazos: por eso `cmd //c "bash -c 'cat
+  ./a.txt'"` da `fuera` aunque la ruta quede dentro (aviso de más aceptado:
+  ante la duda, se informa). Ante la duda, se informa un
   nombre de terminal de bash-family o un `-c` escritos con el escape de su
   dialecto (`^` en `cmd`, el acento grave en PowerShell): `cmd //c b^ash -c
   "..."` y `cmd //c bash ^-c "..."` salen `fuera`. Una

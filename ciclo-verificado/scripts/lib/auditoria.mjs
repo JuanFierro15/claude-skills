@@ -1130,19 +1130,12 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
       // suya para las siguientes.
       const terminal = terminalDePalabra(palabra);
       // Ante la duda, informa: una terminal POSIX o un `-c` escritos con el
-      // escape de `cmd` o PowerShell se informan (la regla de abajo sigue
-      // valiendo: no se abren las opciones de esa familia en esta lectura).
+      // escape de `cmd` o PowerShell se informan.
       if (dialecto !== DIALECTO_POSIX && palabraPosixEscapada(palabra, dialecto)) {
         estado.memo.set(clave, true);
         return true;
       }
       for (const dialectoHijo of dialectosHijos) {
-        // Las cadenas de una familia POSIX (`bash -c`) se abren al leer el
-        // texto como POSIX. Cuando el texto se lee como `cmd` o PowerShell,
-        // sus comillas simples no son comillas y el valor siguiente se parte
-        // en pedazos: la misma lectura POSIX, que siempre se hace, ya abre la
-        // opcion con sus palabras enteras.
-        if (dialectoHijo === DIALECTO_POSIX && dialecto !== DIALECTO_POSIX) continue;
         for (const cadena of cadenasDeOpcion(segmento.palabras, i, dialectoHijo)) {
           estado.candidatas += 1;
           for (const dialectoLectura of dialectosDeCadena(dialectoHijo)) {
