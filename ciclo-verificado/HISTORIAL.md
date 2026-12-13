@@ -104,7 +104,10 @@ reglas de delegación y de cuotas está en
   adivinar; la excepción es Engram (`call_mcp_tool` con servidor `engram`),
   que solo lee y escribe su propia memoria. Los `run_command` con
   `BypassSandbox: true` no cambian `resultado.json`: solo dejan una línea en
-  el log.
+  el log. La revisión de Juan del PR #39 agregó cuatro reglas contra la lista
+  vacía falsa: lista blanca de tipos de paso (D1), `manage_task` solo con
+  `list`, `status` o `kill` (D2), campo repetido deja el turno sin auditar
+  (D3) y un `run_command` negado no cuenta como corrido sin sandbox (D5).
 
 ## agy (`referencia/agy.md`)
 

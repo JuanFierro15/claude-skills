@@ -254,10 +254,15 @@ Code que no se pudo auditar deja `r<n> <rol>: auditoria no disponible
 historial de la sesion`, `el turno no dejo lineas en el historial`, `linea
 ilegible en el historial`, `herramienta sin auditar: <nombre>` o `error al
 leer el historial: <error>`), y uno de agy deja la misma línea con sus
-motivos (`la salida no trae conversation_id`, `no se encontro la conversacion
-de agy`, `el turno no dejo pasos en la conversacion`, `llamada sin resultado:
-<herramienta>`, `herramienta sin auditar: <nombre>`, `node:sqlite no
-disponible` o `error al leer la conversacion: <error>`); además, un turno de
+motivos (por ejemplo `la salida no trae conversation_id`, `no se encontro la
+conversacion de agy`, `el turno no dejo pasos en la conversacion`, `llamada
+sin resultado: <herramienta>`, `herramienta sin auditar: <nombre>`,
+`node:sqlite no disponible`, `no se pudo leer la conversacion de agy:
+<error>`, `no se pudo leer la tabla steps: <error>`, `error al leer la
+conversacion de agy: <error>` o, de un paso, `paso <idx>: ...`: `protobuf
+ilegible`, `campo repetido en el protobuf`, `tipo de paso desconocido <t>`,
+`llamada en un paso de tipo <t>`, `manage_task con Action <valor>` o
+`<herramienta> sin <argumento>`); además, un turno de
 agy con comandos `run_command` que pidieron `BypassSandbox` deja `r<n> <rol>:
 agy corrio <k> comandos fuera del sandbox`. Las líneas del final, `auditoria: <n> turnos sin
 auditar` y una `auditoria: sin auditar <turno> (<motor>): <motivo>` por cada

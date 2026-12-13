@@ -229,8 +229,22 @@ clasificación está en [script.md](script.md), "Auditoría de los turnos").
   ejecutados, 7 (negado por la lista de permisos) sale como acceso `negado`, y
   cualquier otro deja el turno sin auditar (`llamada sin resultado:
   <herramienta>`).
-- `manage_task`, `update_steps` y `finish` se omiten: no tocan archivos ni la
-  red.
+- **Tipos de paso:** los de tipo 14, 15, 17 y 101 se aceptan solo si no traen
+  llamada en `5.4`; si la traen, el turno queda sin auditar con `paso <idx>:
+  llamada en un paso de tipo <t>`, y si no se pueden leer, con `paso <idx>:
+  protobuf ilegible`. Cualquier otro tipo (distinto de 132) deja el turno sin
+  auditar con `paso <idx>: tipo de paso desconocido <t>`.
+- `update_steps` y `finish` se omiten: no tocan archivos ni la red.
+  `manage_task` se omite solo con `Action` igual a `list`, `status` o `kill`;
+  `send_input` le escribe al stdin de un proceso vivo. Sin `Action` el turno
+  queda sin auditar con `paso <idx>: manage_task sin Action`, y con cualquier
+  otro valor con `paso <idx>: manage_task con Action <valor>` (el valor en
+  JSON, por ejemplo `"send_input"`).
+- **Campo repetido:** si en una ruta que se lee (`5.4`, los campos 1, 2 y 3 de
+  la llamada o `140.2.6.2.7`) el número de campo buscado aparece más de una
+  vez en el mismo mensaje, el turno queda sin auditar con `paso <idx>: campo
+  repetido en el protobuf`. El script no imita la regla de protobuf (vale el
+  último) porque tomar uno u otro podría ocultar una llamada.
 - **Lista blanca de Engram:** un `call_mcp_tool` cuyo `ServerName` es
   exactamente `engram` se omite, porque Engram solo lee y escribe su propia
   memoria. Cualquier otro servidor (también `engram-otro` o `Engram`) deja el
