@@ -449,6 +449,16 @@ const DIALECTO_POWERSHELL = 'powershell';
 
 const TERMINALES_ANIDADAS = new Set(['bash', 'sh', 'zsh', 'dash', 'powershell', 'pwsh', 'cmd']);
 
+// Terminales de la familia POSIX: las unicas que ejecutan la cadena de `-c`.
+const TERMINALES_POSIX = new Set(['bash', 'sh', 'zsh', 'dash']);
+
+// Escape nativo de la linea de comandos de cada dialecto de Windows: en `cmd`
+// el acento circunflejo y en PowerShell el acento grave.
+const ESCAPE_DE_DIALECTO = new Map([
+  [DIALECTO_CMD, '^'],
+  [DIALECTO_POWERSHELL, '\u0060'],
+]);
+
 const MAX_PROFUNDIDAD_ANIDADA = 6;
 const MAX_CADENAS_ANIDADAS = 64;
 
@@ -497,7 +507,7 @@ function finDeDuplicacion(texto, desde) {
 // operador, si la palabra que sigue es su destino y, en POSIX, si abre un
 // heredoc. Reconoce `>`, `>>`, `>|`, `<`, `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`,
 // `&>` y `&>>`, con descriptor numerico opcional delante. `>&N`, `<&N`, `>&-`
-// y `<&-` no llevan destino aparte.
+// y `<&-` no llevan destino aparte; `<<` y `<<-` lo llevan (el delimitador).
 function leerRedireccion(texto, posicion, dialecto) {
   let i = posicion;
   if (dialecto === DIALECTO_POSIX && texto[i] === '&' && texto[i + 1] === '>') {
@@ -520,14 +530,14 @@ function leerRedireccion(texto, posicion, dialecto) {
     }
     return { fin: j, destino: true };
   }
-  // `<`: `<<<` entrega una palabra, `<<`/`<<-` abren un heredoc y `<&` no lleva
-  // destino (`<&N`, `<&-`).
+  // `<`: `<<<` entrega una palabra, `<<`/`<<-` abren un heredoc cuyo
+  // delimitador es su destino y `<&` no lleva destino (`<&N`, `<&-`).
   let j = i + 1;
   if (texto[j] === '<') {
     j += 1;
     if (texto[j] === '<') return { fin: j + 1, destino: true };
-    if (texto[j] === '-') return { fin: j + 1, destino: false, heredoc: true, quitarTabs: true };
-    return { fin: j, destino: false, heredoc: true, quitarTabs: false };
+    if (texto[j] === '-') return { fin: j + 1, destino: true, heredoc: true, quitarTabs: true };
+    return { fin: j, destino: true, heredoc: true, quitarTabs: false };
   }
   if (texto[j] === '>') j += 1;
   if (texto[j] === '&') {
@@ -774,10 +784,10 @@ function leerSegmentos(texto, dialecto) {
     const redireccion = leerRedireccion(texto, i, dialecto);
     if (redireccion !== null) {
       i = redireccion.fin;
-      const objetivo = saltarEspacios(i);
-      const hayPalabra =
-        objetivo < texto.length && texto[objetivo] !== '\n' && texto[objetivo] !== '\r';
       if (redireccion.destino) {
+        const objetivo = saltarEspacios(i);
+        const hayPalabra =
+          objetivo < texto.length && texto[objetivo] !== '\n' && texto[objetivo] !== '\r';
         // Ante la duda, informa: una redireccion sin destino no se modela.
         if (!hayPalabra) return { error: true };
         const palabra = leerPalabra(objetivo);
@@ -788,16 +798,10 @@ function leerSegmentos(texto, dialecto) {
         if (redireccion.heredoc) {
           heredocs.push({ delimitador: palabra.valor, quitarTabs: Boolean(redireccion.quitarTabs) });
         }
-      } else if (hayPalabra) {
-        const palabra = leerPalabra(objetivo);
-        if (palabra === null) return { error: true };
-        palabra.esDestinoDeRedireccion = false;
-        palabras.push(palabra);
-        i = palabra.fin;
-        if (redireccion.heredoc) {
-          heredocs.push({ delimitador: palabra.valor, quitarTabs: Boolean(redireccion.quitarTabs) });
-        }
       }
+      // Sin destino aparte (`2>&1`, `<&-`) no se lee ninguna palabra: lo que
+      // sigue se lee en la vuelta siguiente, como cualquier otro texto (otra
+      // redireccion, una palabra o un separador).
       continue;
     }
     if (caracter === '&') {
@@ -965,6 +969,18 @@ function terminalDePalabra(palabra) {
   return null;
 }
 
+// Ante la duda, informa: al leer un texto como `cmd` o PowerShell, una terminal
+// POSIX o una opcion de cadena POSIX escrita con el escape del dialecto (`^` en
+// `cmd`, el acento grave en PowerShell) solo se reconoce en esa lectura; la
+// lectura POSIX de la misma cadena no la ve, asi que su cadena interna no se
+// abriria en ninguna.
+function palabraPosixEscapada(palabra, dialecto) {
+  const escape = ESCAPE_DE_DIALECTO.get(dialecto);
+  if (escape === undefined || !palabra.crudo.includes(escape)) return false;
+  if (RE_OPCION_POSIX_CON_C.test(palabra.valor)) return true;
+  return TERMINALES_POSIX.has(nombreDeTerminalDeTexto(palabra.valor));
+}
+
 // Dialectos con que se lee una cadena: el de la terminal y, si es de Windows
 // (`cmd` o PowerShell), tambien POSIX. Un `bash` de Git Bash lanzado desde
 // `cmd` o PowerShell recibe su linea de comando con las comillas simples
@@ -1113,6 +1129,13 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
       // evalua como opcion de las familias ya vistas y despues habilita la
       // suya para las siguientes.
       const terminal = terminalDePalabra(palabra);
+      // Ante la duda, informa: una terminal POSIX o un `-c` escritos con el
+      // escape de `cmd` o PowerShell se informan (la regla de abajo sigue
+      // valiendo: no se abren las opciones de esa familia en esta lectura).
+      if (dialecto !== DIALECTO_POSIX && palabraPosixEscapada(palabra, dialecto)) {
+        estado.memo.set(clave, true);
+        return true;
+      }
       for (const dialectoHijo of dialectosHijos) {
         // Las cadenas de una familia POSIX (`bash -c`) se abren al leer el
         // texto como POSIX. Cuando el texto se lee como `cmd` o PowerShell,

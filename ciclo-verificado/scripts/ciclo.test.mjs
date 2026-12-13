@@ -8978,6 +8978,61 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     assert.deepEqual(sesentaYCinco.clases, ['fuera']);
     assert.ok(sesentaYCinco.ms < 1000, `65 cadenas: ${sesentaYCinco.ms} ms`);
   });
+
+  test('r5 C1: una redireccion sin destino aparte no se come la palabra siguiente', () => {
+    for (const command of [
+      'bash -c 2>&1 >/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c 2>&1 >/dev/null cd',
+      'bash -c <&- 2>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c 1>&2 2>/dev/null cd',
+      'bash -c 2>&1 "cat C:/secreto.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      'bash -c 2>&1 >/dev/null "ls"',
+      'bash -c <&- 2>/dev/null "ls"',
+      'ls 2>&1 >/dev/null',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('r5 C2: el delimitador del heredoc es destino y no la cadena de -c', () => {
+    unicoFuera('bash -c <<EOF "cp --target-directory=C:/otra a.txt"\nhola\nEOF');
+    assert.deepEqual(accesos('bash -c <<EOF "ls"\nhola\nEOF'), []);
+    // Sin delimitador el heredoc no se puede leer: ante la duda, informa.
+    unicoFuera('bash -c <<');
+  });
+
+  test('r5 C3: el escape de cmd y PowerShell sobre la terminal o el -c informa', () => {
+    // El escape del dialecto va aparte: el comando es el mismo, pero el
+    // extractor de la prueba diferencial lee el literal crudo y `b^ash` no le
+    // suena a terminal. Asi esa prueba se queda como esta.
+    const circunflejo = '^';
+    const acento = '`';
+    for (const command of [
+      `cmd //c b${circunflejo}ash -c "cp --target-directory=C:/otra a.txt"`,
+      `cmd //c bash ${circunflejo}-c "cp --target-directory=C:/otra a.txt"`,
+      `cmd //c "b${circunflejo}ash -c cd"`,
+      `cmd //c "bash ${circunflejo}-c cd"`,
+      `pwsh -c 'b${acento}ash -c "cp --target-directory=C:/otra a.txt"'`,
+    ]) {
+      unicoFuera(command);
+    }
+    unicoFuera(`cmd //c b${circunflejo}ash -c "cd .. && cat ../secreto.txt"`, {
+      workdir: `${REPO}/sub`,
+    });
+    // No se abren las opciones POSIX en la lectura de cmd o PowerShell: sin
+    // escape, las mismas cadenas siguen dentro.
+    for (const command of [
+      'cmd //c "bash -c \'cat ./a.txt\'"',
+      'cmd //c "bash -c \'ls\'"',
+      'cmd //c echo a^&b',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
 });
 
 describe('PR4: par de opencode con variantes', () => {

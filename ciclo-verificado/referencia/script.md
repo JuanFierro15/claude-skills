@@ -264,7 +264,9 @@ Límites:
   comillas extremas, sin los destinos de redirección. Las redirecciones se
   reconocen con descriptor numérico opcional delante: `>`, `>>`, `>|`, `<`,
   `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`, `&>` y `&>>`; `>&N`, `<&N`, `>&-` y
-  `<&-` no llevan destino aparte. Una `\` seguida de salto de línea fuera de
+  `<&-` no llevan destino aparte (tras ellas no se lee ninguna palabra: lo que
+  sigue se lee como cualquier otro texto) y el delimitador de `<<` y `<<-` es
+  su destino, no la cadena de `-c`. Una `\` seguida de salto de línea fuera de
   comillas simples y del cuerpo de un heredoc, y una redirección sin destino,
   hacen que el lector no pueda leer el texto: ante la duda, se informa. Un `#`
   abre comentario solo al principio del texto o después de espacio, tabulador,
@@ -275,7 +277,10 @@ Límites:
   ../../x'"` se analiza también con el lector de bash (basta con que una
   lectura salga); una opción de cadena de bash-family se abre en la lectura
   POSIX de la cadena, porque en la de `cmd` o PowerShell sus comillas simples
-  no son comillas y el valor se parte en pedazos. Una
+  no son comillas y el valor se parte en pedazos. Ante la duda, se informa un
+  nombre de terminal de bash-family o un `-c` escritos con el escape de su
+  dialecto (`^` en `cmd`, el acento grave en PowerShell): `cmd //c b^ash -c
+  "..."` y `cmd //c bash ^-c "..."` salen `fuera`. Una
   terminal en cualquier posición del segmento abre sus cadenas, aunque sea un
   argumento o una ruta (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede
   haber avisos de más. Una palabra que es a la vez opción de cadena y nombre
