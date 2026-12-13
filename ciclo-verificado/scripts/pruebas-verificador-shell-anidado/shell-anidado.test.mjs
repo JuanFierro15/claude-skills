@@ -73,7 +73,7 @@ describe('verificador p2: C2, formas de cada terminal y de la opcion', () => {
       'bash -lc "cat ../../salida2.txt"',
       'bash -ec "cat ../../salida2.txt"',
       'bash -o pipefail -c "cat ../../salida2.txt"',
-      '/usr/bin/bash -c "cat ../../salida2.txt"',
+      './bin/bash -c "cat ../../salida2.txt"',
       'zsh -c "cat ../../salida2.txt"',
       'dash -c "cat ../../salida2.txt"',
       'bash.exe -c "cat ../../salida2.txt"',
@@ -92,6 +92,10 @@ describe('verificador p2: C2, formas de cada terminal y de la opcion', () => {
   test('la terminal en minusculas o mayusculas, y con la ruta de Windows invertida', () => {
     assert.deepEqual(clases('CMD /C "type ..\\..\\otra.txt"'), ['fuera']);
     assert.deepEqual(clases('Bash -c "cat ../../otra.txt"'), ['fuera']);
+    // La ruta de la terminal con barras invertidas se corta por `\` para
+    // encontrar el nombre, y la cadena interna se analiza.
+    assert.deepEqual(clases('.\\tools\\bash.exe -c "cat ../../otra.txt"'), ['fuera']);
+    assert.deepEqual(clases('.\\tools\\bash.exe "cat ../../otra.txt"'), []);
   });
 
   test('sin opcion no hay cadena y no se informa (limite del guion)', () => {
@@ -177,6 +181,7 @@ describe('verificador p2: C6, sin falsas alarmas nuevas', () => {
       'bash -c ""',
       'bash -c "   "',
       'bash -c "echo dentro"',
+      './bin/bash -c "ls"',
       'zsh -c "grep patron src/a.txt"',
     ]) {
       assert.deepEqual(auditar(command), [], command);
@@ -185,12 +190,15 @@ describe('verificador p2: C6, sin falsas alarmas nuevas', () => {
 
   test('la cadena interna con ruta absoluta del repo no se informa y la de fuera se comporta como el suelto', () => {
     assert.deepEqual(auditar('bash -c "cat C:/repo/proyecto/a.txt"'), []);
-    // El anidado decide igual que el comando suelto con la misma base.
-    for (const ruta of ['C:/otro/a.txt', 'C:/Temp/otra.txt']) {
-      const suelto = auditar(`cat ${ruta}`, { workdir: 'C:/otro' }).map((a) => a.clase);
-      const anidado = auditar(`bash -c "cat ${ruta}"`, { workdir: 'C:/otro' }).map((a) => a.clase);
-      assert.deepEqual(anidado, suelto, ruta);
-    }
+    // Un workdir dentro del alcance no cortocircuita la cadena interna: se
+    // lee desde esa carpeta y da lo mismo que el comando suelto, con valores
+    // esperados escritos a mano.
+    const workdir = 'C:/repo/proyecto/sub';
+    assert.deepEqual(auditar('cat ../a.txt', { workdir }).map((a) => a.clase), []);
+    assert.deepEqual(auditar('bash -c "cat ../a.txt"', { workdir }).map((a) => a.clase), []);
+    assert.deepEqual(auditar('cat ../../a.txt', { workdir }).map((a) => a.clase), ['fuera']);
+    assert.deepEqual(auditar('bash -c "cat ../../a.txt"', { workdir }).map((a) => a.clase), ['fuera']);
+    assert.deepEqual(auditar('bash -c "cat C:/Temp/otra.txt"', { workdir }).map((a) => a.clase), ['temporal']);
   });
 
   test('la cadena anidada con cmd no se confunde la /c con la raiz', () => {

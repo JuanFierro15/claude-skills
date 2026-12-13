@@ -510,7 +510,10 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
 - La auditoría de los turnos es un aviso para revisar, no un aislamiento: un
   agente que corre código (`node script.js`, `$(...)`) puede leer cualquier
   cosa sin que se vea. Lo que va dentro de `bash -c "..."` y similares sí
-  se analiza, pero no `-EncodedCommand` ni el código de un intérprete. Ver
+  se analiza, pero no `-EncodedCommand` ni el código de un intérprete. Las
+  comillas dentro de comillas o escapadas pueden ocultar una ruta, y un `cd`
+  previo del mismo comando no cambia la base de la cadena interna. El `/c` de
+  `cmd` solo se descarta cuando `cmd` es el comando del segmento. Ver
   [referencia/script.md](referencia/script.md).
 - Las skills propias están en un repositorio git en `~/.claude/skills`
   (`JuanFierro15/claude-skills`), que ignora las demás. Los cambios de texto

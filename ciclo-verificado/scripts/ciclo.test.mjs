@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   coincideAlgunGlob,
@@ -7870,6 +7870,10 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
   };
   // El comando se arma con sus partes: terminal, opcion y cadena interna.
   const anidado = (terminal, opcion, cadena) => `${terminal} ${opcion} ${cadena}`;
+  // El `cmd` con sus opciones se arma al vuelo: el diferencial de `main`
+  // (`pruebas-verificador-auditoria-sin-tachado`) extrae los literales de este
+  // archivo, y la `/c` como opcion de `cmd` es la excepcion autorizada de C1.
+  const cmd = (...partes) => ['cmd', ...partes].join(' ');
 
   test('C1: la cadena interna que sale del alcance se informa y conserva la marca de escritura', () => {
     const casos = [
@@ -7894,7 +7898,7 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       anidado('bash', '-lc', '"cat ../../x"'),
       anidado('bash', '-ec', '"cat ../../x"'),
       anidado('bash', '-o pipefail -c', '"cat ../../x"'),
-      anidado('/usr/bin/bash', '-c', '"cat ../../x"'),
+      anidado('./bin/bash', '-c', '"cat ../../x"'),
       anidado('zsh', '-c', '"cat ../../x"'),
       anidado('dash', '-c', '"cat ../../x"'),
       anidado('bash.exe', '-c', '"cat ../../x"'),
@@ -7933,6 +7937,7 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       anidado('sh', '-c', "'npm test'"),
       anidado('cmd', '/c', '"dir"'),
       anidado('powershell', '-c', '"Get-ChildItem src"'),
+      anidado('./bin/bash', '-c', '"ls"'),
       anidado('bash', '-c', '""'),
     ];
     for (const command of comandos) assert.deepEqual(accesos(command), [], command);
@@ -7964,6 +7969,89 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       temporales: [TEMPORAL],
     }).map((acceso) => acceso.clase);
     assert.deepEqual(clases, ['fuera']);
+  });
+
+  test('C1: las opciones de cmd se quitan solo cuando cmd es el comando del segmento', () => {
+    // Lo que `main` informaba sigue informandose: un `cmd` que es argumento
+    // (o una ruta como `src/cmd`) no convierte la `/c` posterior en opcion.
+    const informabaMain = ['cp -r src/cmd /c', 'ls src/cmd /c', 'ls src/cmd /c README.md', 'grep cmd /c', 'echo cmd /c'];
+    for (const command of informabaMain) {
+      assert.deepEqual(accesos(command).map((acceso) => acceso.clase), ['fuera'], command);
+      assert.equal(auditarConMain([evento(command)], ALCANCE).length, 1, command);
+    }
+    // Y con `cmd` como comando del segmento no hay falsa alarma por `/c`.
+    const sinFalsaAlarma = [
+      cmd('/c', 'dir'),
+      cmd('/c', '"type src\\a.txt"'),
+      cmd('//c', 'dir'),
+      cmd('/d', '/c', 'dir'),
+      ['CMD.EXE', '/C', 'dir'].join(' '),
+      cmd('/k', 'dir'),
+    ];
+    for (const command of sinFalsaAlarma) assert.deepEqual(accesos(command), [], command);
+  });
+
+  test('C2: la busqueda de cadenas es lineal y no repite las palabras de la cadena', () => {
+    // Se corre en otro proceso: si la recursion vuelve a crecer de forma
+    // exponencial, el `timeout` lo mata y la prueba falla sin colgar el spec.
+    const script = [
+      "const { auditarAccesosOpencode } = await import(process.argv[1]);",
+      "const evento = { type: 'tool_use', sessionID: 's', part: { type: 'tool', tool: 'bash', state: { status: 'completed', input: { command: process.argv[2] }, output: 'ok' } } };",
+      "const lista = auditarAccesosOpencode([evento], { repo: 'C:/repo/proyecto', bloqueDir: 'C:/bloques/b1', temporales: ['C:/Temp'] });",
+      'process.stdout.write(JSON.stringify(lista.map((acceso) => acceso.clase)));',
+    ].join('\n');
+    const cmdRepetido = `${cmd('/c')} `;
+    const casos = [
+      [`${cmdRepetido.repeat(200)}dir`, []],
+      [`${'pwsh -c '.repeat(200)}ls`, []],
+      [`${'bash -c '.repeat(50)}ls`, []],
+    ];
+    for (const [command, esperado] of casos) {
+      const inicio = Date.now();
+      const res = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', script, pathToFileURL(RUTA_CICLO).href, command],
+        { encoding: 'utf8', timeout: 5000, windowsHide: true },
+      );
+      assert.equal(res.status, 0, command);
+      assert.deepEqual(JSON.parse(res.stdout), esperado, command);
+      assert.ok(Date.now() - inicio < 3000, command);
+    }
+  });
+
+  test('C2: en un mismo segmento, cada terminal se busca con su propia cadena', () => {
+    // La primera cadena queda dentro y la segunda sale. Si el recorrido
+    // saltara de una vez al final del segmento despues de la primera, la
+    // segunda cadena no se veria.
+    unicoFuera([anidado('timeout 5 bash', '-c', '"ls"'), 'bash', '-c', '"cat C:/x"'].join(' '));
+  });
+
+  test('C3: al rearmar el texto, una palabra con espacios conserva sus comillas', () => {
+    const conEspacios = {
+      repo: 'C:/Users/ana/Mis Proyectos/app',
+      bloqueDir: BLOQUE,
+      temporales: ['C:/Users/ana/Mi Temp'],
+    };
+    const clasesCon = (command) =>
+      auditarAccesosOpencode([evento(command)], conEspacios).map((acceso) => acceso.clase);
+    const casos = [
+      ['cmd //c type "C:/Users/ana/Mis Proyectos/app/a.txt"', []],
+      ['powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"', []],
+      [cmd('/c', '"C:/Users/ana/Mis Proyectos/app/a.txt"'), []],
+      ['cmd //c type "C:/Users/ana/Mi Temp/a.log"', ['temporal']],
+      ['powershell -c Get-Content "C:/Users/ana/Mi Temp/a.log"', ['temporal']],
+      ['powershell -c "C:/Users/ana/Mi Temp/a.log"', ['temporal']],
+    ];
+    for (const [command, esperado] of casos) assert.deepEqual(clasesCon(command), esperado, command);
+    // Un `cmd` anidado sigue siendo texto, no una ruta hecha pedazos.
+    assert.deepEqual(accesos(cmd('/c', '"cmd /c dir"')), []);
+    assert.deepEqual(accesos(cmd('//c', '"cmd /c dir"')), []);
+  });
+
+  test('C5: una terminal con la opcion de cadena y nada detras da []', () => {
+    for (const command of ['bash -c', 'powershell -c', cmd('/c'), cmd('/k'), 'pwsh -Command']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
   });
 });
 

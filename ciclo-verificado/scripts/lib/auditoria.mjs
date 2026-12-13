@@ -432,9 +432,11 @@ function comandoSaleDelRepo(comando, alcance, base) {
 // tambien para el comando que la envuelve. La terminal se busca en cualquier
 // posicion del segmento (`timeout 5 bash -c ...`) y la cadena se analiza de
 // forma recursiva: cada cadena es mas corta que el comando que la contiene, asi
-// que la recursion termina sola. Queda fuera `-EncodedCommand` de PowerShell,
-// el codigo de un interprete (`node -e`, `python -c`) y un script por archivo
-// (`bash script.sh`).
+// que la recursion termina sola. Las palabras que ya quedaron dentro de una
+// cadena no se recorren otra vez en el mismo nivel (el recorrido es lineal) y
+// una palabra con espacios vuelve entre comillas al rearmar el texto. Queda
+// fuera `-EncodedCommand` de PowerShell, el codigo de un interprete (`node -e`,
+// `python -c`) y un script por archivo (`bash script.sh`).
 // ---------------------------------------------------------------------------
 
 const TERMINALES_ANIDADAS = new Set(['bash', 'sh', 'zsh', 'dash', 'powershell', 'pwsh', 'cmd']);
@@ -457,46 +459,118 @@ function nombreDeTerminal(palabra) {
   return nombre.toLowerCase().replace(/\.exe$/, '');
 }
 
-// Cadena interna que recibe la terminal de `tokens[indice]`, o null si no es
-// una terminal o no trae opcion con cadena. En bash-family la cadena es la
-// palabra que sigue a la opcion; en PowerShell y cmd, todas las palabras que
-// siguen, unidas con un espacio.
-function cadenaDeTerminal(tokens, indice) {
-  const terminal = nombreDeTerminal(tokens[indice]);
+// Palabras de un comando con su texto original: se conservan las comillas para
+// poder rearmar el texto de una cadena interna tal como lo recibe la terminal.
+function palabrasDeComando(comando) {
+  return (comando.match(/(?:"[^"]*"|'[^']*'|[^\s;&|<>"'()\u0060]+)+/g) ?? [])
+    .map((cruda) => ({
+      cruda,
+      token: quitarComillasExtremas(
+        cruda.replace(/"([^"]*)"|'([^']*)'/g, (_, dobles, simples) => dobles ?? simples),
+      ),
+    }))
+    .filter((palabra) => palabra.token.length > 0);
+}
+
+// Cadena interna que recibe la terminal de `palabras[indice]` y el indice de
+// la ultima palabra que esa cadena abarca, o null si no es una terminal o no
+// trae opcion con cadena. En bash-family la cadena es la palabra que sigue a
+// la opcion; en PowerShell y cmd, el resto del segmento. `ultimo` marca que
+// esas palabras ya quedaron dentro de la cadena: no se recorren otra vez en el
+// mismo nivel.
+function cadenaDeTerminal(palabras, indice) {
+  const terminal = nombreDeTerminal(palabras[indice].token);
   if (!TERMINALES_ANIDADAS.has(terminal)) return null;
-  for (let i = indice + 1; i < tokens.length; i += 1) {
-    const opcion = tokens[i];
+  for (let i = indice + 1; i < palabras.length; i += 1) {
+    const opcion = palabras[i].token;
     if (terminal === 'powershell' || terminal === 'pwsh') {
       if (RE_OPCION_POWERSHELL_CON_C.test(opcion)) {
-        const cadena = tokens.slice(i + 1).join(' ');
-        return cadena.length > 0 ? cadena : null;
+        const cadena = textoQueSigue(palabras, i + 1);
+        return cadena === null ? null : { cadena, ultimo: palabras.length - 1 };
       }
       continue;
     }
     if (terminal === 'cmd') {
       if (RE_OPCION_CMD_CON_C.test(opcion)) {
-        const cadena = tokens.slice(i + 1).join(' ');
-        return cadena.length > 0 ? cadena : null;
+        const cadena = textoQueSigue(palabras, i + 1);
+        return cadena === null ? null : { cadena, ultimo: palabras.length - 1 };
       }
       continue;
     }
-    if (RE_OPCION_BASH_CON_C.test(opcion)) return tokens[i + 1] ?? null;
+    if (RE_OPCION_BASH_CON_C.test(opcion)) {
+      return palabras[i + 1] === undefined ? null : { cadena: palabras[i + 1].token, ultimo: i + 1 };
+    }
   }
   return null;
 }
 
-// Quita del segmento las opciones de `cmd` (`/c`, `//c`, `/k`, `//k`) cuando
-// ya hay un `cmd` antes: una sola barra se leeria como la raiz de la unidad
-// `C:` y daria una falsa alarma (`cmd /c "dir"`). La cadena interna se analiza
-// aparte.
+// Texto que recibe una terminal de PowerShell o cmd: las palabras que siguen,
+// tal como estan escritas. Una sola palabra entre comillas va sin ellas: la
+// terminal las quita al recibir ese unico argumento. Asi `"Get-Content x"` se
+// lee como el comando suelto y `"C:/Mi ruta/a.txt"` sigue siendo una ruta.
+function textoQueSigue(palabras, desde) {
+  const partes = palabras.slice(desde);
+  if (partes.length === 0) return null;
+  for (const [comilla, patron] of [
+    ['"', /^"[^"]*"$/],
+    ["'", /^'[^']*'$/],
+  ]) {
+    if (partes.length === 1 && patron.test(partes[0].cruda)) {
+      const contenido = partes[0].cruda.slice(1, -1);
+      if (!contenido) return null;
+      // Una ruta con espacios es un solo argumento: se deja entre comillas.
+      return pareceRutaAbsoluta(contenido) ? `${comilla}${contenido}${comilla}` : contenido;
+    }
+  }
+  return partes.map((parte) => parte.cruda).join(' ');
+}
+
+// Une las palabras de un comando para volver a leerlo como texto: una palabra
+// que trae espacios va entre comillas dobles para que siga siendo una sola.
+function unirPalabras(tokens) {
+  return tokens.map((token) => (/\s/.test(token) ? `"${token}"` : token)).join(' ');
+}
+
+// Opciones propias de `cmd` de una letra (`/d`, `/q`, `/s`), que pueden ir
+// entre `cmd` y la opcion de la cadena. `/c` y `/k` van aparte porque abren
+// la cadena.
+const RE_OPCION_CMD_DE_UNA_LETRA = /^(?:\/\/|\/)[a-z]$/i;
+
+// true si `token` es el `cmd` que corre el segmento: `cmd`, `cmd.exe` o una
+// ruta absoluta que termina en `cmd.exe`. Una ruta relativa (`src/cmd`,
+// `tools/cmd.exe`) es un argumento, no la terminal.
+function esCmdComandoDelSegmento(token) {
+  if (token === undefined) return false;
+  const partes = token.split(/[\\/]/);
+  const nombre = (partes.pop() ?? '').toLowerCase();
+  if (nombre === 'cmd') return partes.length === 0;
+  if (nombre !== 'cmd.exe') return false;
+  return partes.length === 0 || pareceRutaAbsoluta(token);
+}
+
+// Quita del segmento las opciones de `cmd` (`/c`, `//c`, `/k` y `//k`, junto
+// con las de una letra que las preceden) cuando `cmd` es el comando del
+// segmento: una sola barra se leeria como la raiz de la unidad `C:` y daria
+// una falsa alarma (`cmd /c "dir"`). La cadena interna se analiza aparte.
 function segmentoSinOpcionesDeCmd(texto) {
   const tokens = tokensDeComando(texto);
-  const indice = tokens.findIndex((token) => nombreDeTerminal(token) === 'cmd');
-  if (indice === -1) return texto;
-  if (!tokens.slice(indice + 1).some((token) => RE_OPCION_CMD_CON_C.test(token))) return texto;
-  return tokens
-    .filter((token, i) => i <= indice || !RE_OPCION_CMD_CON_C.test(token))
-    .join(' ');
+  let i = 0;
+  while (i < tokens.length && RE_ASIGNACION.test(tokens[i])) i += 1;
+  if (!esCmdComandoDelSegmento(tokens[i])) return texto;
+  const comando = i;
+  i += 1;
+  while (
+    i < tokens.length &&
+    RE_OPCION_CMD_DE_UNA_LETRA.test(tokens[i]) &&
+    !RE_OPCION_CMD_CON_C.test(tokens[i])
+  ) {
+    i += 1;
+  }
+  if (i >= tokens.length || !RE_OPCION_CMD_CON_C.test(tokens[i])) return texto;
+  // Lo que va tras la opcion es la cadena interna: se analiza aparte, de forma
+  // recursiva. El comando suelto queda solo con `cmd`, sin las opciones que
+  // una sola barra convertiria en rutas de la unidad `C:`.
+  return unirPalabras(tokens.slice(0, comando + 1));
 }
 
 // Aplica lo anterior a cada segmento y vuelve a armar el comando con sus
@@ -515,10 +589,15 @@ function comandoSaleDelRepoConCadenas(comando, alcance, base) {
   if (comandoSaleDelRepo(comandoSinOpcionesDeCmd(comando), alcance, base)) return true;
   if (typeof comando !== 'string' || comando.trim().length === 0) return false;
   for (const { texto } of segmentosDeComando(comando)) {
-    const tokens = tokensDeComando(texto);
-    for (let i = 0; i < tokens.length; i += 1) {
-      const cadena = cadenaDeTerminal(tokens, i);
-      if (cadena !== null && comandoSaleDelRepoConCadenas(cadena, alcance, base)) return true;
+    const palabras = palabrasDeComando(texto);
+    for (let i = 0; i < palabras.length; i += 1) {
+      const encontrada = cadenaDeTerminal(palabras, i);
+      if (encontrada === null) continue;
+      if (comandoSaleDelRepoConCadenas(encontrada.cadena, alcance, base)) return true;
+      // Esas palabras ya se analizaron dentro de la cadena: no se recorren
+      // otra vez en este nivel (si no, cada terminal repetida duplica el
+      // trabajo y el recorrido crece de forma exponencial).
+      i = encontrada.ultimo;
     }
   }
   return false;

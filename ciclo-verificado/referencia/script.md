@@ -234,7 +234,20 @@ Límites:
   (`sh -c '...'` dentro de `bash -c`). En bash-family la cadena es la palabra
   que sigue a una opción corta con `c` (`-c`, `-lc`, `-ec`); en PowerShell,
   las palabras que siguen a `-c` o `-command`; en `cmd`, las que siguen a
-  `/c` o `/k`;
+  `/c` o `/k`. El recorrido es lineal: una terminal no vuelve a analizar las
+  palabras que ya tomó como cadena. Al rearmar el texto, una palabra con
+  espacios conserva sus comillas;
+- el `/c` de `cmd` (y `/k`, `//c`, `//k`, junto con las opciones de una letra
+  que las preceden) se descarta como opción solo cuando `cmd`, `cmd.exe` o una
+  ruta absoluta que termina en `cmd.exe` es el comando del segmento, es decir,
+  su primera palabra después de las asignaciones `NOMBRE=valor`. Un `cmd` que
+  es un argumento, o una ruta relativa como `src/cmd`, no cambia cómo se lee
+  la `/c`: sigue siendo la raíz de la unidad `C:`;
+- las comillas dentro de comillas y las comillas escapadas dentro de la
+  cadena (`bash -c '"./a" "C:/x"'`, `bash -c "grep \"a b\" C:/x"`) pueden
+  ocultar una ruta, igual que en la versión anterior; y un `cd` previo del
+  mismo comando no cambia la base de la cadena interna: se lee desde el
+  `workdir`, como si fuera un comando suelto;
 - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
   variables y las cadenas internas de esas terminales;
 - sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
