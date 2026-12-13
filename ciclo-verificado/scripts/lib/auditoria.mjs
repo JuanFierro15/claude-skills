@@ -425,6 +425,788 @@ function comandoSaleDelRepo(comando, alcance, base) {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Terminales anidadas: `bash -c "..."`, `sh -c`, `powershell -c` y `cmd /c`
+// reciben un comando como texto. La auditoria de `main` se aplica al comando
+// de afuera tal cual, sin excepciones (`cmd /c` se sigue leyendo como la
+// raiz de `C:`, igual que en `main`: issue #42), y el analisis anidado solo
+// suma: cada cadena interna se construye desde los valores de las palabras que
+// esa terminal recibe y se analiza como un comando suelto, sus rutas fuera del
+// alcance (comando entero y palabra por palabra) y, otra vez, sus terminales
+// anidadas. Se lee cada dialecto con sus comillas, escapes, separadores,
+// redirecciones y heredocs. Las cadenas de `cmd` y PowerShell se leen ademas
+// como POSIX: un `bash` de Git Bash lanzado desde ahi recibe sus comillas
+// simples intactas. Ante cualquier duda (lector que no puede leer el texto,
+// demasiada profundidad o demasiadas cadenas) se informa. Queda fuera
+// `-EncodedCommand` de PowerShell, el codigo de un interprete (`node -e`,
+// `python -c`), un script por archivo (`bash script.sh`) y las opciones de
+// `cmd` distintas de `/c` y `/k` (issue #42).
+// ---------------------------------------------------------------------------
+
+const DIALECTO_POSIX = 'posix';
+const DIALECTO_CMD = 'cmd';
+const DIALECTO_POWERSHELL = 'powershell';
+
+const TERMINALES_ANIDADAS = new Set(['bash', 'sh', 'zsh', 'dash', 'powershell', 'pwsh', 'cmd']);
+
+// Terminales de la familia POSIX: las unicas que ejecutan la cadena de `-c`.
+const TERMINALES_POSIX = new Set(['bash', 'sh', 'zsh', 'dash']);
+
+// Escape nativo de la linea de comandos de cada dialecto de Windows: en `cmd`
+// el acento circunflejo y en PowerShell el acento grave.
+const ESCAPE_DE_DIALECTO = new Map([
+  [DIALECTO_CMD, '^'],
+  [DIALECTO_POWERSHELL, '\u0060'],
+]);
+
+const MAX_PROFUNDIDAD_ANIDADA = 6;
+const MAX_CADENAS_ANIDADAS = 64;
+
+// Opcion corta de bash/sh/zsh/dash con un solo guion, solo letras y una `c`
+// (`-c`, `-lc`, `-ec`, `-xc`; no `--rcfile`).
+const RE_OPCION_POSIX_CON_C = /^-[A-Za-z]*c[A-Za-z]*$/;
+
+// `-c`, `-co`, `-com`, ..., `-command`, tambien con `/`, y con `:valor` pegado.
+const RE_OPCION_POWERSHELL_CON_C =
+  /^[-/](?:c|co|com|comm|comma|comman|command)(?::([\s\S]*))?$/i;
+
+// `cmd` toma `/c`, `//c`, `/k` o `//k`, sin distinguir mayusculas.
+const RE_OPCION_CMD_CON_C = /^(?:\/\/|\/)[ck]$/i;
+
+// Nombre de una terminal dentro de una palabra, tras la ultima `/` o `\`, sin
+// comillas extremas, en minusculas y sin `.exe`.
+function nombreDeTerminalDeTexto(texto) {
+  const limpio = String(texto).replace(/^["']+|["']+$/g, '');
+  const nombre = (limpio.split(/[\\/]/).pop() ?? '').toLowerCase();
+  return nombre.replace(/\.exe$/, '');
+}
+
+// Dialecto de la cadena que recibe cada terminal.
+function dialectoDeTerminal(terminal) {
+  if (terminal === 'cmd') return DIALECTO_CMD;
+  if (terminal === 'powershell' || terminal === 'pwsh') return DIALECTO_POWERSHELL;
+  return DIALECTO_POSIX;
+}
+
+function esEspacioDeTexto(caracter) {
+  return caracter === ' ' || caracter === '\t';
+}
+
+// Fin de una duplicacion de descriptor (`>&N`, `<&N`, `>&-`, `<&-`): consume
+// los digitos o el `-`. Devuelve `desde` si no hay ninguno (el `&` forma parte
+// del operador y lo que sigue es la palabra del destino).
+function finDeDuplicacion(texto, desde) {
+  let m = desde;
+  while (m < texto.length && texto[m] >= '0' && texto[m] <= '9') m += 1;
+  if (m > desde) return m;
+  if (texto[desde] === '-') return desde + 1;
+  return desde;
+}
+
+// Lee la redireccion que empieza en `posicion`, si la hay. Devuelve el fin del
+// operador, si la palabra que sigue es su destino y, en POSIX, si abre un
+// heredoc. Reconoce `>`, `>>`, `>|`, `<`, `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`,
+// `&>` y `&>>`, con descriptor numerico opcional delante. `>&N`, `<&N`, `>&-`
+// y `<&-` no llevan destino aparte; `<<` y `<<-` lo llevan (el delimitador).
+function leerRedireccion(texto, posicion, dialecto) {
+  let i = posicion;
+  if (dialecto === DIALECTO_POSIX && texto[i] === '&' && texto[i + 1] === '>') {
+    i += 2;
+    if (texto[i] === '>') i += 1;
+    return { fin: i, destino: true };
+  }
+  if (dialecto === DIALECTO_POWERSHELL && texto[i] === '*') i += 1;
+  while (i < texto.length && texto[i] >= '0' && texto[i] <= '9') i += 1;
+  const operador = texto[i];
+  if (operador !== '>' && operador !== '<') return null;
+  if (operador === '>') {
+    let j = i + 1;
+    if (texto[j] === '>') j += 1;
+    if (texto[j] === '|') return { fin: j + 1, destino: true };
+    if (texto[j] === '&') {
+      const k = finDeDuplicacion(texto, j + 1);
+      if (k > j + 1) return { fin: k, destino: false };
+      return { fin: j + 1, destino: true };
+    }
+    return { fin: j, destino: true };
+  }
+  // `<`: `<<<` entrega una palabra, `<<`/`<<-` abren un heredoc cuyo
+  // delimitador es su destino y `<&` no lleva destino (`<&N`, `<&-`).
+  let j = i + 1;
+  if (texto[j] === '<') {
+    j += 1;
+    if (texto[j] === '<') return { fin: j + 1, destino: true };
+    if (texto[j] === '-') return { fin: j + 1, destino: true, heredoc: true, quitarTabs: true };
+    return { fin: j, destino: true, heredoc: true, quitarTabs: false };
+  }
+  if (texto[j] === '>') j += 1;
+  if (texto[j] === '&') {
+    const k = finDeDuplicacion(texto, j + 1);
+    if (k > j + 1) return { fin: k, destino: false };
+    return { fin: j + 1, destino: true };
+  }
+  return { fin: j, destino: true };
+}
+
+// Salta el cuerpo de los heredocs pendientes desde `desde`. Devuelve la
+// posicion siguiente al ultimo delimitador o null si alguno no aparece.
+function saltarCuerposDeHeredoc(texto, desde, heredocs) {
+  let i = desde;
+  for (const { delimitador, quitarTabs } of heredocs) {
+    let encontrado = false;
+    while (i <= texto.length) {
+      let fin = texto.indexOf('\n', i);
+      if (fin === -1) fin = texto.length;
+      let linea = texto.slice(i, fin);
+      if (linea.endsWith('\r')) linea = linea.slice(0, -1);
+      if (quitarTabs) linea = linea.replace(/^\t+/, '');
+      if (linea === delimitador) {
+        i = fin >= texto.length ? texto.length : fin + 1;
+        encontrado = true;
+        break;
+      }
+      if (fin >= texto.length) break;
+      i = fin + 1;
+    }
+    if (!encontrado) return null;
+  }
+  return i;
+}
+
+// Lector de palabras por dialecto. Devuelve `{ segmentos }` donde cada segmento
+// trae su texto crudo y sus palabras `{ valor, crudo, inicio, fin,
+// esDestinoDeRedireccion }`, o `{ error: true }` si no puede leer el texto
+// (comilla sin cerrar, heredoc sin su delimitador).
+function leerSegmentos(texto, dialecto) {
+  const esPosix = dialecto === DIALECTO_POSIX;
+  const esCmd = dialecto === DIALECTO_CMD;
+  const segmentos = [];
+  let palabras = [];
+  let inicioSegmento = 0;
+  let heredocs = [];
+  let i = 0;
+
+  const cerrarSegmento = (fin) => {
+    segmentos.push({ texto: texto.slice(inicioSegmento, fin), palabras });
+    palabras = [];
+  };
+
+  const finDePalabra = (caracter, posicion) => {
+    if (esEspacioDeTexto(caracter) || caracter === '\n' || caracter === '\r') return true;
+    if (caracter === '<' || caracter === '>') return true;
+    if (esPosix) {
+      return ';&|(){}'.includes(caracter) || caracter === '\u0060' ||
+        (caracter === '$' && texto[posicion + 1] === '(');
+    }
+    if (esCmd) return '&|()'.includes(caracter);
+    return ';|(){}'.includes(caracter) ||
+      (caracter === '$' && texto[posicion + 1] === '(');
+  };
+
+  // Lee una palabra desde `posicion`; null si el dialecto no la puede cerrar.
+  const leerPalabra = (posicion) => {
+    const inicio = posicion;
+    let valor = '';
+    let j = posicion;
+    while (j < texto.length) {
+      const caracter = texto[j];
+      if (finDePalabra(caracter, j)) break;
+      if (esPosix) {
+        if (caracter === "'") {
+          const cierre = texto.indexOf("'", j + 1);
+          if (cierre === -1) return null;
+          valor += texto.slice(j + 1, cierre);
+          j = cierre + 1;
+          continue;
+        }
+        if (caracter === '"') {
+          let k = j + 1;
+          let cerrada = false;
+          while (k < texto.length) {
+            const c = texto[k];
+            if (c === '\\') {
+              const siguiente = texto[k + 1];
+              if (siguiente === undefined) return null;
+              // Ante la duda, informa: una `\` seguida de salto de linea no se
+              // modela ni dentro de comillas dobles.
+              if (siguiente === '\n' || siguiente === '\r') return null;
+              if (siguiente === '"' || siguiente === '\\' || siguiente === '$' || siguiente === '\u0060') {
+                valor += siguiente;
+                k += 2;
+                continue;
+              }
+              valor += c + siguiente;
+              k += 2;
+              continue;
+            }
+            if (c === '"') {
+              cerrada = true;
+              k += 1;
+              break;
+            }
+            valor += c;
+            k += 1;
+          }
+          if (!cerrada) return null;
+          j = k;
+          continue;
+        }
+        if (caracter === '\\') {
+          const siguiente = texto[j + 1];
+          if (siguiente === undefined) return null;
+          // Una `\` seguida de salto de linea fuera de comillas simples no se
+          // modela: el lector no puede leer el texto.
+          if (siguiente === '\n' || siguiente === '\r') return null;
+          valor += siguiente;
+          j += 2;
+          continue;
+        }
+      } else if (esCmd) {
+        if (caracter === '^') {
+          const siguiente = texto[j + 1];
+          if (siguiente === undefined) {
+            valor += caracter;
+            j += 1;
+            continue;
+          }
+          valor += siguiente;
+          j += 2;
+          continue;
+        }
+        if (caracter === '"') {
+          let k = j + 1;
+          let cerrada = false;
+          while (k < texto.length) {
+            const c = texto[k];
+            if (c === '"') {
+              if (texto[k + 1] === '"') {
+                valor += '"';
+                k += 2;
+                continue;
+              }
+              cerrada = true;
+              k += 1;
+              break;
+            }
+            valor += c;
+            k += 1;
+          }
+          if (!cerrada) return null;
+          j = k;
+          continue;
+        }
+      } else {
+        if (caracter === '\u0060') {
+          const siguiente = texto[j + 1];
+          if (siguiente === undefined) {
+            valor += caracter;
+            j += 1;
+            continue;
+          }
+          valor += siguiente;
+          j += 2;
+          continue;
+        }
+        if (caracter === "'" || caracter === '"') {
+          let k = j + 1;
+          let cerrada = false;
+          while (k < texto.length) {
+            const c = texto[k];
+            if (caracter === '"' && c === '\u0060') {
+              const siguiente = texto[k + 1];
+              if (siguiente === undefined) return null;
+              valor += siguiente;
+              k += 2;
+              continue;
+            }
+            if (c === caracter) {
+              if (texto[k + 1] === caracter) {
+                valor += caracter;
+                k += 2;
+                continue;
+              }
+              cerrada = true;
+              k += 1;
+              break;
+            }
+            valor += c;
+            k += 1;
+          }
+          if (!cerrada) return null;
+          j = k;
+          continue;
+        }
+      }
+      valor += caracter;
+      j += 1;
+    }
+    return { valor, crudo: texto.slice(inicio, j), inicio, fin: j, esDestinoDeRedireccion: false };
+  };
+
+  const saltarEspacios = (posicion) => {
+    let j = posicion;
+    while (j < texto.length && (texto[j] === ' ' || texto[j] === '\t')) j += 1;
+    return j;
+  };
+
+  while (i < texto.length) {
+    const caracter = texto[i];
+    if (esEspacioDeTexto(caracter)) {
+      i += 1;
+      continue;
+    }
+    if (caracter === '\n' || caracter === '\r') {
+      cerrarSegmento(i);
+      i += caracter === '\r' && texto[i + 1] === '\n' ? 2 : 1;
+      inicioSegmento = i;
+      if (heredocs.length > 0) {
+        const salto = saltarCuerposDeHeredoc(texto, i, heredocs);
+        if (salto === null) return { error: true };
+        heredocs = [];
+        i = salto;
+        inicioSegmento = i;
+      }
+      continue;
+    }
+    // `#` abre comentario solo al principio del texto o tras un espacio,
+    // tabulador, salto de linea, `;`, `&`, `|`, `(` o `)`; despues de `{` o
+    // `}` es parte de la palabra (`{#}`).
+    if (esPosix && caracter === '#') {
+      const anterior = i === 0 ? '' : texto[i - 1];
+      if (i === 0 || ' \t\r\n;&|()'.includes(anterior)) {
+        const fin = texto.indexOf('\n', i);
+        i = fin === -1 ? texto.length : fin;
+        continue;
+      }
+    }
+    // Una `\` seguida de salto de linea fuera de comillas simples no se modela:
+    // el lector no puede cerrar la palabra y el texto devuelve error.
+    const redireccion = leerRedireccion(texto, i, dialecto);
+    if (redireccion !== null) {
+      i = redireccion.fin;
+      if (redireccion.destino) {
+        const objetivo = saltarEspacios(i);
+        const hayPalabra =
+          objetivo < texto.length && texto[objetivo] !== '\n' && texto[objetivo] !== '\r';
+        // Ante la duda, informa: una redireccion sin destino no se modela.
+        if (!hayPalabra) return { error: true };
+        const palabra = leerPalabra(objetivo);
+        if (palabra === null || palabra.fin === objetivo) return { error: true };
+        palabra.esDestinoDeRedireccion = true;
+        palabras.push(palabra);
+        i = palabra.fin;
+        if (redireccion.heredoc) {
+          heredocs.push({ delimitador: palabra.valor, quitarTabs: Boolean(redireccion.quitarTabs) });
+        }
+      }
+      // Sin destino aparte (`2>&1`, `<&-`) no se lee ninguna palabra: lo que
+      // sigue se lee en la vuelta siguiente, como cualquier otro texto (otra
+      // redireccion, una palabra o un separador).
+      continue;
+    }
+    if (caracter === '&') {
+      if (texto[i + 1] === '&') {
+        cerrarSegmento(i);
+        i += 2;
+        inicioSegmento = i;
+        continue;
+      }
+      cerrarSegmento(i);
+      i += 1;
+      inicioSegmento = i;
+      continue;
+    }
+    if (caracter === '|') {
+      const doble = texto[i + 1] === '|' || (esPosix && texto[i + 1] === '&');
+      cerrarSegmento(i);
+      i += doble ? 2 : 1;
+      inicioSegmento = i;
+      continue;
+    }
+    if (esPosix && ';'.includes(caracter)) {
+      cerrarSegmento(i);
+      i += 1;
+      inicioSegmento = i;
+      continue;
+    }
+    if (!esCmd && ';'.includes(caracter)) {
+      cerrarSegmento(i);
+      i += 1;
+      inicioSegmento = i;
+      continue;
+    }
+    if ((esPosix || dialecto === DIALECTO_POWERSHELL) && '(){}'.includes(caracter)) {
+      cerrarSegmento(i);
+      i += 1;
+      inicioSegmento = i;
+      continue;
+    }
+    if (esCmd && '()'.includes(caracter)) {
+      cerrarSegmento(i);
+      i += 1;
+      inicioSegmento = i;
+      continue;
+    }
+    if ((esPosix || dialecto === DIALECTO_POWERSHELL) && caracter === '$' && texto[i + 1] === '(') {
+      cerrarSegmento(i);
+      i += 2;
+      inicioSegmento = i;
+      continue;
+    }
+    if (esPosix && caracter === '\u0060') {
+      cerrarSegmento(i);
+      i += 1;
+      inicioSegmento = i;
+      continue;
+    }
+    const palabra = leerPalabra(i);
+    if (palabra === null) return { error: true };
+    if (palabra.fin === i) {
+      // Ningun dialecto deja un caracter sin consumir: se avanza para terminar.
+      i += 1;
+      continue;
+    }
+    palabras.push(palabra);
+    i = palabra.fin;
+  }
+  cerrarSegmento(texto.length);
+  return { segmentos };
+}
+
+// true si `texto` nombra una terminal. Solo se usa cuando el lector no puede
+// leer: ahi se informa salvo que no haya ninguna terminal que analizar.
+const RE_NOMBRA_TERMINAL = /\b(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?\b/i;
+
+function nombraUnaTerminal(texto) {
+  return RE_NOMBRA_TERMINAL.test(texto);
+}
+
+// Valor de una palabra en la linea de comandos de Windows: los valores vacios
+// o con espacios, tabuladores o comillas van entre `"..."`, con las reglas de
+// barras invertidas de `CommandLineToArgvW`, y se unen con espacios.
+function valorParaLineaDeWindows(valor) {
+  if (valor === '') return '""';
+  if (!/[\s"]/.test(valor)) return valor;
+  let resultado = '"';
+  let barras = 0;
+  for (const caracter of valor) {
+    if (caracter === '\\') {
+      barras += 1;
+      continue;
+    }
+    if (caracter === '"') {
+      resultado += '\\'.repeat(barras * 2 + 1) + '"';
+      barras = 0;
+      continue;
+    }
+    resultado += '\\'.repeat(barras) + caracter;
+    barras = 0;
+  }
+  resultado += `${'\\'.repeat(barras * 2)}"`;
+  return resultado;
+}
+
+function lineaDeWindows(valores) {
+  return valores.map(valorParaLineaDeWindows).join(' ');
+}
+
+// Familia de una terminal: la de su dialecto. Las terminales de la misma
+// familia comparten sus opciones de cadena.
+function familiaDeTerminal(terminal) {
+  return dialectoDeTerminal(terminal);
+}
+
+// Cadenas que abre la opcion de cadena de `palabras[indice]` para la familia
+// `familia`, si esa palabra es una opcion de la familia. Cada opcion se abre
+// una sola vez, aunque antes hayan pasado varias terminales de la familia.
+function cadenasDeOpcion(palabras, indice, familia) {
+  const palabra = palabras[indice];
+  const cadenas = [];
+  if (familia === DIALECTO_CMD) {
+    if (!RE_OPCION_CMD_CON_C.test(palabra.valor)) return cadenas;
+    const valores = palabras
+      .slice(indice + 1)
+      .filter((otra) => !otra.esDestinoDeRedireccion)
+      .map((otra) => otra.valor);
+    if (valores.length === 0) return cadenas;
+    const linea = lineaDeWindows(valores);
+    cadenas.push(linea);
+    if (linea.startsWith('"') && linea.endsWith('"')) cadenas.push(linea.slice(1, -1));
+    return cadenas;
+  }
+  if (familia === DIALECTO_POWERSHELL) {
+    const opcion = RE_OPCION_POWERSHELL_CON_C.exec(palabra.valor);
+    if (opcion === null) return cadenas;
+    const valores = [];
+    if (opcion[1] !== undefined) valores.push(opcion[1]);
+    for (let k = indice + 1; k < palabras.length; k += 1) {
+      // El destino de una redireccion no es un valor de la terminal.
+      if (palabras[k].esDestinoDeRedireccion) continue;
+      valores.push(palabras[k].valor);
+    }
+    if (valores.length === 0) return cadenas;
+    cadenas.push(valores.join(' '));
+    cadenas.push(lineaDeWindows(valores));
+    return cadenas;
+  }
+  // POSIX: la cadena es la siguiente palabra que no es destino de redireccion.
+  if (RE_OPCION_POSIX_CON_C.test(palabra.valor)) {
+    for (let k = indice + 1; k < palabras.length; k += 1) {
+      if (palabras[k].esDestinoDeRedireccion) continue;
+      cadenas.push(palabras[k].valor);
+      break;
+    }
+  }
+  return cadenas;
+}
+
+// Nombre de la terminal de una palabra, si lo es.
+function terminalDePalabra(palabra) {
+  for (const forma of [palabra.valor, palabra.crudo]) {
+    const nombre = nombreDeTerminalDeTexto(forma);
+    if (TERMINALES_ANIDADAS.has(nombre)) return nombre;
+  }
+  return null;
+}
+
+// Ante la duda, informa: al leer un texto como `cmd` o PowerShell, una terminal
+// POSIX o una opcion de cadena POSIX escrita con el escape del dialecto (`^` en
+// `cmd`, el acento grave en PowerShell) solo se reconoce en esa lectura; la
+// lectura POSIX de la misma cadena no la ve, asi que su cadena interna no se
+// abriria en ninguna.
+function palabraPosixEscapada(palabra, dialecto) {
+  const escape = ESCAPE_DE_DIALECTO.get(dialecto);
+  if (escape === undefined || !palabra.crudo.includes(escape)) return false;
+  if (RE_OPCION_POSIX_CON_C.test(palabra.valor)) return true;
+  return TERMINALES_POSIX.has(nombreDeTerminalDeTexto(palabra.valor));
+}
+
+// Dialectos con que se lee una cadena: el de la terminal y, si es de Windows
+// (`cmd` o PowerShell), tambien POSIX. Un `bash` de Git Bash lanzado desde
+// `cmd` o PowerShell recibe su linea de comando con las comillas simples
+// intactas, asi que la cadena tambien se lee como POSIX: basta con que una
+// lectura salga.
+function dialectosDeCadena(dialectoHijo) {
+  return dialectoHijo === DIALECTO_POSIX ? [DIALECTO_POSIX] : [dialectoHijo, DIALECTO_POSIX];
+}
+
+// Base acumulada de un segmento: un `cd` que sale no se informa aqui (ya lo
+// informa `main`), solo no agrega base.
+function basesTrasSegmento(bases, texto, alcance) {
+  const cambio = cambioDeCarpeta(texto);
+  if (cambio === null || cambio.tipo !== 'carpeta') return bases;
+  const nuevas = [];
+  for (const baseActual of bases) {
+    for (const carpeta of cambio.carpetas) {
+      const absoluta = rutaDesdeToken(carpeta, baseActual);
+      if (absoluta === null || !rutaPermitida(absoluta, alcance)) continue;
+      nuevas.push(absoluta);
+    }
+  }
+  if (nuevas.length === 0) return bases;
+  const resultado = [...bases];
+  for (const nueva of nuevas) {
+    const normal = normalizarParaContener(nueva);
+    if (resultado.some((existente) => normalizarParaContener(existente) === normal)) continue;
+    resultado.push(nueva);
+    if (resultado.length >= MAX_BASES_COMANDO) break;
+  }
+  return resultado;
+}
+
+function claveDeAnalisis(dialecto, texto, bases) {
+  const llavesBases = bases.map((baseActual) => normalizarParaContener(baseActual)).join('\u0001');
+  return `${dialecto}\u0000${texto}\u0000${llavesBases}`;
+}
+
+// Una palabra leida por el lector, con su valor ya desescapado, revisada como
+// una sola palabra con las reglas de `main` (variantes de llaves, `~`, `..` y
+// rutas absolutas), sin volver a partirla por espacios.
+function valorLeidoSaleDelAlcance(valor, alcance, base) {
+  if (typeof valor !== 'string' || valor.length === 0) return false;
+  const revisar = (candidata) => {
+    if (!candidata || candidata === '/dev/null') return false;
+    if (esOpcionWindowsConDobleBarra(candidata)) return false;
+    if (esTildeOpaca(candidata)) return true;
+    if (!pareceRutaAbsoluta(candidata) && !tieneSegmentoPadre(candidata)) return false;
+    const absoluta = rutaDesdeToken(candidata, base);
+    return absoluta !== null && !rutaPermitida(absoluta, alcance);
+  };
+  const variantes = variantesDePalabra(valor);
+  if (variantes === null) return true;
+  for (const variante of variantes) {
+    if (revisar(variante)) return true;
+  }
+  const asignacion = RE_ASIGNACION.exec(valor);
+  if (asignacion) {
+    const asignado = asignacion[1];
+    if (!asignado) return false;
+    const variantesValor = variantesDePalabra(asignado);
+    if (variantesValor === null) return true;
+    for (const variante of variantesValor) {
+      if (revisar(variante)) return true;
+    }
+  }
+  return false;
+}
+
+// Una palabra cuyo valor lleva comillas simples y dobles a la vez y parece
+// ruta: el lector no pudo separar sus comillas y no se puede descartar.
+function comillasMezcladasParecenRuta(valor) {
+  return valor.includes("'") && valor.includes('"') && /[\\/]/.test(valor);
+}
+
+// Sintaxis que el tokenizador de `main` no modela dentro de una cadena interna:
+// una `\` seguida de comilla (`\"`, `\'`), un comentario `#` con la regla del
+// lector POSIX o un heredoc (`<<` o `<<-`, no `<<<`). Ante la duda, informa:
+// la cadena se informa sin seguir sus `cd` ni sus opciones.
+function cadenaConSintaxisOpaca(texto) {
+  let comilla = null;
+  for (let i = 0; i < texto.length; i += 1) {
+    const caracter = texto[i];
+    if (caracter === '\\') {
+      const siguiente = texto[i + 1];
+      if (siguiente === '"' || siguiente === "'") return true;
+      i += 1;
+      continue;
+    }
+    if (comilla !== null) {
+      if (caracter === comilla) comilla = null;
+      continue;
+    }
+    if (caracter === '"' || caracter === "'") {
+      comilla = caracter;
+      continue;
+    }
+    if (caracter === '#' && (i === 0 || ' \t\r\n;&|()'.includes(texto[i - 1]))) return true;
+    if (caracter === '<' && texto[i + 1] === '<' && texto[i + 2] !== '<') return true;
+  }
+  return false;
+}
+
+// Revisa palabra por palabra el texto de una cadena interna con los valores
+// del lector (los destinos de redireccion incluidos), contra las bases de su
+// segmento. Se suma a la revision de `comandoSaleDelRepo` sobre la cadena. Una
+// cadena que el lector no puede leer informa siempre: ante la duda, informa.
+function cadenaConRutaFuera(cadena, dialecto, bases, alcance) {
+  const leido = leerSegmentos(cadena, dialecto);
+  if (leido.error) return true;
+  for (const segmento of leido.segmentos) {
+    for (const palabra of segmento.palabras) {
+      const valor = palabra.valor;
+      if (comillasMezcladasParecenRuta(valor)) return true;
+      for (const base of bases) {
+        if (valorLeidoSaleDelAlcance(valor, alcance, base)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Recorre los segmentos de un texto, acumula las bases de los `cd` y analiza
+// cada cadena interna contra todas las bases juntadas hasta su segmento. No
+// salta palabras: toda palabra con nombre de terminal habilita las opciones de
+// su familia y cada opcion abre sus cadenas una sola vez. Las cadenas ya
+// revisadas en la misma llamada se saltan enteras.
+function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
+  if (profundidad > MAX_PROFUNDIDAD_ANIDADA) return true;
+  const clave = claveDeAnalisis(dialecto, texto, bases);
+  if (estado.memo.has(clave)) return estado.memo.get(clave);
+  const leido = leerSegmentos(texto, dialecto);
+  if (leido.error) {
+    const resultado = nombraUnaTerminal(texto);
+    estado.memo.set(clave, resultado);
+    return resultado;
+  }
+  let basesActuales = bases;
+  for (const segmento of leido.segmentos) {
+    // Familias de terminal ya vistas en el segmento: una opcion de cadena que
+    // las sigue se abre una sola vez, no una vez por cada terminal.
+    const dialectosHijos = new Set();
+    for (let i = 0; i < segmento.palabras.length; i += 1) {
+      const palabra = segmento.palabras[i];
+      // Una palabra que ademas de terminal es opcion de cadena (`-c:...`) se
+      // evalua como opcion de las familias ya vistas y despues habilita la
+      // suya para las siguientes.
+      const terminal = terminalDePalabra(palabra);
+      // Ante la duda, informa: una terminal POSIX o un `-c` escritos con el
+      // escape de `cmd` o PowerShell se informan.
+      if (dialecto !== DIALECTO_POSIX && palabraPosixEscapada(palabra, dialecto)) {
+        estado.memo.set(clave, true);
+        return true;
+      }
+      for (const dialectoHijo of dialectosHijos) {
+        for (const cadena of cadenasDeOpcion(segmento.palabras, i, dialectoHijo)) {
+          estado.candidatas += 1;
+          for (const dialectoLectura of dialectosDeCadena(dialectoHijo)) {
+            const claveCadena = claveDeAnalisis(dialectoLectura, cadena, basesActuales);
+            // Mismo dialecto, texto y bases: ya se reviso en esta llamada.
+            if (estado.revisadas.has(claveCadena)) continue;
+            estado.revisadas.add(claveCadena);
+            estado.revisiones += 1;
+            // Ante la duda, informa: una cadena interna con sintaxis que el
+            // tokenizador de `main` no modela (barra antes de comilla,
+            // comentario o heredoc) informa sin seguir sus `cd` ni opciones.
+            if (dialectoLectura === DIALECTO_POSIX && cadenaConSintaxisOpaca(cadena)) {
+              estado.memo.set(clave, true);
+              return true;
+            }
+            if (!estado.memo.has(claveCadena)) {
+              estado.cadenas += 1;
+              if (estado.cadenas > MAX_CADENAS_ANIDADAS) {
+                estado.memo.set(clave, true);
+                return true;
+              }
+            }
+            if (cadenaConRutaFuera(cadena, dialectoLectura, basesActuales, alcance)) {
+              estado.memo.set(clave, true);
+              return true;
+            }
+            for (const baseActual of basesActuales) {
+              if (comandoSaleDelRepo(cadena, alcance, baseActual)) {
+                estado.memo.set(clave, true);
+                return true;
+              }
+            }
+            if (analizarCadenas(cadena, dialectoLectura, basesActuales, alcance, estado, profundidad + 1)) {
+              estado.memo.set(clave, true);
+              return true;
+            }
+          }
+        }
+      }
+      if (terminal !== null) dialectosHijos.add(familiaDeTerminal(terminal));
+    }
+    basesActuales = basesTrasSegmento(basesActuales, segmento.texto, alcance);
+  }
+  estado.memo.set(clave, false);
+  return false;
+}
+
+// Analiza las cadenas internas del comando y devuelve el resultado de esta
+// llamada junto con sus cuentas: cuantas candidatas se abrieron y cuantas se
+// revisaron de verdad (las que no estaban ya revisadas en la misma llamada).
+// Sin estado de modulo: dos llamadas seguidas no se contaminan.
+export function analizarTerminalesAnidadas(comando, alcance, base) {
+  const sinNada = { fuera: false, candidatas: 0, revisiones: 0 };
+  if (typeof comando !== 'string' || comando.trim().length === 0) return sinNada;
+  const bases = typeof base === 'string' && base.length > 0 ? [base] : [];
+  if (bases.length === 0) return sinNada;
+  const estado = { memo: new Map(), cadenas: 0, revisadas: new Set(), candidatas: 0, revisiones: 0 };
+  let fuera;
+  try {
+    fuera = analizarCadenas(comando, DIALECTO_POSIX, bases, alcance, estado, 0);
+  } catch {
+    // Ante la duda, informa: ninguna excepcion sale del analisis anidado.
+    fuera = true;
+  }
+  return { fuera, candidatas: estado.candidatas, revisiones: estado.revisiones };
+}
+
+function analisisAnidado(comando, alcance, base) {
+  return analizarTerminalesAnidadas(comando, alcance, base).fuera;
+}
+
 function detalleOpencode(input) {
   const candidatos = [input?.command, input?.filePath, input?.path, input?.url, input?.query, input?.pattern];
   const elegido = candidatos.find((valor) => typeof valor === 'string' && valor.length > 0);
@@ -445,9 +1227,15 @@ function saleDelAlcance(herramienta, input, alcance) {
   const rutaFuera =
     rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
   const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
+  // La auditoria de `main` ve el comando original tal cual y el analisis
+  // anidado solo suma las cadenas internas: la union nunca pierde un informe
+  // de `main`.
   const base = (workdir && rutaDesdeToken(workdir, alcance.repo)) || alcance.repo;
   const comandoFuera =
-    esTerminal && (rutaDeInputFuera(workdir, alcance) || comandoSaleDelRepo(input.command, alcance, base));
+    esTerminal &&
+    (rutaDeInputFuera(workdir, alcance) ||
+      comandoSaleDelRepo(input.command, alcance, base) ||
+      analisisAnidado(input.command, alcance, base));
   return Boolean(rutaFuera || comandoFuera);
 }
 

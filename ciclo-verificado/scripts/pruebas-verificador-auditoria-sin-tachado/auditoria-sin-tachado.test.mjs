@@ -41,10 +41,17 @@ const ALCANCE_REVISION = {
 };
 
 // true si el texto tiene una variable en lugar de ruta: el diseno agrega
-// avisos solo en ese caso.
+// avisos solo en ese caso o cuando el comando nombra una terminal.
+
 const llevaVariable = (command) =>
   typeof command === 'string' &&
   (/\$[A-Za-z_{(]/.test(command) || /%[A-Za-z_][A-Za-z0-9_]*%/.test(command) || command.includes('\u0060'));
+
+// Nombra una terminal con nombre propio o dentro de una ruta (`./bin/bash`,
+// `.\\tools\\bash.exe`, `cmd.exe`).
+const nombraTerminal = (command) =>
+  typeof command === 'string' &&
+  /(?:^|[\s;&|"'()\\/])(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)"'\\/])/i.test(command);
 
 // ---------------------------------------------------------------------------
 // Comandos extraidos de los archivos de prueba, auditados contra `main` con
@@ -123,7 +130,7 @@ function comandosDePruebas() {
   return comandos;
 }
 
-test('diferencial propio: main manda sobre los comandos de las pruebas y los extra', () => {
+test('diferencial propio: la union conserva los informes de main y solo agrega cadenas o variables', () => {
   const extra = [
     'echo x >| C:/Users/ana/Mis Proyectos/app/a.txt',
     'echo "a\\"b" ; mkdir C:/Users/ana/Mis Proyectos/app/dir',
@@ -153,32 +160,54 @@ test('diferencial propio: main manda sobre los comandos de las pruebas y los ext
     'echo hola # ; mkdir ../../fuera',
     'echo $HOME',
     'for f in *.js; do echo $f; done',
+    // Casos de (b) y (c) que tienen que estar en el corpus.
+    'cmd /c dir',
+    'bash -c "cat C:/secreto.txt"',
   ];
   const comandos = [...extra, ...comandosDePruebas()];
   assert.ok(comandos.length > 1500, `extrajo ${comandos.length} literales`);
+  let casosDeBConTerminal = 0;
   for (const [indice, alcance] of ALCANCES.entries()) {
     let informadas = 0;
-    let agregadas = 0;
+    let agregadasPorVariable = 0;
+    let nuevasPorCadena = 0;
     for (const command of comandos) {
       const etiqueta = `${indice}: ${JSON.stringify(command)}`;
       const entrada = { command, workdir: alcance.repo };
       const nueva = auditarAccesosOpencode([evento('bash', entrada)], alcance);
-      const vieja = auditarConMain([evento('bash', entrada)], alcance);
-      if (vieja.length > 0) {
+      const principal = auditarConMain([evento('bash', entrada)], alcance);
+      // (a) lo que `main` informa del comando original sigue informandose, con
+      // el mismo `negado`, y en los alcances sin temporales nunca como
+      // `variable` (que ahi esconde un acceso `fuera`).
+      if (principal.length > 0) {
         informadas += 1;
-        assert.equal(nueva.length, 1, etiqueta);
+        assert.ok(nueva.length > 0, `${etiqueta}: la nueva informa lo que informaba main`);
+        assert.equal(nueva[0].negado, principal[0].negado, `${etiqueta}: mismo negado`);
         if (indice < 2) {
-          assert.ok(nueva[0].clase === 'fuera' || nueva[0].clase === 'negado', `${etiqueta}: ${nueva[0].clase}`);
+          assert.ok(
+            nueva[0].clase === 'fuera' || nueva[0].clase === 'negado',
+            `${etiqueta}: ${nueva[0].clase}`,
+          );
         }
       }
-      if (nueva.length > 0 && vieja.length === 0) {
-        agregadas += 1;
-        assert.ok(llevaVariable(command), `${etiqueta}: la nueva informa y main no`);
+      // (b) la nueva solo agrega si el comando lleva una variable o nombra una
+      // terminal. No hay un analizador paralelo: es la union del diseno.
+      if (nueva.length > 0 && principal.length === 0) {
+        const variable = llevaVariable(command);
+        const terminal = nombraTerminal(command);
+        assert.ok(variable || terminal, `${etiqueta}: la nueva informa y main no`);
+        if (variable) agregadasPorVariable += 1;
+        else {
+          nuevasPorCadena += 1;
+          if (terminal) casosDeBConTerminal += 1;
+        }
       }
     }
     assert.ok(informadas > 0, `alcance ${indice}: main informa eventos`);
-    assert.ok(agregadas > 0, `alcance ${indice}: la regla de variables agrega avisos`);
+    assert.ok(agregadasPorVariable > 0, `alcance ${indice}: la regla de variables agrega avisos`);
+    assert.ok(nuevasPorCadena > 0, `alcance ${indice}: las cadenas internas agregan avisos`);
   }
+  assert.ok(casosDeBConTerminal > 0, 'el corpus tiene un caso de (b) con terminal');
 });
 
 // ---------------------------------------------------------------------------

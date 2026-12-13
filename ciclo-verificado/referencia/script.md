@@ -251,10 +251,70 @@ Límites:
   fuera, y una ruta que sale desde una subcarpeta también sale desde la
   raíz. Si se agrega `--add-dir` a los turnos, hay que revisar esto;
 - lo que hagan los subagentes no se audita (sin `Task` no debería haberlos);
-- lo que va dentro de `bash -c "..."`, `sh -c`, `powershell -c` o `cmd /c`
-  no se analiza (issue #14); si lleva una variable, sale `variable`;
+- lo que va como texto a otra terminal (`bash`, `sh`, `zsh`, `dash`,
+  `powershell`, `pwsh` o `cmd`, por ejemplo `bash -c "..."`) se analiza como
+  si fuera un comando suelto con la misma base, también en varios niveles
+  (`sh -c '...'` dentro de `bash -c`). Se lee cada dialecto con sus comillas,
+  escapes, separadores, redirecciones y heredocs: en bash-family la cadena es
+  el valor de la siguiente palabra que no es destino de redirección tras una
+  opción corta con `c` (`-c`, `-lc`, `-ec`); en PowerShell, tras `-c` o
+  `-command` (también con `/` y con `:valor` pegado) se prueban los valores que
+  no son destinos unidos con espacios y la línea de Windows; en `cmd`, tras
+  `/c`, `//c`, `/k` o `//k` se prueban la línea de Windows y esa línea sin sus
+  comillas extremas, sin los destinos de redirección. Las redirecciones se
+  reconocen con descriptor numérico opcional delante: `>`, `>>`, `>|`, `<`,
+  `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`, `&>` y `&>>`; `>&N`, `<&N`, `>&-` y
+  `<&-` no llevan destino aparte (tras ellas no se lee ninguna palabra: lo que
+  sigue se lee como cualquier otro texto) y el delimitador de `<<` y `<<-` es
+  su destino, no la cadena de `-c`. Una `\` seguida de salto de línea fuera de
+  comillas simples y del cuerpo de un heredoc, y una redirección sin destino,
+  hacen que el lector no pueda leer el texto: ante la duda, se informa. Un `#`
+  abre comentario solo al principio del texto o después de espacio, tabulador,
+  salto de línea, `;`, `&`, `|`, `(` o `)`; después de `{` o `}` es parte de la
+  palabra. Las cadenas de `cmd` y de PowerShell se leen además como POSIX: un
+  `bash` de Git Bash lanzado desde `cmd` o PowerShell recibe su línea de
+  comando con las comillas simples intactas, así que `cmd /c "bash -c 'cat
+  ../../x'"` se analiza también con el lector de bash (basta con que una
+  lectura salga); una opción de cadena de bash-family se abre en las dos
+  lecturas, también en la de `cmd` o PowerShell, donde sus comillas simples no
+  son comillas y el valor se parte en pedazos: por eso `cmd //c "bash -c 'cat
+  ./a.txt'"` da `fuera` aunque la ruta quede dentro (aviso de más aceptado:
+  ante la duda, se informa). Ante la duda, se informa un
+  nombre de terminal de bash-family o un `-c` escritos con el escape de su
+  dialecto (`^` en `cmd`, el acento grave en PowerShell): `cmd //c b^ash -c
+  "..."` y `cmd //c bash ^-c "..."` salen `fuera`. Una
+  terminal en cualquier posición del segmento abre sus cadenas, aunque sea un
+  argumento o una ruta (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede
+  haber avisos de más. Una palabra que es a la vez opción de cadena y nombre
+  de terminal (`-c:"... tools/bash"`) se evalúa como opción y después habilita
+  su familia. Las opciones de cadena se abren una sola vez por segmento,
+  aunque haya varias terminales de la misma familia antes;
+- cada cadena interna se revisa contra todas las carpetas que juntaron los
+  `cd` anteriores del comando de afuera, además de la base de siempre, se
+  revisa palabra por palabra con los valores del lector (los destinos de
+  redirección incluidos; una palabra con comillas simples y dobles a la vez
+  que parece ruta se informa) y se vuelve a analizar en busca de otras
+  terminales. Una cadena interna con sintaxis que el tokenizador de `main` no
+  modela —una `\` seguida de `"` o de `'`, un comentario `#` con la regla de
+  arriba o un heredoc (`<<` o `<<-`)— informa `fuera` sin intentar seguir sus
+  `cd` ni sus opciones: es la parte "ante la duda, informa". Una cadena que el
+  lector no puede leer también informa, nombre o no una terminal;
+- el análisis siempre termina y, ante la duda, informa: guarda lo ya
+  analizado y las cadenas ya revisadas en la misma llamada, corta a los 6
+  niveles y a las 64 cadenas distintas, y si el lector no puede leer el texto
+  (comillas sin cerrar, heredoc sin su delimitador, una `\` con salto de
+  línea, una redirección sin destino) informa: una cadena interna informa
+  siempre, y el texto del comando informa si nombra una terminal. Por eso hay
+  avisos de más en comandos raros pero legítimos;
+- `cmd /c` se sigue leyendo como la raíz de la unidad `C:`, igual que en
+  `main`: no hay exención que lo tape, así que `cmd /c dir` da `fuera`.
+  Arreglar eso queda para la issue #42;
 - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
-  variables;
+  variables y las cadenas internas de esas terminales;
+- sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
+  intérprete (`node -e`, `python -c`), un script por archivo
+  (`bash script.sh`) y las opciones de `cmd` distintas de `/c` y `/k`
+  (issue #42);
 - es de mejor esfuerzo: un agente que corre código (`node script.js`,
   `$(...)`) puede leer cualquier cosa sin que se vea. La auditoría no es un
   aislamiento, es un aviso para revisar.

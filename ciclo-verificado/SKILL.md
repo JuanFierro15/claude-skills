@@ -528,8 +528,22 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   archivos que toca los sigue controlando el script.
 - La auditoría de los turnos es un aviso para revisar, no un aislamiento: un
   agente que corre código (`node script.js`, `$(...)`) puede leer cualquier
-  cosa sin que se vea, y lo que va dentro de `bash -c "..."` y similares no
-  se analiza (issue #14). Ver [referencia/script.md](referencia/script.md).
+  cosa sin que se vea. Lo que va dentro de `bash -c "..."` y similares sí
+  se analiza, con las comillas, las redirecciones y los `cd` del comando
+  interno; las rutas de esas cadenas se revisan también palabra por palabra.
+  Una terminal en cualquier posición abre cadenas (aunque sea un argumento o
+  una ruta), así que puede haber avisos de más. Ante la duda informa: un
+  lector que no puede leer el texto, más de 6 niveles de terminales o más de
+  64 cadenas distintas dan un aviso. También informa `fuera` la sintaxis que
+  el lector no modela: una `\` seguida de salto de línea, una redirección sin
+  destino o desconocida, o una cadena interna con `\"`, `\'`, comentarios o
+  heredocs. Es a propósito: da avisos de más en comandos raros pero legítimos,
+  y nunca uno de menos. `cmd /c` se sigue leyendo como la raíz
+  de `C:` igual que en `main` (issue #42), así que `cmd /c dir` da `fuera`.
+  Sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
+  intérprete (`node -e`, `python -c`), un script por archivo
+  (`bash script.sh`) y las opciones de `cmd` distintas de `/c` y `/k`
+  (issue #42). Ver [referencia/script.md](referencia/script.md).
 - Las skills propias están en un repositorio git en `~/.claude/skills`
   (`JuanFierro15/claude-skills`), que ignora las demás. Los cambios de texto
   de las skills los hace Opus directo, en una rama, con un commit por cambio.

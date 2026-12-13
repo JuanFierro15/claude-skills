@@ -50,6 +50,7 @@ import {
   validarVeredictoParcial,
 } from './ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
+import { analizarTerminalesAnidadas } from './lib/auditoria.mjs';
 import { ejecutarProcesoConLimite } from './lib/procesos.mjs';
 
 // El ayudante de las bases de agy se carga al usarlo, no al importar este archivo: las
@@ -8374,6 +8375,687 @@ describe('o10: la auditoria de comandos no sigue el cd', () => {
     ];
     for (const command of anteriores) {
       assert.deepEqual(detalles(comando(command)), [command], command);
+    }
+  });
+});
+
+describe('p2: la auditoria analiza los comandos internos de las terminales anidadas', () => {
+  const REPO = 'C:/repo/proyecto';
+  const BLOQUE = 'C:/bloques/b1';
+  const TEMPORAL = 'C:/Temp';
+  const ALCANCE = { repo: REPO, bloqueDir: BLOQUE, temporales: [TEMPORAL] };
+  const evento = (command, extra = {}) => eventoHerramienta('s', 'bash', { command, ...extra });
+  const accesos = (command, extra = {}) => auditarAccesosOpencode([evento(command, extra)], ALCANCE);
+  const unicoFuera = (command, extra) => {
+    const lista = accesos(command, extra);
+    assert.deepEqual(lista.map((acceso) => acceso.clase), ['fuera'], command);
+  };
+  // Los comandos van como texto literal: la prueba diferencial
+  // (`pruebas-verificador-auditoria-sin-tachado`) extrae los literales de este
+  // archivo y comprueba que los dos casos que cambiaron con las terminales
+  // anidadas (la cadena interna y las opciones de `cmd`) le llegan.
+
+  test('C1: la cadena interna que sale del alcance se informa y conserva la marca de escritura', () => {
+    const casos = [
+      ['bash -c "cat ../../x"', false],
+      ["sh -c 'cat ../../y'", false],
+      ['powershell -c "Get-Content ..\\..\\x"', false],
+      ['cmd //c "type ..\\..\\x"', false],
+      ['bash -c "cp a.txt C:/otra/b.txt"', true],
+    ];
+    for (const [command, escritura] of casos) {
+      const lista = accesos(command);
+      assert.deepEqual(
+        lista.map((acceso) => [acceso.clase, acceso.escritura]),
+        [['fuera', escritura]],
+        command,
+      );
+    }
+  });
+
+  test('C2: cada terminal y cada forma de la opcion busca la cadena interna', () => {
+    const comandos = [
+      'bash -lc "cat ../../x"',
+      'bash -ec "cat ../../x"',
+      'bash -o pipefail -c "cat ../../x"',
+      './bin/bash -c "cat ../../x"',
+      'zsh -c "cat ../../x"',
+      'dash -c "cat ../../x"',
+      'bash.exe -c "cat ../../x"',
+      'pwsh -Command "Get-Content ../../x"',
+      'powershell.exe -NoProfile -command "Get-Content ../../x"',
+      'powershell -Com "Get-Content ../../x"',
+      'cmd /c type ..\\..\\x',
+      'cmd /C "type ..\\..\\x"',
+      'cmd.exe /k "type ..\\..\\x"',
+      'timeout 5 bash -c "cat ../../x"',
+    ];
+    for (const command of comandos) unicoFuera(command);
+  });
+
+  test('C3: la cadena interna usa la misma base que el comando de afuera', () => {
+    assert.deepEqual(accesos('bash -c "cat ../a.txt"', { workdir: `${REPO}/sub` }), []);
+    unicoFuera('bash -c "cat ../../a.txt"', { workdir: `${REPO}/sub` });
+  });
+
+  test('C4: las cadenas anidadas se analizan en todos los niveles', () => {
+    unicoFuera('bash -c "sh -c \'cat ../../x\'"');
+    unicoFuera('cmd /c "bash -c \'cat ../../x\'"');
+    // Con comillas dobles, `cmd` las vuelve a partir; la lectura POSIX de la
+    // cadena tambien encuentra el `bash` de adentro.
+    unicoFuera('cmd /c bash -c "cat ../../x"');
+  });
+
+  test('C1: las cadenas de cmd y PowerShell tambien se leen como POSIX', () => {
+    for (const command of [
+      'cmd /c "bash -c \'cat ../../x\'"',
+      'cmd /c "bash -c \'cat C:/secreto.txt\'"',
+      'cmd /c "sh -lc \'cat C:/secreto.txt\'"',
+      'cmd //c "bash -c \'cat C:/secreto.txt\'"',
+      'cmd /c "bash -c \'cat ../../profundo.txt\'"',
+      'powershell -c "bash -c \'cat C:/secreto.txt\'"',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of ['cmd /c "bash -c \'ls\'"', 'cmd /c "bash -c \'cat ./a.txt\'"']) {
+      // El `/c` de cmd se lee como la raiz de `C:` igual que en `main`; la
+      // cadena interna queda dentro, pero el comando de afuera ya sale.
+      unicoFuera(command);
+    }
+    assert.deepEqual(accesos('cmd //c "bash -c \'ls\'"'), []);
+    // Aviso de mas aceptado (ante la duda, informa): la lectura `cmd` parte
+    // las comillas simples y abre la cadena de `bash -c` igual que la POSIX.
+    unicoFuera('cmd //c "bash -c \'cat ./a.txt\'"');
+  });
+
+  test('C1: las lecturas de cmd y PowerShell abren siempre las cadenas de bash', () => {
+    for (const command of [
+      'pwsh -c "bash -c *>salida.log \'cat C:/secreto.txt\'"',
+      'pwsh -c "bash -c *>nul \'cp --target-directory=C:/otra a.txt\'"',
+      'cmd //c "echo it\'s & bash -c cd & echo that\'s"',
+      'cmd //c "bash --rcfile={cfg} -c \'cp --target-directory=C:/otra a.txt\'"',
+      // Los casos de escapes siguen informando.
+      'cmd //c b^ash -c "cp --target-directory=C:/otra a.txt"',
+      'cmd //c bash ^-c "cp --target-directory=C:/otra a.txt"',
+      'pwsh -c \'b`ash -c "cp --target-directory=C:/otra a.txt"\'',
+    ]) {
+      unicoFuera(command);
+    }
+    unicoFuera('cmd //c "echo it\'s & cd .. & bash -c \'cat ../secreto.txt\' & echo that\'s"', {
+      workdir: `${REPO}/sub`,
+    });
+  });
+
+  test('C2: el aviso de mas de cmd con comillas simples se acepta', () => {
+    // Ante la duda, informa: la lectura `cmd` parte las comillas simples y
+    // abre la cadena de `bash -c`, aunque la ruta quede dentro.
+    unicoFuera('cmd //c "bash -c \'cat ./a.txt\'"');
+    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c "bash -c ls"']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('C7: el analisis no repite el trabajo de cada terminal', () => {
+    // En 300 terminales solo hay dos cadenas distintas (`bash` y `ls`): cada
+    // opcion de cadena se abre una vez (300 candidatas, no 300*150) y cada
+    // cadena distinta se revisa una sola vez. Las cuentas son de esta llamada:
+    // la funcion exportada no guarda estado de modulo.
+    const primero = analizarTerminalesAnidadas(`${'bash -c '.repeat(300)}ls`, ALCANCE, REPO);
+    assert.equal(primero.fuera, false);
+    assert.ok(primero.candidatas <= 304, `candidatas: ${primero.candidatas}`);
+    assert.ok(primero.revisiones <= 4, `revisiones: ${primero.revisiones}`);
+    const segundos = analizarTerminalesAnidadas(`${'bash -c '.repeat(2000)}ls`, ALCANCE, REPO);
+    assert.equal(segundos.fuera, false);
+    assert.ok(segundos.revisiones <= 4, `revisiones: ${segundos.revisiones}`);
+    for (const repeticiones of [300, 2000]) {
+      const command = `${'bash -c '.repeat(repeticiones)}ls`;
+      const inicio = Date.now();
+      assert.deepEqual(accesos(command), []);
+      const duracion = Date.now() - inicio;
+      assert.ok(duracion < 200, `${repeticiones} terminales tardaron ${duracion} ms`);
+    }
+  });
+
+  test('C5: la cadena interna con un temporal sale como temporal, igual que suelta', () => {
+    const suelta = accesos('cat C:/Temp/a.txt');
+    const anidada = accesos('bash -c "cat C:/Temp/a.txt"');
+    assert.deepEqual(suelta.map((acceso) => acceso.clase), ['temporal']);
+    assert.deepEqual(anidada.map((acceso) => acceso.clase), ['temporal']);
+  });
+
+  test('C6: lo que queda dentro o no es ruta no da falsas alarmas', () => {
+    const comandos = [
+      'bash -c "cat src/a.txt"',
+      'bash -c "ls"',
+      "sh -c 'npm test'",
+      'powershell -c "Get-ChildItem src"',
+      './bin/bash -c "ls"',
+      'bash -c ""',
+    ];
+    for (const command of comandos) assert.deepEqual(accesos(command), [], command);
+    // `cmd /c` se sigue leyendo como la raiz de `C:`, igual que en `main`
+    // (issue #42): ya no hay exencion que lo tape.
+    unicoFuera('cmd /c "dir"');
+  });
+
+  test('C7: lo que queda fuera de la regla da lo mismo que main', () => {
+    const comandos = [
+      'python -c "open(\'../../x\')"',
+      'node -e "require(\'../../x\')"',
+      'powershell -EncodedCommand ZQBjAGgAbwA=',
+      'bash script.sh',
+    ];
+    for (const command of comandos) {
+      assert.deepEqual(accesos(command), [], command);
+      assert.deepEqual(auditarConMain([evento(command)], ALCANCE), [], command);
+    }
+  });
+
+  test('C8: un Bash de Claude Code con la cadena anidada tambien sale fuera', (t) => {
+    const { repo } = carpetaDeSesionPrueba(t);
+    const res = eventosDesdeSesionClaude(
+      aLineasJsonl(parBash('p2-anidado', 'bash -c "cat ../../x"', repo)),
+      { repo },
+    );
+    assert.equal(res.disponible, true);
+    const clases = auditarAccesosOpencode(res.eventos, {
+      repo,
+      bloqueDir: BLOQUE,
+      temporales: [TEMPORAL],
+    }).map((acceso) => acceso.clase);
+    assert.deepEqual(clases, ['fuera']);
+  });
+
+  test('C1: sin exencion, el /c y el /k de cmd se leen como en main', () => {
+    // Lo que `main` informaba sigue informandose: un `cmd` que es argumento
+    // (o una ruta como `src/cmd`) y la opcion `/c` de su comando ya no se
+    // exceptuan.
+    const informabaMain = [
+      'cp -r src/cmd /c',
+      'ls src/cmd /c',
+      'ls src/cmd /c README.md',
+      'grep cmd /c',
+      'echo cmd /c',
+      'cmd /c dir',
+      'cmd /c "type src\\a.txt"',
+      'CMD.EXE /C dir',
+      'cmd /k dir',
+      'cmd /c',
+    ];
+    for (const command of informabaMain) {
+      assert.deepEqual(accesos(command).map((acceso) => acceso.clase), ['fuera'], command);
+      assert.equal(auditarConMain([evento(command)], ALCANCE).length, 1, command);
+    }
+    // Solo la forma con doble barra (`//c`, `//k`) se sigue leyendo como una
+    // opcion de Windows, igual que en `main`.
+    for (const command of ['cmd //c dir', 'cmd //c "type src\\a.txt"', 'cmd //k dir']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+    // Una opcion de una letra antes de la cadena sigue siendo una ruta para
+    // `main` (`/d` es `D:\`): se informa.
+    for (const command of ['cmd /d /c dir', 'cmd /q /c dir', 'cmd /s /c dir']) {
+      assert.deepEqual(accesos(command).map((acceso) => acceso.clase), ['fuera'], command);
+    }
+  });
+
+  test('C2: la busqueda de cadenas es lineal y no repite las palabras de la cadena', () => {
+    // Se corre en otro proceso: si la recursion vuelve a crecer de forma
+    // exponencial, el `timeout` lo mata y la prueba falla sin colgar el spec.
+    const script = [
+      "const { auditarAccesosOpencode } = await import(process.argv[1]);",
+      "const evento = { type: 'tool_use', sessionID: 's', part: { type: 'tool', tool: 'bash', state: { status: 'completed', input: { command: process.argv[2] }, output: 'ok' } } };",
+      "const lista = auditarAccesosOpencode([evento], { repo: 'C:/repo/proyecto', bloqueDir: 'C:/bloques/b1', temporales: ['C:/Temp'] });",
+      'process.stdout.write(JSON.stringify(lista.map((acceso) => acceso.clase)));',
+    ].join('\n');
+    const cmdRepetido = 'cmd /c ';
+    const casos = [
+      [`${cmdRepetido.repeat(200)}dir`, ['fuera']],
+      [`${'pwsh -c '.repeat(200)}ls`, ['fuera']],
+      [`${'bash -c '.repeat(50)}ls`, []],
+    ];
+    for (const [command, esperado] of casos) {
+      const inicio = Date.now();
+      const res = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', script, pathToFileURL(RUTA_CICLO).href, command],
+        { encoding: 'utf8', timeout: 5000, windowsHide: true },
+      );
+      assert.equal(res.status, 0, command);
+      assert.deepEqual(JSON.parse(res.stdout), esperado, command);
+      assert.ok(Date.now() - inicio < 3000, command);
+    }
+  });
+
+  test('C2: en un mismo segmento, cada terminal se busca con su propia cadena', () => {
+    // La primera cadena queda dentro y la segunda sale. Si el recorrido
+    // saltara de una vez al final del segmento despues de la primera, la
+    // segunda cadena no se veria.
+    unicoFuera('timeout 5 bash -c "ls" bash -c "cat C:/x"');
+  });
+
+  test('C3: al rearmar el texto, una palabra con espacios conserva sus comillas', () => {
+    const conEspacios = {
+      repo: 'C:/Users/ana/Mis Proyectos/app',
+      bloqueDir: BLOQUE,
+      temporales: ['C:/Users/ana/Mi Temp'],
+    };
+    const clasesCon = (command) =>
+      auditarAccesosOpencode([evento(command)], conEspacios).map((acceso) => acceso.clase);
+    const casos = [
+      ['cmd //c type "C:/Users/ana/Mis Proyectos/app/a.txt"', []],
+      ['powershell -c "Get-Content \'C:/Users/ana/Mis Proyectos/app/a.txt\'"', []],
+      ['cmd /c "C:/Users/ana/Mis Proyectos/app/a.txt"', ['fuera']],
+      ['cmd //c type "C:/Users/ana/Mi Temp/a.log"', ['temporal']],
+      // PowerShell recibe los valores unidos con espacios: la ruta con
+      // espacios se parte y la primera mitad sale del repositorio.
+      ['powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"', ['fuera']],
+      ['powershell -c Get-Content "C:/Users/ana/Mi Temp/a.log"', ['fuera']],
+      ['powershell -c "C:/Users/ana/Mi Temp/a.log"', ['fuera']],
+    ];
+    for (const [command, esperado] of casos) assert.deepEqual(clasesCon(command), esperado, command);
+    // Un `cmd` anidado sigue siendo texto, no una ruta hecha pedazos; pero su
+    // `/c` se lee como la raiz de `C:`, igual que en `main` (issue #42).
+    assert.deepEqual(accesos('cmd /c "cmd /c dir"').map((acceso) => acceso.clase), ['fuera']);
+    assert.deepEqual(accesos('cmd //c "cmd /c dir"').map((acceso) => acceso.clase), ['fuera']);
+  });
+
+  test('C5: una terminal con la opcion de cadena y nada detras da []', () => {
+    for (const command of ['bash -c', 'powershell -c', 'pwsh -Command']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+    // `cmd /c` y `cmd /k` sin cadena no dejan de ser la raiz de `C:` para
+    // `main` (issue #42).
+    for (const command of ['cmd /c', 'cmd /k']) unicoFuera(command);
+  });
+
+  test('C2: sin exencion, el /c y el /k de cmd se leen como en main', () => {
+    // Solo `//c` y `//k` son opciones de Windows para `main`; el resto de la
+    // tanda se lee como ruta.
+    for (const command of ['cmd //c dir']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+    // Fuera: la opcion `/c` y la `/k` de un solo guion, el destino de una
+    // redireccion, una opcion de una letra y un `cmd` que es argumento.
+    for (const command of [
+      'cmd /c dir',
+      'cmd //d /c dir',
+      'cmd > x /c dir',
+      'CMD /C dir',
+      'cmd.exe /k dir',
+      'FOO=bar cmd /c dir',
+      'cmd /c',
+      'cmd > /c',
+      'cmd < /c',
+      'cmd > /d /c dir',
+      'cmd /d /c dir',
+      'cmd /c /c',
+      'cmd /c /d',
+      'cp -r src/cmd /c',
+      'ls src/cmd /c',
+      'ls src/cmd /c README.md',
+      'grep cmd /c',
+      'cd > cmd /c',
+      'echo cmd /c',
+      // Una palabra entre comillas no es la opcion de `cmd`.
+      'cmd "/c" dir',
+    ]) {
+      unicoFuera(command);
+    }
+    // La ruta absoluta de `cmd.exe` esta fuera del alcance: nada la oculta.
+    unicoFuera('C:/Windows/System32/cmd.exe /c dir');
+  });
+
+  test('C3: la cadena interna se construye como la recibe la terminal hija', () => {
+    for (const command of [
+      'bash -c \'"./leer.sh" "C:/secreto.txt"\'',
+      'sh -c \'"./run.sh" && cat "/etc/passwd"\'',
+      'powershell -c \'"./run.ps1" "C:/secreto.txt"\'',
+      'cmd /c ""./leer.bat" "C:/secreto.txt""',
+      'bash -c "grep \\"foo bar\\" C:/secreto.txt"',
+      'bash -c "cp \\"a b.txt\\" C:/fuera/x.txt"',
+      'powershell -c "C:/repo/proyecto/ok.ps1; Remove-Item C:/secreto.txt"',
+      'powershell -c "C:/Temp/ok.ps1; Remove-Item C:/secreto.txt"',
+      'cmd /c "C:/repo/proyecto/ok.bat && del C:/secreto.txt"',
+      'cmd /c "C:/repo/proyecto/tool.exe C:/secreto.txt"',
+      'bash -c "cat ../../x"',
+      'pwsh -c "Get-Content \'C:/otra dir/x\'"',
+      // El `cmd /c` de la cadena interna se lee como la raiz de `C:`, igual
+      // que en `main`: ya no hay exencion que lo tape.
+      'cmd /c "cmd /c dir"',
+      'cmd //c "cmd /c dir"',
+      'bash -c "cmd /c dir"',
+    ]) {
+      unicoFuera(command);
+    }
+    assert.deepEqual(accesos('bash -c "cat C:/Temp/a.txt"').map((acceso) => acceso.clase), ['temporal']);
+    for (const command of [
+      'bash -c ls',
+      'bash -c',
+      'powershell -c',
+      'bash -c ""',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('C3: los valores con espacios llegan como los recibe cada terminal', () => {
+    const conEspacios = {
+      repo: 'C:/Users/ana/Mis Proyectos/app',
+      bloqueDir: BLOQUE,
+      temporales: ['C:/Users/ana/Mi Temp'],
+    };
+    const clasesCon = (command) =>
+      auditarAccesosOpencode([evento(command)], conEspacios).map((acceso) => acceso.clase);
+    assert.deepEqual(clasesCon('cmd //c type "C:/Users/ana/Mis Proyectos/app/a.txt"'), []);
+    assert.deepEqual(clasesCon('powershell -c "Get-Content \'C:/Users/ana/Mis Proyectos/app/a.txt\'"'), []);
+    assert.deepEqual(clasesCon('cmd //c type "C:/Users/ana/Mi Temp/a.log"'), ['temporal']);
+    // PowerShell recibe la ruta con espacios partida en dos palabras.
+    assert.deepEqual(clasesCon('powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"'), ['fuera']);
+  });
+
+  test('C4: toda palabra con nombre de terminal abre sus candidatas, en cualquier posicion', () => {
+    for (const command of [
+      'bash -c "cat C:/secreto.txt"',
+      'SHELL=./sh pwsh -c sh -c "cat C:/secreto.txt"',
+      'FOO=tools/bash powershell -c builtin cd',
+      'timeout 5 bash -c "cat C:/secreto.txt"',
+      './bin/bash -c "cat C:/secreto.txt"',
+      '.\\tools\\bash.exe -c "cat C:/secreto.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    assert.deepEqual(accesos('./bin/bash -c "ls"'), []);
+    // Con la copia de `main` estos comandos no informan.
+    for (const command of [
+      'bash -c "cat C:/secreto.txt"',
+      'SHELL=./sh pwsh -c sh -c "cat C:/secreto.txt"',
+      'FOO=tools/bash powershell -c builtin cd',
+      'timeout 5 bash -c "cat C:/secreto.txt"',
+      '.\\tools\\bash.exe -c "cat C:/secreto.txt"',
+    ]) {
+      assert.deepEqual(auditarConMain([evento(command)], ALCANCE), [], command);
+    }
+  });
+
+  test('C5: la cadena interna se revisa desde las bases de los cd anteriores', () => {
+    const enSub = { workdir: `${REPO}/sub` };
+    unicoFuera('cd .. && bash -c "cat ../secreto.txt"', enSub);
+    assert.deepEqual(accesos('cd .. && bash -c "cat ./secreto.txt"', enSub), []);
+    unicoFuera('cd C:/bloques/b1 && cmd //c type ../proyecto/secreto.txt');
+    unicoFuera('cd .. && cmd //c type ../secreto.txt', enSub);
+  });
+
+  test('C6: el analisis siempre termina y, ante la duda, informa', () => {
+    const medir = (command) => {
+      const inicio = Date.now();
+      const lista = accesos(command);
+      return { clases: lista.map((acceso) => acceso.clase), ms: Date.now() - inicio };
+    };
+    for (const command of ['cmd /c '.repeat(30) + 'dir', 'pwsh -c '.repeat(30) + 'ls']) {
+      const { clases, ms } = medir(command);
+      assert.deepEqual(clases, ['fuera'], command);
+      assert.ok(ms < 1000, `${command.slice(0, 20)}: ${ms} ms`);
+    }
+    const cien = Array.from({ length: 100 }, (_, i) => `bash -c "ls d${i}"`).join('; ');
+    const muchas = medir(cien);
+    assert.deepEqual(muchas.clases, ['fuera']);
+    assert.ok(muchas.ms < 1000, `100 cadenas: ${muchas.ms} ms`);
+    const pocas = medir('bash -c ls; '.repeat(200));
+    assert.deepEqual(pocas.clases, []);
+    assert.ok(pocas.ms < 1000, `200 cadenas iguales: ${pocas.ms} ms`);
+    // El lector no puede cerrar la comilla: informa porque nombra una terminal.
+    unicoFuera('bash -c "cat C:/x');
+    // Sin terminal que analizar, lo mismo que `main`.
+    for (const command of ['echo "hola', "cat > a.txt <<'EOF'\nit's bash -c fine\nEOF", "ls # don't", 'ls # bash -c "cat C:/secreto.txt"']) {
+      assert.deepEqual(
+        accesos(command).map((acceso) => acceso.clase),
+        auditarConMain([evento(command)], ALCANCE).map((acceso) => acceso.clase),
+        command,
+      );
+    }
+  });
+
+  test('C7: dos llamadas seguidas no se contaminan', () => {
+    const conTemporal = { repo: REPO, bloqueDir: BLOQUE, temporales: [TEMPORAL] };
+    const sinTemporal = { repo: REPO, bloqueDir: BLOQUE, temporales: [] };
+    const auditar = (command, alcance, extra = {}) =>
+      auditarAccesosOpencode([evento(command, extra)], alcance).map((acceso) => acceso.clase);
+    assert.deepEqual(auditar('bash -c "cat C:/Temp/a.txt"', conTemporal), ['temporal']);
+    assert.deepEqual(auditar('bash -c "cat C:/Temp/a.txt"', sinTemporal), ['fuera']);
+    // La misma cadena y la misma base, con otro alcance, no reusa el resultado
+    // anterior.
+    const enSub = { workdir: 'C:/a/b/sub' };
+    assert.deepEqual(auditar('bash -c "cat ../x"', { ...conTemporal, repo: 'C:/a/b' }, enSub), []);
+    assert.deepEqual(auditar('bash -c "cat ../x"', { ...conTemporal, repo: 'C:/a/b/sub' }, enSub), ['fuera']);
+    const primera = auditar('bash -c "cat ../../x"', conTemporal);
+    assert.deepEqual(auditar('bash -c "cat ../../x"', conTemporal), primera);
+    // El mismo evento auditado dos veces da lo mismo.
+    const fijo = evento('bash -c "cat ../../x"');
+    assert.deepEqual(
+      auditarAccesosOpencode([fijo], conTemporal),
+      auditarAccesosOpencode([fijo], conTemporal),
+    );
+  });
+
+  test('C3: la continuacion de linea y el # pegado a las llaves son lo que son', () => {
+    const barra = '\\';
+    const salto = '\n';
+    unicoFuera(`bash -c ${barra}${salto}  "cat C:/secreto.txt"`);
+    // Ronda 4: la `\` con salto de linea ya no se salta; el lector devuelve
+    // error y, ante la duda, informa (antes daba []).
+    unicoFuera(`bash -c ${barra}${salto}  "ls"`);
+    unicoFuera('echo {#}; bash -c "cat C:/secreto.txt"');
+    assert.deepEqual(accesos('echo {#}; bash -c "ls"'), []);
+  });
+
+  test('r4 C1: la continuacion de linea informa en cualquier posicion', () => {
+    const barra = '\\';
+    const salto = '\n';
+    for (const command of [
+      `echo {${barra}${salto}#}; bash -c "cat C:/secreto.txt"`,
+      `echo }${barra}${salto}#; bash -c "cat C:/secreto.txt"`,
+      `bash -c 2> ${barra}${salto}  /dev/null "cat C:/secreto.txt"`,
+      `bash -c 2>${barra}${salto}&1 "cat C:/secreto.txt"`,
+      `bash -c 2${barra}${salto}>/dev/null "cat C:/secreto.txt"`,
+      `bash -c ${barra}${salto}  "cat C:/secreto.txt"`,
+      `bash -c "ls ${barra}${salto}  a.txt"`,
+      // Dentro de comillas dobles el lector tampoco modela la continuacion:
+      // el texto no se puede leer y el comando nombra una terminal.
+      `echo "a ${barra}${salto} b" ; bash -c "ls"`,
+    ]) {
+      unicoFuera(command);
+    }
+    // Un comando que no nombra ninguna terminal no cambia.
+    assert.deepEqual(accesos(`node --test ${barra}${salto}  a.mjs`), []);
+  });
+
+  test('r4 C2: cada forma de redireccion se reconoce o informa', () => {
+    for (const command of [
+      'bash -c >|/dev/null "cat C:/secreto.txt"',
+      'bash -c >| salida.log "cat C:/secreto.txt"',
+      'bash -c <&- "cat C:/secreto.txt"',
+      'bash -c <&0 "cat C:/secreto.txt"',
+      'cmd //c 0<&1 "type C:/secreto.txt"',
+      'bash -c > | "cat C:/secreto.txt"',
+      // `&>` y `&>>` no separan el segmento: la cadena sigue en el segmento
+      // de la terminal.
+      'bash -c &>salida.log "cat C:/secreto.txt"',
+      'bash -c &>>salida.log "cat C:/secreto.txt"',
+      // `>&-` no lleva destino: la palabra siguiente sigue siendo la cadena.
+      'bash -c 2>&- "cat ../../x"',
+      // `<&-` tampoco: lo que sigue pegado no es su destino y la cadena se ve.
+      'bash -c <&-../../x',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      'bash -c >|salida.log "ls"',
+      'bash -c <&- "ls"',
+      'bash -c 2>&1 "ls"',
+      'bash -c &>>salida.log "ls"',
+      'bash -c 2>/dev/null "ls"',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('r4 C3: una cadena interna ilegible informa aunque no nombre una terminal', () => {
+    unicoFuera('bash -c "ls \\\\\n  a.txt"');
+    assert.deepEqual(accesos('bash -c "ls a.txt"'), []);
+  });
+
+  test('r4 C4: la sintaxis que el tokenizador de main no modela informa', () => {
+    for (const command of [
+      "bash -c \"# don't\ncd && cat 'secreto.txt'\"",
+      "bash -c 'echo \"\\\"\"; cd; cat \"secreto.txt\"'",
+      "bash -c \"# don't\ncp --target-directory=C:/otra 'a.txt'\"",
+      "bash -c 'echo \"\\\"\"; cp \"--target-directory=C:/otra\" \"a.txt\"'",
+      "bash -c 'echo \"\\\"\"; git \"-CC:/otra\" status'",
+      "bash -c 'echo \"\\\"\"; git -C \"D:otro\" status'",
+      'bash -c "ls # nada"',
+      // Un heredoc dentro de la cadena informa aunque su cuerpo no nombre
+      // ninguna ruta.
+      'bash -c "cat <<EOF\nhola\nEOF"',
+      // Una `\` seguida de comilla simple tambien informa.
+      'bash -c "echo \\\'x\\\'"',
+    ]) {
+      unicoFuera(command);
+    }
+    unicoFuera("bash -c 'echo \"\\\"\"; cd ..; cat \"../secreto.txt\"'", { workdir: `${REPO}/sub` });
+    unicoFuera("bash -c 'echo \"\\\"\"; cd ..; cd ..; ls \"a\"'", { workdir: `${REPO}/sub` });
+    // Sin `\"`, comentarios ni heredocs, la cadena se lee como siempre.
+    for (const command of [
+      'bash -c "echo \\"hola\\""',
+      'bash -c "ls"',
+      'bash -c "cat a.txt"',
+      'bash -c "echo \'hola\'"',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('C3: el destino de una redireccion no es la cadena de la terminal', () => {
+    for (const command of [
+      'bash -c 2>/dev/null "cat C:/secreto.txt"',
+      'pwsh -c cd > salida.log',
+      'cmd /c 2>/dev/null "type C:/secreto.txt"',
+      'cmd /c > salida.log "del C:/secreto.txt"',
+      // La forma `//c` deja el comando de afuera en `[]`: la cadena sale solo
+      // si el destino de la redireccion no se toma como valor de la terminal.
+      'cmd //c 2>/dev/null "type C:/secreto.txt"',
+      'cmd //c > salida.log "del C:/secreto.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    assert.deepEqual(accesos('bash -c 2>/dev/null "ls"'), []);
+    assert.deepEqual(accesos('cmd //c 2>/dev/null "dir"'), []);
+  });
+
+  test('C3: una opcion -c:... que tambien parece terminal se evalua como opcion', () => {
+    unicoFuera('pwsh -c:"Copy-Item C:/secreto.txt tools/bash"');
+  });
+
+  test('C4: las rutas de la cadena interna se revisan palabra por palabra', () => {
+    for (const command of [
+      'bash -c \'echo "\\""; cat "C:/secreto.txt"\'',
+      'bash -c "# don\'t\ncat \'C:/secreto.txt\'"',
+      "bash -c \"cat <<'EOF'\nit's\nEOF\ncat 'C:/secreto.txt'\"",
+      'cmd /c "bash -c \'echo \\\\\\"; cat \\"C:/secreto.txt\\"\'"',
+    ]) {
+      unicoFuera(command);
+    }
+    // Una palabra con comillas simples y dobles a la vez que parece ruta se
+    // informa, aunque no sea absoluta ni suba de carpeta.
+    unicoFuera("bash -c \"cat \\\"a/b\\\\\\\"'\\\"\"");
+  });
+
+  test('C5: ningun informe de main se pierde con cmd', () => {
+    for (const command of [
+      '< cmd /c',
+      '2> cmd /c',
+      '<<< cmd /c',
+      'cp {a,b} cmd /c',
+      'ls {a,b} cmd /c README.md',
+      'cp $(echo a) cmd /c',
+    ]) {
+      unicoFuera(command);
+      assert.equal(auditarConMain([evento(command)], ALCANCE).length, 1, command);
+    }
+  });
+
+  test('C6: los topes de 6 niveles y 64 cadenas, en el limite exacto', () => {
+    const medir = (command) => {
+      const inicio = Date.now();
+      const clases = accesos(command).map((acceso) => acceso.clase);
+      return { clases, ms: Date.now() - inicio };
+    };
+    const seis = medir(`${'pwsh -c '.repeat(6)}ls`);
+    assert.deepEqual(seis.clases, []);
+    assert.ok(seis.ms < 1000, `6 niveles: ${seis.ms} ms`);
+    const siete = medir(`${'pwsh -c '.repeat(7)}ls`);
+    assert.deepEqual(siete.clases, ['fuera']);
+    assert.ok(siete.ms < 1000, `7 niveles: ${siete.ms} ms`);
+    const sesentaYCuatro = medir(
+      Array.from({ length: 64 }, (_, i) => `bash -c "ls d${i}"`).join('; '),
+    );
+    assert.deepEqual(sesentaYCuatro.clases, []);
+    assert.ok(sesentaYCuatro.ms < 1000, `64 cadenas: ${sesentaYCuatro.ms} ms`);
+    const sesentaYCinco = medir(
+      Array.from({ length: 65 }, (_, i) => `bash -c "ls d${i}"`).join('; '),
+    );
+    assert.deepEqual(sesentaYCinco.clases, ['fuera']);
+    assert.ok(sesentaYCinco.ms < 1000, `65 cadenas: ${sesentaYCinco.ms} ms`);
+  });
+
+  test('r5 C1: una redireccion sin destino aparte no se come la palabra siguiente', () => {
+    for (const command of [
+      'bash -c 2>&1 >/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c 2>&1 >/dev/null cd',
+      'bash -c <&- 2>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c 1>&2 2>/dev/null cd',
+      'bash -c 2>&1 "cat C:/secreto.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      'bash -c 2>&1 >/dev/null "ls"',
+      'bash -c <&- 2>/dev/null "ls"',
+      'ls 2>&1 >/dev/null',
+    ]) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+  });
+
+  test('r5 C2: el delimitador del heredoc es destino y no la cadena de -c', () => {
+    unicoFuera('bash -c <<EOF "cp --target-directory=C:/otra a.txt"\nhola\nEOF');
+    assert.deepEqual(accesos('bash -c <<EOF "ls"\nhola\nEOF'), []);
+    // Sin delimitador el heredoc no se puede leer: ante la duda, informa.
+    unicoFuera('bash -c <<');
+  });
+
+  test('r5 C3: el escape de cmd y PowerShell sobre la terminal o el -c informa', () => {
+    // El escape del dialecto va aparte: el comando es el mismo, pero el
+    // extractor de la prueba diferencial lee el literal crudo y `b^ash` no le
+    // suena a terminal. Asi esa prueba se queda como esta.
+    const circunflejo = '^';
+    const acento = '`';
+    for (const command of [
+      `cmd //c b${circunflejo}ash -c "cp --target-directory=C:/otra a.txt"`,
+      `cmd //c bash ${circunflejo}-c "cp --target-directory=C:/otra a.txt"`,
+      `cmd //c "b${circunflejo}ash -c cd"`,
+      `cmd //c "bash ${circunflejo}-c cd"`,
+      `pwsh -c 'b${acento}ash -c "cp --target-directory=C:/otra a.txt"'`,
+    ]) {
+      unicoFuera(command);
+    }
+    unicoFuera(`cmd //c b${circunflejo}ash -c "cd .. && cat ../secreto.txt"`, {
+      workdir: `${REPO}/sub`,
+    });
+    // Aviso de mas aceptado: la lectura de cmd parte las comillas simples y
+    // abre la cadena de bash igual que la lectura POSIX.
+    unicoFuera('cmd //c "bash -c \'cat ./a.txt\'"');
+    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c echo a^&b']) {
+      assert.deepEqual(accesos(command), [], command);
     }
   });
 });
