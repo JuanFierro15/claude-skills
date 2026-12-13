@@ -15,10 +15,10 @@ const URL_NO_LOCAL = 'https://github.com/x/y.git';
 function base(extra = {}) {
   const e = { ...process.env };
   delete e.CLAUDECODE;
-  Object.assign(e, extra);
   // El proceso de prueba puede correr dentro de un gancho de git del repo
   // padre: esas variables apuntarían al repo equivocado.
   for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete e[k];
+  Object.assign(e, extra);
   e.GIT_TERMINAL_PROMPT = '0';
   e.GIT_AUTHOR_NAME = 'Verif';
   e.GIT_AUTHOR_EMAIL = 'verif@example.com';
@@ -29,7 +29,7 @@ function base(extra = {}) {
 const conClaude = (x = {}) => base({ ...x, CLAUDECODE: '1' });
 
 const git = (cwd, args, opt = {}) =>
-  spawnSync('git', args, { cwd, ...opt, encoding: 'utf8', windowsHide: true });
+  spawnSync('git', args, { cwd, env: base(), ...opt, encoding: 'utf8', windowsHide: true });
 
 function ruta(p) {
   return p.replace(/\\/g, '/');

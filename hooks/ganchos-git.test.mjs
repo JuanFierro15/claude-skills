@@ -1513,7 +1513,9 @@ describe('C10: LF y bit ejecutable', () => {
   });
 
   test('las pruebas de las subcarpetas de hooks no tienen CRLF', () => {
-    for (const carpetaPruebas of ['pruebas-verificador-ganchos-git']) {
+    const carpetas = fs.readdirSync(AQUI, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== 'git');
+    assert.ok(carpetas.length >= 2, 'faltan las carpetas de pruebas del verificador');
+    for (const { name: carpetaPruebas } of carpetas) {
       for (const archivo of fs.readdirSync(path.join(AQUI, carpetaPruebas))) {
         if (!archivo.endsWith('.test.mjs')) continue;
         const contenido = fs.readFileSync(path.join(AQUI, carpetaPruebas, archivo), 'utf8');
