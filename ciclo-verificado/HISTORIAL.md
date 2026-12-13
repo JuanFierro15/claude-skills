@@ -63,6 +63,15 @@ reglas de delegación y de cuotas está en
   aprobó una rama sin prueba y unas pruebas que pasaban sin llegar a la rama
   que nombraban. Con este criterio, dos bloques atraparon todas sus
   mutaciones (3 y 5) sin un gasto de más que se notara.
+- **Formatos de texto con una forma exacta** (13-12-2026, decisión de
+  Juan): dos escapes del mismo día del tipo "formato reconocido por casos".
+  En el PR #38 el hook de commits a `main` no reconocía siete formas de
+  escribir el comando; en el PR #10 de `claude-config` la comparación de
+  origins aceptaba como propio `https://otro?@github.com/...`, una ruta UNC
+  y rutas de Windows con `@`. Los dos pasaron el ciclo y los encontró
+  Carbon. El PR #10 se cerró con una gramática anclada y una forma canónica
+  que ninguna ruta puede tener, y Carbon aprobó esa corrección en la
+  segunda ronda sin bloqueantes.
 - **Detector de impeccable** (07-12-2026).
 - **`permitidos` completo:** al primer bloque del presupuesto (03-12-2026)
   le faltó un archivo en `permitidos`, escaló `FUERA_DE_PERMITIDOS` después
