@@ -11,7 +11,6 @@ import { after, describe, test } from 'node:test';
 
 import { auditarAccesosOpencode } from '../ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from '../pruebas/auditoria-main.mjs';
-import { neutralizarOpcionesDeCmd } from '../lib/auditoria.mjs';
 
 const DIR_AQUI = path.dirname(fileURLToPath(import.meta.url));
 const DIR_SCRIPTS = path.resolve(DIR_AQUI, '..');
@@ -167,8 +166,7 @@ test('diferencial propio: la union conserva los informes de main y solo agrega c
   ];
   const comandos = [...extra, ...comandosDePruebas()];
   assert.ok(comandos.length > 1500, `extrajo ${comandos.length} literales`);
-  let casosDeB = 0;
-  let casosDeC = 0;
+  let casosDeBConTerminal = 0;
   for (const [indice, alcance] of ALCANCES.entries()) {
     let informadas = 0;
     let agregadasPorVariable = 0;
@@ -178,36 +176,30 @@ test('diferencial propio: la union conserva los informes de main y solo agrega c
       const entrada = { command, workdir: alcance.repo };
       const nueva = auditarAccesosOpencode([evento('bash', entrada)], alcance);
       const principal = auditarConMain([evento('bash', entrada)], alcance);
-      const neutralizado = neutralizarOpcionesDeCmd(command);
-      const viejaN = auditarConMain([evento('bash', { ...entrada, command: neutralizado })], alcance);
-      // (a) lo que `main` informa sobre el comando neutralizado sigue
-      // informandose, con el mismo `negado` y nunca como temporal cuando el
-      // alcance no tiene temporales.
-      if (viejaN.length > 0) {
+      // (a) lo que `main` informa del comando original sigue informandose, con
+      // el mismo `negado`, y en los alcances sin temporales nunca como
+      // `variable` (que ahi esconde un acceso `fuera`).
+      if (principal.length > 0) {
         informadas += 1;
         assert.ok(nueva.length > 0, `${etiqueta}: la nueva informa lo que informaba main`);
-        assert.equal(nueva[0].negado, viejaN[0].negado, `${etiqueta}: mismo negado`);
-        if (alcance.temporales.length === 0) {
+        assert.equal(nueva[0].negado, principal[0].negado, `${etiqueta}: mismo negado`);
+        if (indice < 2) {
           assert.ok(
-            nueva[0].clase === 'fuera' || nueva[0].clase === 'negado' || nueva[0].clase === 'variable',
+            nueva[0].clase === 'fuera' || nueva[0].clase === 'negado',
             `${etiqueta}: ${nueva[0].clase}`,
           );
         }
       }
-      // (b) `main` solo pierde un informe si la neutralizacion cambio el texto.
-      if (principal.length > 0 && viejaN.length === 0) {
-        casosDeB += 1;
-        assert.notEqual(neutralizado, command, `${etiqueta}: main informa y la nueva no, sin neutralizar nada`);
-      }
-      // (c) la nueva solo agrega si el comando lleva una variable o nombra una
+      // (b) la nueva solo agrega si el comando lleva una variable o nombra una
       // terminal. No hay un analizador paralelo: es la union del diseno.
       if (nueva.length > 0 && principal.length === 0) {
         const variable = llevaVariable(command);
-        assert.ok(variable || nombraTerminal(command), `${etiqueta}: la nueva informa y main no`);
+        const terminal = nombraTerminal(command);
+        assert.ok(variable || terminal, `${etiqueta}: la nueva informa y main no`);
         if (variable) agregadasPorVariable += 1;
         else {
-          casosDeC += 1;
           nuevasPorCadena += 1;
+          if (terminal) casosDeBConTerminal += 1;
         }
       }
     }
@@ -215,8 +207,7 @@ test('diferencial propio: la union conserva los informes de main y solo agrega c
     assert.ok(agregadasPorVariable > 0, `alcance ${indice}: la regla de variables agrega avisos`);
     assert.ok(nuevasPorCadena > 0, `alcance ${indice}: las cadenas internas agregan avisos`);
   }
-  assert.ok(casosDeB > 0, 'el corpus tiene un caso de (b): main informa y el neutralizado no');
-  assert.ok(casosDeC > 0, 'el corpus tiene un caso de (c): una cadena agrega un aviso');
+  assert.ok(casosDeBConTerminal > 0, 'el corpus tiene un caso de (b) con terminal');
 });
 
 // ---------------------------------------------------------------------------

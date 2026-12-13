@@ -156,11 +156,15 @@ describe('verificador p2: C5, la clase temporal adentro', () => {
       'bash -c "cat C:/Temp/anidada.txt"',
       'sh -c \'cat C:/Temp/anidada.txt\'',
       'powershell -c "Get-Content C:/Temp/anidada.txt"',
-      'cmd /c "type C:\\Temp\\anidada.txt"',
       'pwsh -Command "cat C:/Temp/anidada.txt"',
     ]) {
       assert.deepEqual(auditar(command).map((a) => [a.clase, a.escritura]), [['temporal', false]], command);
     }
+    // `cmd /c` da fuera por su `/c` (raiz de `C:`), igual que en `main`.
+    assert.deepEqual(
+      auditar('cmd /c "type C:\\Temp\\anidada.txt"').map((a) => [a.clase, a.escritura]),
+      [['fuera', false]],
+    );
   });
 });
 
@@ -175,8 +179,6 @@ describe('verificador p2: C6, sin falsas alarmas nuevas', () => {
       'bash -c "ls"',
       'bash -c "ls src"',
       'sh -c \'npm test\'',
-      'cmd /c "dir"',
-      'cmd /c "echo hola"',
       'powershell -c "Get-ChildItem src"',
       'pwsh -Command "Get-ChildItem src"',
       'bash -c ""',
@@ -186,6 +188,10 @@ describe('verificador p2: C6, sin falsas alarmas nuevas', () => {
       'zsh -c "grep patron src/a.txt"',
     ]) {
       assert.deepEqual(auditar(command), [], command);
+    }
+    // `cmd /c` se lee como la raiz de `C:`, igual que en `main`.
+    for (const command of ['cmd /c "dir"', 'cmd /c "echo hola"']) {
+      assert.deepEqual(auditar(command).map((a) => a.clase), ['fuera'], command);
     }
   });
 
@@ -202,18 +208,18 @@ describe('verificador p2: C6, sin falsas alarmas nuevas', () => {
     assert.deepEqual(auditar('bash -c "cat C:/Temp/otra.txt"', { workdir }).map((a) => a.clase), ['temporal']);
   });
 
-  test('la cadena anidada con cmd no se confunde la /c con la raiz', () => {
-    // Sin analizar la cadena de nuevo (recursion), `/c` dentro de la cadena
-    // se leeria como la raiz de la unidad y daria una falsa alarma.
+  test('la cadena anidada con cmd lee su /c como en main', () => {
+    // Sin exencion, el `/c` de la cadena interna es la raiz de `C:`, igual que
+    // en `main`; la forma `//k` sigue siendo una opcion de Windows.
     for (const command of [
       'bash -c "cmd /c echo dentro"',
       'bash -c "cmd /c dir"',
-      'bash -c "cmd //k echo dentro"',
       'sh -c \'cmd /c echo dentro\'',
       'bash -c "cmd /C \\"echo dentro\\""',
     ]) {
-      assert.deepEqual(auditar(command), [], command);
+      assert.deepEqual(auditar(command).map((a) => a.clase), ['fuera'], command);
     }
+    assert.deepEqual(auditar('bash -c "cmd //k echo dentro"'), []);
   });
 });
 

@@ -233,35 +233,39 @@ Límites:
   si fuera un comando suelto con la misma base, también en varios niveles
   (`sh -c '...'` dentro de `bash -c`). Se lee cada dialecto con sus comillas,
   escapes, separadores, redirecciones y heredocs: en bash-family la cadena es
-  el valor de la palabra que sigue a una opción corta con `c` (`-c`, `-lc`,
-  `-ec`); en PowerShell, tras `-c` o `-command` (también con `/` y con
-  `:valor` pegado) se prueban los valores unidos con espacios y la línea de
-  Windows; en `cmd`, tras `/c`, `//c`, `/k` o `//k` se prueban la línea de
-  Windows y esa línea sin sus comillas extremas. Las cadenas de `cmd` y de
-  PowerShell se leen además como POSIX: un `bash` de Git Bash lanzado desde
-  `cmd` o PowerShell recibe su línea de comando con las comillas simples
-  intactas, así que `cmd /c "bash -c 'cat ../../x'"` se analiza también con el
-  lector de bash (basta con que una lectura salga). Una terminal en cualquier
-  posición del segmento abre sus cadenas, aunque sea un argumento o una ruta
-  (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede haber avisos de más. Las
-  opciones de cadena se abren una sola vez por segmento, aunque haya varias
-  terminales de la misma familia antes;
+  el valor de la siguiente palabra que no es destino de redirección tras una
+  opción corta con `c` (`-c`, `-lc`, `-ec`); en PowerShell, tras `-c` o
+  `-command` (también con `/` y con `:valor` pegado) se prueban los valores que
+  no son destinos unidos con espacios y la línea de Windows; en `cmd`, tras
+  `/c`, `//c`, `/k` o `//k` se prueban la línea de Windows y esa línea sin sus
+  comillas extremas, sin los destinos de redirección. Una `\` seguida de salto
+  de línea fuera de comillas no cuenta, y un `#` abre comentario solo al
+  principio del texto o después de espacio, tabulador, salto de línea, `;`,
+  `&`, `|`, `(` o `)`; después de `{` o `}` es parte de la palabra. Las
+  cadenas de `cmd` y de PowerShell se leen además como POSIX: un `bash` de Git
+  Bash lanzado desde `cmd` o PowerShell recibe su línea de comando con las
+  comillas simples intactas, así que `cmd /c "bash -c 'cat ../../x'"` se
+  analiza también con el lector de bash (basta con que una lectura salga). Una
+  terminal en cualquier posición del segmento abre sus cadenas, aunque sea un
+  argumento o una ruta (`timeout 5 bash -c`, `.\tools\bash.exe -c`): puede
+  haber avisos de más. Una palabra que es a la vez opción de cadena y nombre
+  de terminal (`-c:"... tools/bash"`) se evalúa como opción y después habilita
+  su familia. Las opciones de cadena se abren una sola vez por segmento,
+  aunque haya varias terminales de la misma familia antes;
 - cada cadena interna se revisa contra todas las carpetas que juntaron los
-  `cd` anteriores del comando de afuera, además de la base de siempre, y se
-  vuelve a analizar en busca de otras terminales;
+  `cd` anteriores del comando de afuera, además de la base de siempre, se
+  revisa palabra por palabra con los valores del lector (los destinos de
+  redirección incluidos; una palabra con comillas simples y dobles a la vez
+  que parece ruta se informa) y se vuelve a analizar en busca de otras
+  terminales;
 - el análisis siempre termina y, ante la duda, informa: guarda lo ya
   analizado y las cadenas ya revisadas en la misma llamada, corta a los 6
   niveles y a las 64 cadenas distintas, y si el lector no puede leer el texto
   (comillas sin cerrar, heredoc sin su delimitador) informa solo si el texto
   nombra una terminal;
-- el `/c` de `cmd` (y `/k`, junto con las opciones `/x` o `//x` que las
-  preceden) se exime solo cuando `cmd`, `cmd.exe` o una ruta absoluta que
-  termina en `cmd.exe` es el comando del segmento, es decir, su primera
-  palabra después de las asignaciones `NOMBRE=valor`. El destino de una
-  redirección se salta sin cortar la tanda y nunca se exime. Un `cmd` que es
-  un argumento, o una ruta relativa como `src/cmd`, no cambia cómo se lee la
-  `/c`: sigue siendo la raíz de la unidad `C:`. La exención cambia solo ese
-  carácter (`/c` por `-c`) en la misma posición del texto;
+- `cmd /c` se sigue leyendo como la raíz de la unidad `C:`, igual que en
+  `main`: no hay exención que lo tape, así que `cmd /c dir` da `fuera`.
+  Arreglar eso queda para la issue #42;
 - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
   variables y las cadenas internas de esas terminales;
 - sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un

@@ -45,7 +45,7 @@ import {
   validarVeredictoParcial,
 } from './ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
-import { cuentasDeUltimaAuditoriaAnidada } from './lib/auditoria.mjs';
+import { analizarTerminalesAnidadas } from './lib/auditoria.mjs';
 
 const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_SKILL = path.resolve(DIR_SCRIPTS, '..');
@@ -7937,6 +7937,11 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       unicoFuera(command);
     }
     for (const command of ['cmd /c "bash -c \'ls\'"', 'cmd /c "bash -c \'cat ./a.txt\'"']) {
+      // El `/c` de cmd se lee como la raiz de `C:` igual que en `main`; la
+      // cadena interna queda dentro, pero el comando de afuera ya sale.
+      unicoFuera(command);
+    }
+    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c "bash -c \'cat ./a.txt\'"']) {
       assert.deepEqual(accesos(command), [], command);
     }
   });
@@ -7944,11 +7949,15 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
   test('C7: el analisis no repite el trabajo de cada terminal', () => {
     // En 300 terminales solo hay dos cadenas distintas (`bash` y `ls`): cada
     // opcion de cadena se abre una vez (300 candidatas, no 300*150) y cada
-    // cadena distinta se revisa una sola vez.
-    assert.deepEqual(accesos(`${'bash -c '.repeat(300)}ls`), []);
-    const { candidatas, revisiones } = cuentasDeUltimaAuditoriaAnidada();
-    assert.ok(candidatas <= 304, `candidatas: ${candidatas}`);
-    assert.ok(revisiones <= 4, `revisiones: ${revisiones}`);
+    // cadena distinta se revisa una sola vez. Las cuentas son de esta llamada:
+    // la funcion exportada no guarda estado de modulo.
+    const primero = analizarTerminalesAnidadas(`${'bash -c '.repeat(300)}ls`, ALCANCE, REPO);
+    assert.equal(primero.fuera, false);
+    assert.ok(primero.candidatas <= 304, `candidatas: ${primero.candidatas}`);
+    assert.ok(primero.revisiones <= 4, `revisiones: ${primero.revisiones}`);
+    const segundos = analizarTerminalesAnidadas(`${'bash -c '.repeat(2000)}ls`, ALCANCE, REPO);
+    assert.equal(segundos.fuera, false);
+    assert.ok(segundos.revisiones <= 4, `revisiones: ${segundos.revisiones}`);
     for (const repeticiones of [300, 2000]) {
       const command = `${'bash -c '.repeat(repeticiones)}ls`;
       const inicio = Date.now();
@@ -7970,12 +7979,14 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       'bash -c "cat src/a.txt"',
       'bash -c "ls"',
       "sh -c 'npm test'",
-      'cmd /c "dir"',
       'powershell -c "Get-ChildItem src"',
       './bin/bash -c "ls"',
       'bash -c ""',
     ];
     for (const command of comandos) assert.deepEqual(accesos(command), [], command);
+    // `cmd /c` se sigue leyendo como la raiz de `C:`, igual que en `main`
+    // (issue #42): ya no hay exencion que lo tape.
+    unicoFuera('cmd /c "dir"');
   });
 
   test('C7: lo que queda fuera de la regla da lo mismo que main', () => {
@@ -8006,23 +8017,31 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     assert.deepEqual(clases, ['fuera']);
   });
 
-  test('C1: las opciones de cmd se quitan solo cuando cmd es el comando del segmento', () => {
+  test('C1: sin exencion, el /c y el /k de cmd se leen como en main', () => {
     // Lo que `main` informaba sigue informandose: un `cmd` que es argumento
-    // (o una ruta como `src/cmd`) no convierte la `/c` posterior en opcion.
-    const informabaMain = ['cp -r src/cmd /c', 'ls src/cmd /c', 'ls src/cmd /c README.md', 'grep cmd /c', 'echo cmd /c'];
+    // (o una ruta como `src/cmd`) y la opcion `/c` de su comando ya no se
+    // exceptuan.
+    const informabaMain = [
+      'cp -r src/cmd /c',
+      'ls src/cmd /c',
+      'ls src/cmd /c README.md',
+      'grep cmd /c',
+      'echo cmd /c',
+      'cmd /c dir',
+      'cmd /c "type src\\a.txt"',
+      'CMD.EXE /C dir',
+      'cmd /k dir',
+      'cmd /c',
+    ];
     for (const command of informabaMain) {
       assert.deepEqual(accesos(command).map((acceso) => acceso.clase), ['fuera'], command);
       assert.equal(auditarConMain([evento(command)], ALCANCE).length, 1, command);
     }
-    // Y con `cmd` como comando del segmento no hay falsa alarma por `/c`.
-    const sinFalsaAlarma = [
-      'cmd /c dir',
-      'cmd /c "type src\\a.txt"',
-      'cmd //c dir',
-      'CMD.EXE /C dir',
-      'cmd /k dir',
-    ];
-    for (const command of sinFalsaAlarma) assert.deepEqual(accesos(command), [], command);
+    // Solo la forma con doble barra (`//c`, `//k`) se sigue leyendo como una
+    // opcion de Windows, igual que en `main`.
+    for (const command of ['cmd //c dir', 'cmd //c "type src\\a.txt"', 'cmd //k dir']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
     // Una opcion de una letra antes de la cadena sigue siendo una ruta para
     // `main` (`/d` es `D:\`): se informa.
     for (const command of ['cmd /d /c dir', 'cmd /q /c dir', 'cmd /s /c dir']) {
@@ -8085,36 +8104,37 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       ['powershell -c "C:/Users/ana/Mi Temp/a.log"', ['fuera']],
     ];
     for (const [command, esperado] of casos) assert.deepEqual(clasesCon(command), esperado, command);
-    // Un `cmd` anidado sigue siendo texto, no una ruta hecha pedazos.
-    assert.deepEqual(accesos('cmd /c "cmd /c dir"'), []);
-    assert.deepEqual(accesos('cmd //c "cmd /c dir"'), []);
+    // Un `cmd` anidado sigue siendo texto, no una ruta hecha pedazos; pero su
+    // `/c` se lee como la raiz de `C:`, igual que en `main` (issue #42).
+    assert.deepEqual(accesos('cmd /c "cmd /c dir"').map((acceso) => acceso.clase), ['fuera']);
+    assert.deepEqual(accesos('cmd //c "cmd /c dir"').map((acceso) => acceso.clase), ['fuera']);
   });
 
   test('C5: una terminal con la opcion de cadena y nada detras da []', () => {
-    for (const command of ['bash -c', 'powershell -c', 'cmd /c', 'cmd /k', 'pwsh -Command']) {
+    for (const command of ['bash -c', 'powershell -c', 'pwsh -Command']) {
       assert.deepEqual(accesos(command), [], command);
     }
+    // `cmd /c` y `cmd /k` sin cadena no dejan de ser la raiz de `C:` para
+    // `main` (issue #42).
+    for (const command of ['cmd /c', 'cmd /k']) unicoFuera(command);
   });
 
-  test('C2: el /c y el /k de cmd se eximen solo en la tanda de opciones de su comando', () => {
-    // Sin exencion: `cmd` es el comando del segmento y la opcion va en su tanda.
+  test('C2: sin exencion, el /c y el /k de cmd se leen como en main', () => {
+    // Solo `//c` y `//k` son opciones de Windows para `main`; el resto de la
+    // tanda se lee como ruta.
+    for (const command of ['cmd //c dir']) {
+      assert.deepEqual(accesos(command), [], command);
+    }
+    // Fuera: la opcion `/c` y la `/k` de un solo guion, el destino de una
+    // redireccion, una opcion de una letra y un `cmd` que es argumento.
     for (const command of [
       'cmd /c dir',
+      'cmd //d /c dir',
+      'cmd > x /c dir',
       'CMD /C dir',
       'cmd.exe /k dir',
       'FOO=bar cmd /c dir',
       'cmd /c',
-      'cmd //c dir',
-      // El destino de una redireccion no corta la tanda de opciones...
-      'cmd > x /c dir',
-      // ...y una opcion `//x` deja seguir buscando la de la cadena.
-      'cmd //d /c dir',
-    ]) {
-      assert.deepEqual(accesos(command), [], command);
-    }
-    // Fuera: el destino de una redireccion no se exime, una opcion de una
-    // letra sigue siendo una ruta y un `cmd` que es argumento no abre la tanda.
-    for (const command of [
       'cmd > /c',
       'cmd < /c',
       'cmd > /d /c dir',
@@ -8132,8 +8152,7 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     ]) {
       unicoFuera(command);
     }
-    // La ruta absoluta de `cmd.exe` esta fuera del alcance: la exencion del
-    // `/c` no oculta ese acceso.
+    // La ruta absoluta de `cmd.exe` esta fuera del alcance: nada la oculta.
     unicoFuera('C:/Windows/System32/cmd.exe /c dir');
   });
 
@@ -8151,14 +8170,16 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       'cmd /c "C:/repo/proyecto/tool.exe C:/secreto.txt"',
       'bash -c "cat ../../x"',
       'pwsh -c "Get-Content \'C:/otra dir/x\'"',
+      // El `cmd /c` de la cadena interna se lee como la raiz de `C:`, igual
+      // que en `main`: ya no hay exencion que lo tape.
+      'cmd /c "cmd /c dir"',
+      'cmd //c "cmd /c dir"',
+      'bash -c "cmd /c dir"',
     ]) {
       unicoFuera(command);
     }
     assert.deepEqual(accesos('bash -c "cat C:/Temp/a.txt"').map((acceso) => acceso.clase), ['temporal']);
     for (const command of [
-      'cmd /c "cmd /c dir"',
-      'cmd //c "cmd /c dir"',
-      'bash -c "cmd /c dir"',
       'bash -c ls',
       'bash -c',
       'powershell -c',
@@ -8265,6 +8286,88 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
       auditarAccesosOpencode([fijo], conTemporal),
       auditarAccesosOpencode([fijo], conTemporal),
     );
+  });
+
+  test('C3: la continuacion de linea y el # pegado a las llaves son lo que son', () => {
+    const barra = '\\';
+    const salto = '\n';
+    unicoFuera(`bash -c ${barra}${salto}  "cat C:/secreto.txt"`);
+    assert.deepEqual(accesos(`bash -c ${barra}${salto}  "ls"`), []);
+    unicoFuera('echo {#}; bash -c "cat C:/secreto.txt"');
+    assert.deepEqual(accesos('echo {#}; bash -c "ls"'), []);
+  });
+
+  test('C3: el destino de una redireccion no es la cadena de la terminal', () => {
+    for (const command of [
+      'bash -c 2>/dev/null "cat C:/secreto.txt"',
+      'pwsh -c cd > salida.log',
+      'cmd /c 2>/dev/null "type C:/secreto.txt"',
+      'cmd /c > salida.log "del C:/secreto.txt"',
+      // La forma `//c` deja el comando de afuera en `[]`: la cadena sale solo
+      // si el destino de la redireccion no se toma como valor de la terminal.
+      'cmd //c 2>/dev/null "type C:/secreto.txt"',
+      'cmd //c > salida.log "del C:/secreto.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    assert.deepEqual(accesos('bash -c 2>/dev/null "ls"'), []);
+    assert.deepEqual(accesos('cmd //c 2>/dev/null "dir"'), []);
+  });
+
+  test('C3: una opcion -c:... que tambien parece terminal se evalua como opcion', () => {
+    unicoFuera('pwsh -c:"Copy-Item C:/secreto.txt tools/bash"');
+  });
+
+  test('C4: las rutas de la cadena interna se revisan palabra por palabra', () => {
+    for (const command of [
+      'bash -c \'echo "\\""; cat "C:/secreto.txt"\'',
+      'bash -c "# don\'t\ncat \'C:/secreto.txt\'"',
+      "bash -c \"cat <<'EOF'\nit's\nEOF\ncat 'C:/secreto.txt'\"",
+      'cmd /c "bash -c \'echo \\\\\\"; cat \\"C:/secreto.txt\\"\'"',
+    ]) {
+      unicoFuera(command);
+    }
+    // Una palabra con comillas simples y dobles a la vez que parece ruta se
+    // informa, aunque no sea absoluta ni suba de carpeta.
+    unicoFuera("bash -c \"cat \\\"a/b\\\\\\\"'\\\"\"");
+  });
+
+  test('C5: ningun informe de main se pierde con cmd', () => {
+    for (const command of [
+      '< cmd /c',
+      '2> cmd /c',
+      '<<< cmd /c',
+      'cp {a,b} cmd /c',
+      'ls {a,b} cmd /c README.md',
+      'cp $(echo a) cmd /c',
+    ]) {
+      unicoFuera(command);
+      assert.equal(auditarConMain([evento(command)], ALCANCE).length, 1, command);
+    }
+  });
+
+  test('C6: los topes de 6 niveles y 64 cadenas, en el limite exacto', () => {
+    const medir = (command) => {
+      const inicio = Date.now();
+      const clases = accesos(command).map((acceso) => acceso.clase);
+      return { clases, ms: Date.now() - inicio };
+    };
+    const seis = medir(`${'pwsh -c '.repeat(6)}ls`);
+    assert.deepEqual(seis.clases, []);
+    assert.ok(seis.ms < 1000, `6 niveles: ${seis.ms} ms`);
+    const siete = medir(`${'pwsh -c '.repeat(7)}ls`);
+    assert.deepEqual(siete.clases, ['fuera']);
+    assert.ok(siete.ms < 1000, `7 niveles: ${siete.ms} ms`);
+    const sesentaYCuatro = medir(
+      Array.from({ length: 64 }, (_, i) => `bash -c "ls d${i}"`).join('; '),
+    );
+    assert.deepEqual(sesentaYCuatro.clases, []);
+    assert.ok(sesentaYCuatro.ms < 1000, `64 cadenas: ${sesentaYCuatro.ms} ms`);
+    const sesentaYCinco = medir(
+      Array.from({ length: 65 }, (_, i) => `bash -c "ls d${i}"`).join('; '),
+    );
+    assert.deepEqual(sesentaYCinco.clases, ['fuera']);
+    assert.ok(sesentaYCinco.ms < 1000, `65 cadenas: ${sesentaYCinco.ms} ms`);
   });
 });
 

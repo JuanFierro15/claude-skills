@@ -6,7 +6,6 @@ import test from 'node:test';
 
 import { auditarAccesosOpencode } from '../ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from '../pruebas/auditoria-main.mjs';
-import { neutralizarOpcionesDeCmd } from '../lib/auditoria.mjs';
 
 const ALCANCE = { repo: 'C:/repo/proyecto', bloqueDir: 'C:/bloques/b1', temporales: ['C:/Temp'] };
 
@@ -33,33 +32,27 @@ const esTemporal = (command, extra = {}, alcance = ALCANCE) =>
   assert.deepEqual(clases(command, extra, alcance), ['temporal'], command);
 
 // ---------------------------------------------------------------------------
-// C2: exenciones del /c de cmd
+// C1/C2: sin exencion del /c de cmd
 // ---------------------------------------------------------------------------
 
-test('C2: casos [] exactos de la instruccion', () => {
+test('C2: el /c y el /k de cmd de un solo guion dan fuera', () => {
   for (const command of [
     'cmd /c dir',
     'CMD /C dir',
     'cmd.exe /k dir',
     'FOO=bar cmd /c dir',
     'cmd /c',
-    'cmd //c dir',
   ]) {
-    esNada(command);
+    esFuera(command);
   }
+  // La forma con doble barra sigue siendo una opcion de Windows, como en main.
+  esNada('cmd //c dir');
 });
 
-test('C2: la ruta absoluta de cmd.exe fuera del repo no la puede tapar la exencion', () => {
-  // La lista de `[]` del criterio C2 incluye `C:/Windows/System32/cmd.exe /c
-  // dir`, pero `main` informa la ruta `cmd.exe` (fuera del repo) con o sin
-  // `/c`: en la union del criterio C1 ese comando no puede dar `[]`.
+test('C2: la ruta absoluta de cmd.exe fuera del repo se informa', () => {
   esFuera('C:/Windows/System32/cmd.exe /c dir');
   assert.notDeepEqual(auditarConMain([evento('C:/Windows/System32/cmd.exe dir')], ALCANCE), []);
-  // La exencion solo toca el `/c`, no la ruta.
-  assert.equal(
-    neutralizarOpcionesDeCmd('C:/Windows/System32/cmd.exe /c dir'),
-    'C:/Windows/System32/cmd.exe -c dir',
-  );
+  assert.notDeepEqual(auditarConMain([evento('C:/Windows/System32/cmd.exe /c dir')], ALCANCE), []);
 });
 
 test('C2: casos fuera exactos de la instruccion', () => {
@@ -82,14 +75,14 @@ test('C2: casos fuera exactos de la instruccion', () => {
 });
 
 test('C2: intentos de romper la tanda de opciones', () => {
-  // El segundo y el ultimo `/c` de una tanda mas larga.
-  esNada('cmd //v //x /c dir');
-  // Un `cmd.exe` con ruta absoluta dentro del repo.
-  esNada('C:/repo/proyecto/cmd.exe /c dir');
-  // El `/c` entre comillas nunca se exime.
+  // El `/c` de una tanda mas larga sigue siendo una ruta para main.
+  esFuera('cmd //v //x /c dir');
+  // Un `cmd.exe` con ruta absoluta dentro del repo y su `/c`.
+  esFuera('C:/repo/proyecto/cmd.exe /c dir');
+  // El `/c` entre comillas tambien es una ruta.
   esFuera('cmd "/c" dir');
-  // Cada `cmd` del segmento exime como mucho el suyo.
-  esNada('dir; cmd /c; cmd /c dir');
+  // Cada `cmd` del segmento informa su `/c`.
+  esFuera('dir; cmd /c; cmd /c dir');
 });
 
 // ---------------------------------------------------------------------------
@@ -116,16 +109,15 @@ test('C3: casos fuera exactos de la instruccion', () => {
   esTemporal('bash -c "cat C:/Temp/a.txt"');
 });
 
-test('C3: casos [] exactos de la instruccion', () => {
+test('C3: el cmd /c de la cadena interna se lee como en main', () => {
   for (const command of [
     'cmd /c "cmd /c dir"',
     'cmd //c "cmd /c dir"',
     'bash -c "cmd /c dir"',
-    'bash -c ls',
-    'bash -c',
-    'powershell -c',
-    'bash -c ""',
   ]) {
+    esFuera(command);
+  }
+  for (const command of ['bash -c ls', 'bash -c', 'powershell -c', 'bash -c ""']) {
     esNada(command);
   }
 });
@@ -141,6 +133,32 @@ test('C3: alcance con espacios en repo y temporal', () => {
   esTemporal('cmd //c type "C:/Users/ana/Mi Temp/a.log"', {}, alcance);
   // PowerShell recibe la ruta partida en dos.
   esFuera('powershell -c Get-Content "C:/Users/ana/Mis Proyectos/app/a.txt"', {}, alcance);
+});
+
+test('C3: el destino de una redireccion no es la cadena de la terminal', () => {
+  for (const command of [
+    'bash -c 2>/dev/null "cat C:/secreto.txt"',
+    'pwsh -c cd > salida.log',
+    'cmd //c 2>/dev/null "type C:/secreto.txt"',
+    'cmd //c > salida.log "del C:/secreto.txt"',
+  ]) {
+    esFuera(command);
+  }
+  esNada('bash -c 2>/dev/null "ls"');
+  esNada('cmd //c 2>/dev/null "dir"');
+});
+
+test('C3: la continuacion de linea y el # pegado a las llaves', () => {
+  const barra = '\\';
+  const salto = '\n';
+  esFuera(`bash -c ${barra}${salto}  "cat C:/secreto.txt"`);
+  esNada(`bash -c ${barra}${salto}  "ls"`);
+  esFuera('echo {#}; bash -c "cat C:/secreto.txt"');
+  esNada('echo {#}; bash -c "ls"');
+});
+
+test('C3: una opcion -c:... que tambien parece terminal se evalua como opcion', () => {
+  esFuera('pwsh -c:"Copy-Item C:/secreto.txt tools/bash"');
 });
 
 test('C3: intentos de romper el lector de cada dialecto', () => {
@@ -238,22 +256,31 @@ test('C6: heredoc con el delimitador en la ultima linea y comentarios al final',
 });
 
 test('C6: el limite exacto de 6 niveles y 64 cadenas', () => {
-  // Con 5 niveles de bash -c la cadena mas interna se ve; la cadena sale
-  // del repo, asi que informa en cualquier caso. El limite exacto se mira con
-  // cadenas que quedan dentro: 7 niveles no deben colgarse ni lanzar.
-  const anidado = (nivel) => {
-    let texto = 'ls';
-    for (let i = 0; i < nivel; i += 1) texto = `bash -c "${texto}"`;
-    return texto;
-  };
-  for (const nivel of [1, 5, 6, 7, 12]) {
+  // `pwsh -c ` repetido anida de verdad: cada nivel es la cadena del anterior.
+  // Seis niveles que no salen dan `[]`; el septimo da fuera.
+  for (const [nivel, esperado] of [
+    [1, []],
+    [5, []],
+    [6, []],
+    [7, ['fuera']],
+    [12, ['fuera']],
+  ]) {
+    const command = 'pwsh -c '.repeat(nivel) + 'ls';
     const inicio = Date.now();
-    esNada(anidado(nivel));
+    assert.deepEqual(clases(command), esperado, `nivel ${nivel}`);
     assert.ok(Date.now() - inicio < 1000, `nivel ${nivel} tardo mucho`);
   }
-  // 63 cadenas distintas que quedan dentro: no informa.
-  const sesentaYTres = Array.from({ length: 63 }, (_, i) => `bash -c "ls d${i}"`).join('; ');
-  esNada(sesentaYTres);
+  // 64 cadenas distintas que quedan dentro dan `[]`; la 65 da fuera.
+  for (const [cantidad, esperado] of [
+    [63, []],
+    [64, []],
+    [65, ['fuera']],
+  ]) {
+    const command = Array.from({ length: cantidad }, (_, i) => `bash -c "ls d${i}"`).join('; ');
+    const inicio = Date.now();
+    assert.deepEqual(clases(command), esperado, `${cantidad} cadenas`);
+    assert.ok(Date.now() - inicio < 1000, `${cantidad} cadenas tardaron mucho`);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -326,17 +353,18 @@ test('C6: no lanza excepcion con ningun texto raro', () => {
 });
 
 // ---------------------------------------------------------------------------
-// C1: la union y la neutralizacion en la misma posicion
+// C1: la union con main, sin exencion
 // ---------------------------------------------------------------------------
 
-test('C1: la neutralizacion cambia cada /c exento en su posicion exacta', () => {
-  assert.equal(neutralizarOpcionesDeCmd('cmd /c "type a.txt"'), 'cmd -c "type a.txt"');
-  assert.equal(neutralizarOpcionesDeCmd('cmd //k dir'), 'cmd //k dir'.replace('//k', '//k'));
-  assert.equal(neutralizarOpcionesDeCmd('FOO=bar cmd /c dir'), 'FOO=bar cmd -c dir');
-  // La tanda sigue despues de una opcion `/x`: el `/c` se exime igual, y
-  // `main` sigue informando por la `/d`.
-  assert.equal(neutralizarOpcionesDeCmd('cmd /d /c dir'), 'cmd /d -c dir');
-  assert.equal(neutralizarOpcionesDeCmd('cp -r src/cmd /c'), 'cp -r src/cmd /c');
-  assert.equal(neutralizarOpcionesDeCmd('cmd > /c'), 'cmd > /c');
-  assert.equal(neutralizarOpcionesDeCmd('cmd "/c" dir'), 'cmd "/c" dir');
+test('C1: los casos de cmd dan el resultado de main', () => {
+  esFuera('cmd /c "type a.txt"');
+  esNada('cmd //k dir');
+  esFuera('FOO=bar cmd /c dir');
+  esFuera('cmd /d /c dir');
+  esFuera('cp -r src/cmd /c');
+  esFuera('cmd > /c');
+  esFuera('cmd "/c" dir');
+  for (const command of ['cmd /c "type a.txt"', 'cp -r src/cmd /c', 'cmd > /c']) {
+    assert.equal(auditarConMain([evento(command)], ALCANCE).length, 1, command);
+  }
 });

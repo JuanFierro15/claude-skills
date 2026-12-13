@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { auditarAccesosOpencode } from '../ciclo.mjs';
-import { cuentasDeUltimaAuditoriaAnidada } from '../lib/auditoria.mjs';
+import { analizarTerminalesAnidadas } from '../lib/auditoria.mjs';
 
 const REPO = 'C:/repo/proyecto';
 const BLOQUE = 'C:/bloques/b1';
@@ -39,8 +39,14 @@ describe('verificador r3b: C1, las cadenas de cmd y PowerShell tambien se leen c
     }
   });
 
-  test('dan [] los casos del criterio que no salen', () => {
+  test('dan fuera los casos del criterio que no salen, por el /c de cmd', () => {
+    // El `/c` de `cmd` se lee como la raiz de `C:` igual que en `main` (issue
+    // #42), asi que el comando de afuera ya da fuera aunque la cadena quede
+    // dentro. La forma `//c` deja ver que la cadena interna no sale.
     for (const command of ['cmd /c "bash -c \'ls\'"', 'cmd /c "bash -c \'cat ./a.txt\'"']) {
+      assert.deepEqual(clases(command), ['fuera'], command);
+    }
+    for (const command of ['cmd //c "bash -c \'ls\'"', 'cmd //c "bash -c \'cat ./a.txt\'"']) {
       assert.deepEqual(clases(command), [], command);
     }
   });
@@ -79,10 +85,10 @@ describe('verificador r3b: C7, el analisis no repite el trabajo', () => {
       assert.ok(duracion < 200, `${repeticiones}: ${duracion} ms`);
     }
     const command = `${'bash -c '.repeat(300)}ls`;
-    clases(command);
-    const { candidatas, revisiones } = cuentasDeUltimaAuditoriaAnidada();
+    const { fuera, candidatas, revisiones } = analizarTerminalesAnidadas(command, ALCANCE, REPO);
+    assert.equal(fuera, false);
     // 300 opciones de cadena (una por terminal) y pocas revisiones de verdad:
-    // las cadenas distintas son pocas.
+    // las cadenas distintas son pocas. Las cuentas son de esta llamada.
     assert.ok(candidatas > 0 && candidatas <= 310, `candidatas: ${candidatas}`);
     assert.ok(revisiones > 0 && revisiones <= 6, `revisiones: ${revisiones}`);
   });

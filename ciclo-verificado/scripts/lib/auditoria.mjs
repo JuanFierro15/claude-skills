@@ -428,18 +428,19 @@ function comandoSaleDelRepo(comando, alcance, base) {
 // ---------------------------------------------------------------------------
 // Terminales anidadas: `bash -c "..."`, `sh -c`, `powershell -c` y `cmd /c`
 // reciben un comando como texto. La auditoria de `main` se aplica al comando
-// de afuera tal cual (solo se neutraliza la opcion `/c` o `/k` de `cmd` en la
-// misma posicion del texto, nunca se parte ni se rearma) y, aparte, cada cadena
-// interna se construye desde los valores de las palabras que esa terminal
-// recibe y se analiza como un comando suelto: rutas fuera del alcance y, otra
-// vez, terminales anidadas. Se lee cada dialecto con sus comillas, escapes,
-// separadores, redirecciones y heredocs. Las cadenas de `cmd` y PowerShell se
-// leen ademas como POSIX: un `bash` de Git Bash lanzado desde ahi recibe sus
-// comillas simples intactas. Ante cualquier duda (lector que no
-// puede leer el texto, demasiada profundidad o demasiadas cadenas) se informa.
-// Queda fuera `-EncodedCommand` de PowerShell, el codigo de un interprete
-// (`node -e`, `python -c`), un script por archivo (`bash script.sh`) y las
-// opciones de `cmd` distintas de `/c` y `/k` (issue #42).
+// de afuera tal cual, sin excepciones (`cmd /c` se sigue leyendo como la
+// raiz de `C:`, igual que en `main`: issue #42), y el analisis anidado solo
+// suma: cada cadena interna se construye desde los valores de las palabras que
+// esa terminal recibe y se analiza como un comando suelto, sus rutas fuera del
+// alcance (comando entero y palabra por palabra) y, otra vez, sus terminales
+// anidadas. Se lee cada dialecto con sus comillas, escapes, separadores,
+// redirecciones y heredocs. Las cadenas de `cmd` y PowerShell se leen ademas
+// como POSIX: un `bash` de Git Bash lanzado desde ahi recibe sus comillas
+// simples intactas. Ante cualquier duda (lector que no puede leer el texto,
+// demasiada profundidad o demasiadas cadenas) se informa. Queda fuera
+// `-EncodedCommand` de PowerShell, el codigo de un interprete (`node -e`,
+// `python -c`), un script por archivo (`bash script.sh`) y las opciones de
+// `cmd` distintas de `/c` y `/k` (issue #42).
 // ---------------------------------------------------------------------------
 
 const DIALECTO_POSIX = 'posix';
@@ -461,10 +462,6 @@ const RE_OPCION_POWERSHELL_CON_C =
 
 // `cmd` toma `/c`, `//c`, `/k` o `//k`, sin distinguir mayusculas.
 const RE_OPCION_CMD_CON_C = /^(?:\/\/|\/)[ck]$/i;
-
-// Opciones de `cmd` que pueden ir antes de la de la cadena: `/x` o `//x`, con
-// `:valor` opcional.
-const RE_OPCION_DE_CMD = /^(?:\/\/|\/)[A-Za-z](?::[\s\S]*)?$/;
 
 // Nombre de una terminal dentro de una palabra, tras la ultima `/` o `\`, sin
 // comillas extremas, en minusculas y sin `.exe`.
@@ -739,9 +736,21 @@ function leerSegmentos(texto, dialecto) {
       }
       continue;
     }
+    // `#` abre comentario solo al principio del texto o tras un espacio,
+    // tabulador, salto de linea, `;`, `&`, `|`, `(` o `)`; despues de `{` o
+    // `}` es parte de la palabra (`{#}`).
     if (esPosix && caracter === '#') {
-      const fin = texto.indexOf('\n', i);
-      i = fin === -1 ? texto.length : fin;
+      const anterior = i === 0 ? '' : texto[i - 1];
+      if (i === 0 || ' \t\r\n;&|()'.includes(anterior)) {
+        const fin = texto.indexOf('\n', i);
+        i = fin === -1 ? texto.length : fin;
+        continue;
+      }
+    }
+    // Una `\` seguida de salto de linea fuera de comillas no es nada: ni
+    // palabra ni separador.
+    if (esPosix && caracter === '\\' && texto[i + 1] === '\n') {
+      i += 2;
       continue;
     }
     const redireccion = leerRedireccion(texto, i, dialecto);
@@ -839,55 +848,6 @@ function nombraUnaTerminal(texto) {
   return RE_NOMBRA_TERMINAL.test(texto);
 }
 
-// true si la palabra es el `cmd` que corre el segmento: `cmd`, `cmd.exe` o una
-// ruta absoluta que termina en `cmd.exe`. Una ruta relativa (`src/cmd`,
-// `tools/cmd.exe`) es un argumento, no la terminal.
-function esCmdComandoDeLaPalabra(palabra) {
-  for (const forma of [palabra.valor, palabra.crudo]) {
-    const limpio = forma.replace(/^["']+|["']+$/g, '');
-    const partes = limpio.split(/[\\/]/);
-    const nombre = (partes.pop() ?? '').toLowerCase();
-    if (nombre === 'cmd') return partes.length === 0;
-    if (nombre === 'cmd.exe' && (partes.length === 0 || pareceRutaAbsoluta(limpio))) return true;
-  }
-  return false;
-}
-
-// Cambia cada `/c` o `/k` exento (criterio C2) por `-c` o `-k` en la misma
-// posicion del texto: no se parte ni se rearma el comando. El dialecto es el
-// del texto que se lee (el de afuera es POSIX; una cadena de `cmd`, `cmd`).
-export function neutralizarOpcionesDeCmd(texto, dialecto = DIALECTO_POSIX) {
-  if (typeof texto !== 'string' || texto.length === 0) return texto;
-  const leido = leerSegmentos(texto, dialecto);
-  if (leido.error) return texto;
-  const posiciones = [];
-  for (const segmento of leido.segmentos) {
-    const palabras = segmento.palabras;
-    let i = 0;
-    while (i < palabras.length && RE_ASIGNACION.test(palabras[i].valor)) i += 1;
-    if (i >= palabras.length || !esCmdComandoDeLaPalabra(palabras[i])) continue;
-    for (let j = i + 1; j < palabras.length; j += 1) {
-      const palabra = palabras[j];
-      // El destino de una redireccion se salta sin cortar la tanda y nunca se
-      // exime.
-      if (palabra.esDestinoDeRedireccion) continue;
-      // Una palabra entre comillas no es una opcion de `cmd`.
-      if (palabra.crudo !== palabra.valor) break;
-      if (/^\/[ck]$/i.test(palabra.valor)) {
-        posiciones.push(palabra.inicio);
-        break;
-      }
-      if (!RE_OPCION_DE_CMD.test(palabra.valor)) break;
-    }
-  }
-  if (posiciones.length === 0) return texto;
-  let resultado = texto;
-  for (const posicion of posiciones) {
-    resultado = `${resultado.slice(0, posicion)}-${resultado.slice(posicion + 1)}`;
-  }
-  return resultado;
-}
-
 // Valor de una palabra en la linea de comandos de Windows: los valores vacios
 // o con espacios, tabuladores o comillas van entre `"..."`, con las reglas de
 // barras invertidas de `CommandLineToArgvW`, y se unen con espacios.
@@ -931,7 +891,10 @@ function cadenasDeOpcion(palabras, indice, familia) {
   const cadenas = [];
   if (familia === DIALECTO_CMD) {
     if (!RE_OPCION_CMD_CON_C.test(palabra.valor)) return cadenas;
-    const valores = palabras.slice(indice + 1).map((otra) => otra.valor);
+    const valores = palabras
+      .slice(indice + 1)
+      .filter((otra) => !otra.esDestinoDeRedireccion)
+      .map((otra) => otra.valor);
     if (valores.length === 0) return cadenas;
     const linea = lineaDeWindows(valores);
     cadenas.push(linea);
@@ -943,14 +906,23 @@ function cadenasDeOpcion(palabras, indice, familia) {
     if (opcion === null) return cadenas;
     const valores = [];
     if (opcion[1] !== undefined) valores.push(opcion[1]);
-    for (let k = indice + 1; k < palabras.length; k += 1) valores.push(palabras[k].valor);
+    for (let k = indice + 1; k < palabras.length; k += 1) {
+      // El destino de una redireccion no es un valor de la terminal.
+      if (palabras[k].esDestinoDeRedireccion) continue;
+      valores.push(palabras[k].valor);
+    }
     if (valores.length === 0) return cadenas;
     cadenas.push(valores.join(' '));
     cadenas.push(lineaDeWindows(valores));
     return cadenas;
   }
-  if (RE_OPCION_POSIX_CON_C.test(palabra.valor) && palabras[indice + 1] !== undefined) {
-    cadenas.push(palabras[indice + 1].valor);
+  // POSIX: la cadena es la siguiente palabra que no es destino de redireccion.
+  if (RE_OPCION_POSIX_CON_C.test(palabra.valor)) {
+    for (let k = indice + 1; k < palabras.length; k += 1) {
+      if (palabras[k].esDestinoDeRedireccion) continue;
+      cadenas.push(palabras[k].valor);
+      break;
+    }
   }
   return cadenas;
 }
@@ -1002,6 +974,61 @@ function claveDeAnalisis(dialecto, texto, bases) {
   return `${dialecto}\u0000${texto}\u0000${llavesBases}`;
 }
 
+// Una palabra leida por el lector, con su valor ya desescapado, revisada como
+// una sola palabra con las reglas de `main` (variantes de llaves, `~`, `..` y
+// rutas absolutas), sin volver a partirla por espacios.
+function valorLeidoSaleDelAlcance(valor, alcance, base) {
+  if (typeof valor !== 'string' || valor.length === 0) return false;
+  const revisar = (candidata) => {
+    if (!candidata || candidata === '/dev/null') return false;
+    if (esOpcionWindowsConDobleBarra(candidata)) return false;
+    if (esTildeOpaca(candidata)) return true;
+    if (!pareceRutaAbsoluta(candidata) && !tieneSegmentoPadre(candidata)) return false;
+    const absoluta = rutaDesdeToken(candidata, base);
+    return absoluta !== null && !rutaPermitida(absoluta, alcance);
+  };
+  const variantes = variantesDePalabra(valor);
+  if (variantes === null) return true;
+  for (const variante of variantes) {
+    if (revisar(variante)) return true;
+  }
+  const asignacion = RE_ASIGNACION.exec(valor);
+  if (asignacion) {
+    const asignado = asignacion[1];
+    if (!asignado) return false;
+    const variantesValor = variantesDePalabra(asignado);
+    if (variantesValor === null) return true;
+    for (const variante of variantesValor) {
+      if (revisar(variante)) return true;
+    }
+  }
+  return false;
+}
+
+// Una palabra cuyo valor lleva comillas simples y dobles a la vez y parece
+// ruta: el lector no pudo separar sus comillas y no se puede descartar.
+function comillasMezcladasParecenRuta(valor) {
+  return valor.includes("'") && valor.includes('"') && /[\\/]/.test(valor);
+}
+
+// Revisa palabra por palabra el texto de una cadena interna con los valores
+// del lector (los destinos de redireccion incluidos), contra las bases de su
+// segmento. Se suma a la revision de `comandoSaleDelRepo` sobre la cadena.
+function cadenaConRutaFuera(cadena, dialecto, bases, alcance) {
+  const leido = leerSegmentos(cadena, dialecto);
+  if (leido.error) return false;
+  for (const segmento of leido.segmentos) {
+    for (const palabra of segmento.palabras) {
+      const valor = palabra.valor;
+      if (comillasMezcladasParecenRuta(valor)) return true;
+      for (const base of bases) {
+        if (valorLeidoSaleDelAlcance(valor, alcance, base)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Recorre los segmentos de un texto, acumula las bases de los `cd` y analiza
 // cada cadena interna contra todas las bases juntadas hasta su segmento. No
 // salta palabras: toda palabra con nombre de terminal habilita las opciones de
@@ -1024,11 +1051,10 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
     const dialectosHijos = new Set();
     for (let i = 0; i < segmento.palabras.length; i += 1) {
       const palabra = segmento.palabras[i];
+      // Una palabra que ademas de terminal es opcion de cadena (`-c:...`) se
+      // evalua como opcion de las familias ya vistas y despues habilita la
+      // suya para las siguientes.
       const terminal = terminalDePalabra(palabra);
-      if (terminal !== null) {
-        dialectosHijos.add(familiaDeTerminal(terminal));
-        continue;
-      }
       for (const dialectoHijo of dialectosHijos) {
         for (const cadena of cadenasDeOpcion(segmento.palabras, i, dialectoHijo)) {
           estado.candidatas += 1;
@@ -1045,9 +1071,12 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
                 return true;
               }
             }
-            const neutralizada = neutralizarOpcionesDeCmd(cadena, dialectoLectura);
+            if (cadenaConRutaFuera(cadena, dialectoLectura, basesActuales, alcance)) {
+              estado.memo.set(clave, true);
+              return true;
+            }
             for (const baseActual of basesActuales) {
-              if (comandoSaleDelRepo(neutralizada, alcance, baseActual)) {
+              if (comandoSaleDelRepo(cadena, alcance, baseActual)) {
                 estado.memo.set(clave, true);
                 return true;
               }
@@ -1059,6 +1088,7 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
           }
         }
       }
+      if (terminal !== null) dialectosHijos.add(familiaDeTerminal(terminal));
     }
     basesActuales = basesTrasSegmento(basesActuales, segmento.texto, alcance);
   }
@@ -1066,33 +1096,28 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
   return false;
 }
 
-// Revisiones de la ultima auditoria anidada: cuantas candidatas se abrieron y
-// cuantas se neutralizaron y revisaron de verdad (las que no estaban ya
-// revisadas en la llamada). Lo usan las pruebas de C7 para comprobar que no se
-// repite el trabajo. Es informacion de las pruebas: no cambia el resultado.
-let ultimasCuentasAnidadas = { candidatas: 0, revisiones: 0 };
-
-export function cuentasDeUltimaAuditoriaAnidada() {
-  return { ...ultimasCuentasAnidadas };
-}
-
-// Analiza las cadenas internas del comando. El memo y el conteo de cadenas son
-// por llamada de nivel superior: dos auditorias seguidas no se contaminan.
-function analisisAnidado(comando, alcance, base) {
-  if (typeof comando !== 'string' || comando.trim().length === 0) return false;
+// Analiza las cadenas internas del comando y devuelve el resultado de esta
+// llamada junto con sus cuentas: cuantas candidatas se abrieron y cuantas se
+// revisaron de verdad (las que no estaban ya revisadas en la misma llamada).
+// Sin estado de modulo: dos llamadas seguidas no se contaminan.
+export function analizarTerminalesAnidadas(comando, alcance, base) {
+  const sinNada = { fuera: false, candidatas: 0, revisiones: 0 };
+  if (typeof comando !== 'string' || comando.trim().length === 0) return sinNada;
   const bases = typeof base === 'string' && base.length > 0 ? [base] : [];
-  if (bases.length === 0) return false;
+  if (bases.length === 0) return sinNada;
   const estado = { memo: new Map(), cadenas: 0, revisadas: new Set(), candidatas: 0, revisiones: 0 };
-  ultimasCuentasAnidadas = { candidatas: 0, revisiones: 0 };
+  let fuera;
   try {
-    const resultado = analizarCadenas(comando, DIALECTO_POSIX, bases, alcance, estado, 0);
-    ultimasCuentasAnidadas = { candidatas: estado.candidatas, revisiones: estado.revisiones };
-    return resultado;
+    fuera = analizarCadenas(comando, DIALECTO_POSIX, bases, alcance, estado, 0);
   } catch {
     // Ante la duda, informa: ninguna excepcion sale del analisis anidado.
-    ultimasCuentasAnidadas = { candidatas: estado.candidatas, revisiones: estado.revisiones };
-    return true;
+    fuera = true;
   }
+  return { fuera, candidatas: estado.candidatas, revisiones: estado.revisiones };
+}
+
+function analisisAnidado(comando, alcance, base) {
+  return analizarTerminalesAnidadas(comando, alcance, base).fuera;
 }
 
 function detalleOpencode(input) {
@@ -1115,15 +1140,14 @@ function saleDelAlcance(herramienta, input, alcance) {
   const rutaFuera =
     rutaDeInputFuera(input.filePath, alcance) || rutaDeInputFuera(input.path, alcance);
   const workdir = esTerminal && typeof input.workdir === 'string' ? input.workdir.trim() : '';
-  // La auditoria de `main` ve el comando con cada `/c` o `/k` exento cambiado
-  // por `-c` o `-k` en la misma posicion; el analisis anidado agrega las cadenas
-  // internas. La union nunca pierde un informe de `main`.
-  const neutralizado = esTerminal ? neutralizarOpcionesDeCmd(input.command) : input.command;
+  // La auditoria de `main` ve el comando original tal cual y el analisis
+  // anidado solo suma las cadenas internas: la union nunca pierde un informe
+  // de `main`.
   const base = (workdir && rutaDesdeToken(workdir, alcance.repo)) || alcance.repo;
   const comandoFuera =
     esTerminal &&
     (rutaDeInputFuera(workdir, alcance) ||
-      comandoSaleDelRepo(neutralizado, alcance, base) ||
+      comandoSaleDelRepo(input.command, alcance, base) ||
       analisisAnidado(input.command, alcance, base));
   return Boolean(rutaFuera || comandoFuera);
 }
