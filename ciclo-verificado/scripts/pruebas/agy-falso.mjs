@@ -235,6 +235,20 @@ async function main() {
     }
   }
 
+  // La conversacion que agy deja en <CICLO_AGY_CONVERSACIONES>/<id>.db: los pasos
+  // se agregan al final, como cuando agy retoma la misma conversacion.
+  const conversacion = paso.conversacionAgy;
+  if (conversacion && typeof conversacion.id === 'string' && Array.isArray(conversacion.pasos)) {
+    const raizConversaciones = process.env.CICLO_AGY_CONVERSACIONES;
+    if (!raizConversaciones) {
+      process.stderr.write('agy-falso: falta la variable de entorno CICLO_AGY_CONVERSACIONES\n');
+      process.exitCode = 3;
+      return;
+    }
+    const { agregarPasosAgy } = await import('./agy-sqlite.mjs');
+    agregarPasosAgy(path.join(raizConversaciones, `${conversacion.id}.db`), conversacion.pasos);
+  }
+
   const aBorrar = [
     ...(Array.isArray(paso.borrar) ? paso.borrar : []),
     ...(Array.isArray(paso.borrarRecursivo)
