@@ -11,6 +11,7 @@ import { after, describe, test } from 'node:test';
 
 import { auditarAccesosOpencode } from '../ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from '../pruebas/auditoria-main.mjs';
+import { comandoSinOpcionesDeCmd, llevaCadenaInterna, llevaVariable } from './reglas-diferencial.mjs';
 
 const DIR_AQUI = path.dirname(fileURLToPath(import.meta.url));
 const DIR_SCRIPTS = path.resolve(DIR_AQUI, '..');
@@ -41,10 +42,8 @@ const ALCANCE_REVISION = {
 };
 
 // true si el texto tiene una variable en lugar de ruta: el diseno agrega
-// avisos solo en ese caso.
-const llevaVariable = (command) =>
-  typeof command === 'string' &&
-  (/\$[A-Za-z_{(]/.test(command) || /%[A-Za-z_][A-Za-z0-9_]*%/.test(command) || command.includes('\u0060'));
+// avisos solo en ese caso. Las dos excepciones autorizadas viven en
+// `reglas-diferencial.mjs`; la prueba las usa sin importar nada de la auditoria.
 
 // ---------------------------------------------------------------------------
 // Comandos extraidos de los archivos de prueba, auditados contra `main` con
@@ -156,15 +155,21 @@ test('diferencial propio: main manda sobre los comandos de las pruebas y los ext
   ];
   const comandos = [...extra, ...comandosDePruebas()];
   assert.ok(comandos.length > 1500, `extrajo ${comandos.length} literales`);
+  // C2: en al menos un alcance, los literales de las pruebas tienen que dejar
+  // ver un informe nuevo por una cadena interna y uno quitado por las opciones
+  // de `cmd`. Si esos casos no llegan, la prueba no sirve de control.
+  let alcanceConLasDosExcepciones = false;
   for (const [indice, alcance] of ALCANCES.entries()) {
     let informadas = 0;
-    let agregadas = 0;
+    let agregadasPorVariable = 0;
+    let nuevasPorCadena = 0;
+    let quitadasPorCmd = 0;
     for (const command of comandos) {
       const etiqueta = `${indice}: ${JSON.stringify(command)}`;
       const entrada = { command, workdir: alcance.repo };
       const nueva = auditarAccesosOpencode([evento('bash', entrada)], alcance);
       const vieja = auditarConMain([evento('bash', entrada)], alcance);
-      if (vieja.length > 0) {
+      if (vieja.length > 0 && nueva.length > 0) {
         informadas += 1;
         assert.equal(nueva.length, 1, etiqueta);
         if (indice < 2) {
@@ -172,13 +177,35 @@ test('diferencial propio: main manda sobre los comandos de las pruebas y los ext
         }
       }
       if (nueva.length > 0 && vieja.length === 0) {
-        agregadas += 1;
-        assert.ok(llevaVariable(command), `${etiqueta}: la nueva informa y main no`);
+        // Excepcion 1: la nueva solo agrega si el comando lleva una variable o
+        // una terminal con cadena interna. Cualquier otro agregado falla.
+        const variable = llevaVariable(command);
+        const cadena = llevaCadenaInterna(command);
+        assert.ok(variable || cadena, `${etiqueta}: la nueva informa y main no`);
+        if (variable) agregadasPorVariable += 1;
+        else nuevasPorCadena += 1;
+      }
+      if (nueva.length === 0 && vieja.length > 0) {
+        // Excepcion 2: el unico quitado autorizado es el que desaparece de
+        // `main` al quitarle las opciones de `cmd` que van tras su comando.
+        const sinOpciones = comandoSinOpcionesDeCmd(command);
+        assert.notEqual(sinOpciones, command, `${etiqueta}: main informa y la nueva no, sin opciones de cmd que quitar`);
+        const mainSinOpciones = auditarConMain(
+          [evento('bash', { command: sinOpciones, workdir: alcance.repo })],
+          alcance,
+        );
+        assert.equal(mainSinOpciones.length, 0, `${etiqueta}: main sigue informando sin las opciones de cmd`);
+        quitadasPorCmd += 1;
       }
     }
     assert.ok(informadas > 0, `alcance ${indice}: main informa eventos`);
-    assert.ok(agregadas > 0, `alcance ${indice}: la regla de variables agrega avisos`);
+    assert.ok(agregadasPorVariable > 0, `alcance ${indice}: la regla de variables agrega avisos`);
+    if (nuevasPorCadena > 0 && quitadasPorCmd > 0) alcanceConLasDosExcepciones = true;
   }
+  assert.ok(
+    alcanceConLasDosExcepciones,
+    'los literales tienen un informe nuevo por cadena interna y uno quitado por las opciones de cmd',
+  );
 });
 
 // ---------------------------------------------------------------------------
