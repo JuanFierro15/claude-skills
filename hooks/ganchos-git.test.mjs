@@ -463,16 +463,23 @@ describe('C3: lo que sí pasa con remoto no local', () => {
     assert.equal(r.status, 0, r.stderr);
   });
 
-  test('borrar la rama local main no se bloquea', (t) => {
+  test('borrar la rama local main se rechaza y borrar otra rama pasa', (t) => {
     const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
-    commitSinGanchos(dir, 'base');
+    const base = commitSinGanchos(dir, 'base');
     assert.equal(git(dir, ['switch', '-q', '-c', 'feat'], { env: entorno() }).status, 0);
+    commitSinGanchos(dir, 'en feat');
+    assert.equal(git(dir, ['branch', 'otra'], { env: entorno() }).status, 0);
 
     const r = git(dir, ['update-ref', '-d', 'refs/heads/main'], { env: conClaude() });
 
-    assert.equal(r.status, 0, r.stderr);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho reference-transaction/);
+    assert.equal(rev(dir, 'refs/heads/main'), base);
+
+    const otra = git(dir, ['branch', '-D', 'otra'], { env: conClaude() });
+    assert.equal(otra.status, 0, otra.stderr);
     assert.notEqual(
-      git(dir, ['rev-parse', '--verify', 'refs/heads/main'], { env: entorno() }).status,
+      git(dir, ['rev-parse', '--verify', 'refs/heads/otra'], { env: entorno() }).status,
       0,
     );
   });
@@ -685,17 +692,30 @@ describe('C7: un archivo por gancho y encadenado al gancho local', () => {
     assert.equal(fs.readFileSync(marca, 'utf8').trim(), 'corrio');
   });
 
-  test('un pre-commit local que sale con 1 hace fallar el commit', (t) => {
+  test('un pre-commit local que sale con 23 hace fallar el commit con su mensaje', (t) => {
     const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
     commitSinGanchos(dir, 'base');
-    ganchoLocal(dir, 'pre-commit', '#!/bin/sh\nexit 1\n');
+    ganchoLocal(
+      dir,
+      'pre-commit',
+      '#!/bin/sh\necho "pre-commit propio: falta el ticket" >&2\nexit 23\n',
+    );
     assert.equal(git(dir, ['switch', '-q', '-c', 'feat'], { env: entorno() }).status, 0);
     const antes = head(dir);
 
     const r = git(dir, ['commit', '--allow-empty', '-m', 'x'], { env: conClaude() });
 
     assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /pre-commit propio: falta el ticket/);
     assert.equal(head(dir), antes);
+
+    // El encadenado devuelve el código del gancho local, no otro.
+    const directo = ejecutar('sh', [path.join(GANCHOS, 'pre-commit')], {
+      cwd: dir,
+      env: conClaude(),
+    });
+    assert.equal(directo.status, 23);
+    assert.match(directo.stderr, /pre-commit propio: falta el ticket/);
   });
 
   test('un pre-push local recibe argumentos y la entrada completa', (t) => {
@@ -732,7 +752,9 @@ describe('C7: un archivo por gancho y encadenado al gancho local', () => {
 
     assert.equal(r.status, 0, r.stderr);
     const texto = fs.readFileSync(marca, 'utf8');
-    assert.match(texto, /estado=(prepared|committed)/);
+    // El gancho local corre en prepared y en committed, cada uno por separado.
+    assert.match(texto, /estado=prepared/);
+    assert.match(texto, /estado=committed/);
     assert.match(texto, /refs\/heads\/nueva/);
   });
 
@@ -946,6 +968,532 @@ describe('C8: rápido y seguro ante errores', () => {
 });
 
 // ---------------------------------------------------------------------------
+describe('G2-C1: borrar main o master se rechaza', () => {
+  for (const rama of ['main', 'master']) {
+    const casos = [
+      [
+        `git branch -M feat ${rama}`,
+        (dir) => git(dir, ['branch', '-M', 'feat', rama], { env: conClaude() }),
+      ],
+      [
+        `git branch -M ${rama} estando en feat`,
+        (dir) => git(dir, ['branch', '-M', rama], { env: conClaude() }),
+      ],
+      [
+        `git branch -D ${rama}`,
+        (dir) => git(dir, ['branch', '-D', rama], { env: conClaude() }),
+      ],
+      [
+        `git update-ref -d refs/heads/${rama}`,
+        (dir) =>
+          git(dir, ['update-ref', '-d', `refs/heads/${rama}`], { env: conClaude() }),
+      ],
+    ];
+
+    for (const [nombre, ejecutarCaso] of casos) {
+      test(`${nombre} se rechaza y ${rama} no se mueve`, (t) => {
+        const dir = crearRepo(t, { rama, remoto: URL_NO_LOCAL });
+        const base = commitSinGanchos(dir, 'base');
+        assert.equal(git(dir, ['switch', '-q', '-c', 'feat'], { env: entorno() }).status, 0);
+        commitSinGanchos(dir, 'en feat', 'feat.txt');
+
+        const r = ejecutarCaso(dir);
+
+        assert.notEqual(r.status, 0, `${nombre} debió fallar`);
+        assert.match(r.stderr, /Gancho reference-transaction/, nombre);
+        assert.equal(rev(dir, `refs/heads/${rama}`), base, `${nombre} movió ${rama}`);
+      });
+    }
+  }
+
+  test('el borrado con 64 ceros también se rechaza', (t) => {
+    const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
+    commitSinGanchos(dir, 'base');
+
+    const r = ejecutar('sh', [path.join(GANCHOS, 'reference-transaction'), 'prepared'], {
+      cwd: dir,
+      env: conClaude(),
+      input: `${'a'.repeat(64)} ${'0'.repeat(64)} refs/heads/main\n`,
+    });
+
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho reference-transaction/);
+  });
+
+  test('borrar otra rama con valor nuevo en ceros pasa', (t) => {
+    const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
+    commitSinGanchos(dir, 'base');
+    assert.equal(git(dir, ['branch', 'feat'], { env: entorno() }).status, 0);
+
+    const r = ejecutar('sh', [path.join(GANCHOS, 'reference-transaction'), 'prepared'], {
+      cwd: dir,
+      env: conClaude(),
+      input: `${'b'.repeat(40)} ${CERO} refs/heads/feat\n`,
+    });
+
+    assert.equal(r.status, 0, r.stderr);
+  });
+
+  test('sin remotos no locales el borrado de main pasa', (t) => {
+    const dir = crearRepo(t, {});
+    commitSinGanchos(dir, 'base');
+    assert.equal(git(dir, ['switch', '-q', '-c', 'feat'], { env: entorno() }).status, 0);
+
+    const r = git(dir, ['update-ref', '-d', 'refs/heads/main'], { env: conClaude() });
+
+    assert.equal(r.status, 0, r.stderr);
+  });
+
+  test('sin CLAUDECODE el borrado de main pasa', (t) => {
+    const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
+    commitSinGanchos(dir, 'base');
+    assert.equal(git(dir, ['switch', '-q', '-c', 'feat'], { env: entorno() }).status, 0);
+
+    const r = git(dir, ['update-ref', '-d', 'refs/heads/main'], { env: entorno() });
+
+    assert.equal(r.status, 0, r.stderr);
+  });
+
+  test('renombrar y copiar otras ramas no se bloquea', (t) => {
+    const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
+    commitSinGanchos(dir, 'base');
+    assert.equal(git(dir, ['switch', '-q', '-c', 'feat'], { env: entorno() }).status, 0);
+
+    const mover = git(dir, ['branch', '-m', 'feat', 'otra'], { env: conClaude() });
+    assert.equal(mover.status, 0, mover.stderr);
+    const copiar = git(dir, ['branch', '-C', 'otra', 'copia'], { env: conClaude() });
+    assert.equal(copiar.status, 0, copiar.stderr);
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('G2-C2: la ref remota de pre-push se cuenta desde el final', () => {
+  test('refspec con HEAD@{0 seconds ago} hacia main se rechaza', (t) => {
+    const { bare, dir } = repoConRemotoNoLocal(t);
+    const antes = rev(bare, 'refs/heads/main');
+
+    const r = git(dir, ['push', 'origin', 'HEAD@{0 seconds ago}:refs/heads/main'], {
+      env: conClaude(),
+    });
+
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho pre-push/);
+    assert.equal(rev(bare, 'refs/heads/main'), antes);
+  });
+
+  test('refspec con HEAD^{/texto con espacios} hacia main se rechaza', (t) => {
+    const { bare, dir } = repoConRemotoNoLocal(t);
+    commitSinGanchos(dir, 'texto con espacios');
+    const antes = rev(bare, 'refs/heads/main');
+
+    const r = git(dir, ['push', 'origin', 'HEAD^{/texto con espacios}:main'], {
+      env: conClaude(),
+    });
+
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho pre-push/);
+    assert.equal(rev(bare, 'refs/heads/main'), antes);
+  });
+
+  test('refspec con espacios hacia master se rechaza', (t) => {
+    const { bare, dir } = repoConRemotoNoLocal(t, { rama: 'master' });
+    const antes = rev(bare, 'refs/heads/master');
+
+    const r = git(dir, ['push', 'origin', 'HEAD@{0 seconds ago}:refs/heads/master'], {
+      env: conClaude(),
+    });
+
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho pre-push/);
+    assert.equal(rev(bare, 'refs/heads/master'), antes);
+  });
+
+  test('las mismas formas hacia otra rama pasan', (t) => {
+    const { bare, dir } = repoConRemotoNoLocal(t);
+    assert.equal(git(dir, ['branch', '-D', 'feat'], { env: entorno() }).status, 0);
+    assert.equal(git(dir, ['branch', 'feat/x'], { env: entorno() }).status, 0);
+
+    const rama = git(dir, ['push', 'origin', 'feat/x'], { env: conClaude() });
+    assert.equal(rama.status, 0, rama.stderr);
+    assert.equal(rev(bare, 'refs/heads/feat/x'), rev(dir, 'refs/heads/feat/x'));
+
+    commitSinGanchos(dir, 'otro avance');
+    const expresion = git(dir, [
+      'push',
+      'origin',
+      'HEAD@{0 seconds ago}:refs/heads/feat/x',
+    ], { env: conClaude() });
+    assert.equal(expresion.status, 0, expresion.stderr);
+    assert.equal(rev(bare, 'refs/heads/feat/x'), head(dir));
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('G2-C3: push a una URL suelta', () => {
+  test('push a una URL no local escrita en el comando se rechaza', (t) => {
+    const { bare, dir } = repoConRemotoNoLocal(t);
+    const antes = rev(bare, 'refs/heads/main');
+    assert.equal(
+      git(dir, ['config', `url.${ruta(bare)}.insteadOf`, 'https://ejemplo.invalid/z.git'])
+        .status,
+      0,
+    );
+
+    const r = git(dir, ['push', 'https://ejemplo.invalid/z.git', 'HEAD:main'], {
+      env: conClaude(),
+    });
+
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho pre-push/);
+    assert.equal(rev(bare, 'refs/heads/main'), antes);
+  });
+
+  test('push directo a la ruta de un bare local pasa', (t) => {
+    const { dir } = repoConRemotoNoLocal(t);
+    const destino = crearBare(t);
+
+    const r = git(dir, ['push', '-q', ruta(destino), 'HEAD:main'], { env: conClaude() });
+
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(rev(destino, 'refs/heads/main'), head(dir));
+  });
+
+  test('push directo con file:// a un bare local pasa', (t) => {
+    const { dir } = repoConRemotoNoLocal(t);
+    const destino = crearBare(t);
+
+    const r = git(dir, ['push', '-q', `file:///${ruta(destino)}`, 'HEAD:main'], {
+      env: conClaude(),
+    });
+
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(rev(destino, 'refs/heads/main'), head(dir));
+  });
+
+  test('un primer argumento vacío con main se rechaza', (t) => {
+    const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
+
+    const r = ejecutar('sh', [path.join(GANCHOS, 'pre-push')], {
+      cwd: dir,
+      env: conClaude(),
+      input: `refs/heads/main ${'a'.repeat(40)} refs/heads/main ${CERO}\n`,
+    });
+
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho pre-push/);
+  });
+
+  test('un remoto con nombre y sin URL con main se rechaza', (t) => {
+    const dir = crearRepo(t, {});
+    assert.equal(
+      git(dir, ['config', 'remote.vacio.fetch', '+refs/heads/*:refs/remotes/vacio/*'])
+        .status,
+      0,
+    );
+
+    const r = ejecutar('sh', [path.join(GANCHOS, 'pre-push'), 'vacio', 'vacio'], {
+      cwd: dir,
+      env: conClaude(),
+      input: `refs/heads/main ${'a'.repeat(40)} refs/heads/main ${CERO}\n`,
+    });
+
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho pre-push/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('G2-C4: todas las url y pushurl de cada remoto', () => {
+  test('url local con pushurl no local protege el repo y el push', (t) => {
+    const { bare: noLocal, dir } = repoConRemotoNoLocal(t);
+    const local = crearBare(t);
+    assert.equal(git(dir, ['config', 'remote.origin.url', ruta(local)]).status, 0);
+    assert.equal(git(dir, ['config', 'remote.origin.pushurl', URL_NO_LOCAL]).status, 0);
+    const antesLocal = rev(dir, 'refs/heads/main');
+    const antesRemoto = rev(noLocal, 'refs/heads/main');
+
+    const commit = git(dir, ['commit', '--allow-empty', '-m', 'x'], { env: conClaude() });
+    assert.notEqual(commit.status, 0);
+    assert.match(commit.stderr, /Gancho reference-transaction/);
+    assert.equal(rev(dir, 'refs/heads/main'), antesLocal);
+
+    const push = git(dir, ['push', 'origin', 'main'], { env: conClaude() });
+    assert.notEqual(push.status, 0);
+    assert.match(push.stderr, /Gancho pre-push/);
+    assert.equal(rev(noLocal, 'refs/heads/main'), antesRemoto);
+  });
+
+  test('dos url, una no local, protegen el repo y el push', (t) => {
+    const { bare: noLocal, dir } = repoConRemotoNoLocal(t);
+    const local = crearBare(t);
+    assert.equal(git(dir, ['remote', 'set-url', '--add', 'origin', ruta(local)]).status, 0);
+    // --get devuelve solo la última URL, la local: hay que leerlas todas.
+    assert.equal(
+      git(dir, ['config', '--get', 'remote.origin.url'], { env: entorno() }).stdout.trim(),
+      ruta(local),
+    );
+    const antesLocal = rev(dir, 'refs/heads/main');
+    const antesRemoto = rev(noLocal, 'refs/heads/main');
+
+    const commit = git(dir, ['commit', '--allow-empty', '-m', 'x'], { env: conClaude() });
+    assert.notEqual(commit.status, 0);
+    assert.match(commit.stderr, /Gancho reference-transaction/);
+    assert.equal(rev(dir, 'refs/heads/main'), antesLocal);
+
+    const push = git(dir, ['push', 'origin', 'main'], { env: conClaude() });
+    assert.notEqual(push.status, 0);
+    assert.match(push.stderr, /Gancho pre-push/);
+    assert.equal(rev(noLocal, 'refs/heads/main'), antesRemoto);
+  });
+
+  test('con url y pushurl locales el repo no se protege', (t) => {
+    const destino = crearBare(t);
+    const dir = crearRepo(t, { remoto: ruta(crearBare(t)) });
+    assert.equal(git(dir, ['config', 'remote.origin.pushurl', ruta(destino)]).status, 0);
+
+    const commit = git(dir, ['commit', '-q', '--allow-empty', '-m', 'x'], {
+      env: conClaude(),
+    });
+    assert.equal(commit.status, 0, commit.stderr);
+
+    const push = git(dir, ['push', '-q', 'origin', 'main'], { env: conClaude() });
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(rev(destino, 'refs/heads/main'), head(dir));
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('G2-C5: la entrada se lee sin archivo temporal', () => {
+  test('con TMPDIR inválida el commit y el push a main se rechazan', (t) => {
+    const { bare, dir } = repoConRemotoNoLocal(t);
+    const archivo = path.join(carpeta(t, 'ganchos-tmpdir-'), 'archivo');
+    fs.writeFileSync(archivo, 'no es una carpeta\n');
+    const antes = rev(dir, 'refs/heads/main');
+    const antesRemoto = rev(bare, 'refs/heads/main');
+
+    for (const tmpdir of ['/ruta/que/no/existe/ganchos', archivo]) {
+      const commit = git(dir, ['commit', '--allow-empty', '-m', 'x'], {
+        env: conClaude({ TMPDIR: tmpdir }),
+      });
+      assert.notEqual(commit.status, 0, tmpdir);
+      assert.match(commit.stderr, /Gancho reference-transaction/, tmpdir);
+      assert.equal(rev(dir, 'refs/heads/main'), antes, tmpdir);
+
+      const push = git(dir, ['push', 'origin', 'main'], {
+        env: conClaude({ TMPDIR: tmpdir }),
+      });
+      assert.notEqual(push.status, 0, tmpdir);
+      assert.match(push.stderr, /Gancho pre-push/, tmpdir);
+      assert.equal(rev(bare, 'refs/heads/main'), antesRemoto, tmpdir);
+    }
+  });
+
+  test('reference-transaction entrega la entrada completa, última línea incluida', (t) => {
+    const dir = crearRepo(t, {});
+    commitSinGanchos(dir, 'base');
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'rt.txt');
+    ganchoLocal(dir, 'reference-transaction', `#!/bin/sh\ncat > "${ruta(marca)}"\n`);
+    const entrada =
+      [
+        `${'a'.repeat(40)} ${'b'.repeat(40)} refs/heads/uno`,
+        `${'c'.repeat(40)} ${'d'.repeat(40)} refs/heads/dos`,
+      ].join('\n') + '\n';
+
+    const r = ejecutar('sh', [path.join(GANCHOS, 'reference-transaction'), 'prepared'], {
+      cwd: dir,
+      env: conClaude(),
+      input: entrada,
+    });
+
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(marca, 'utf8'), entrada);
+  });
+
+  test('pre-push entrega la entrada completa, última línea incluida', (t) => {
+    const bare = crearBare(t);
+    const dir = crearRepo(t, { remoto: ruta(bare) });
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'pp.txt');
+    ganchoLocal(dir, 'pre-push', `#!/bin/sh\ncat > "${ruta(marca)}"\n`);
+    const entrada =
+      [
+        `refs/heads/a ${'a'.repeat(40)} refs/heads/a ${CERO}`,
+        `refs/heads/b ${'b'.repeat(40)} refs/heads/b ${CERO}`,
+      ].join('\n') + '\n';
+
+    const r = ejecutar('sh', [path.join(GANCHOS, 'pre-push'), 'origin', ruta(bare)], {
+      cwd: dir,
+      env: conClaude(),
+      input: entrada,
+    });
+
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(marca, 'utf8'), entrada);
+  });
+
+  test('un push de dos ramas entrega las dos líneas al gancho local', (t) => {
+    const bare = crearBare(t);
+    const dir = crearRepo(t, { remoto: ruta(bare) });
+    const base = commitSinGanchos(dir, 'base');
+    assert.equal(git(dir, ['branch', 'feat/a'], { env: entorno() }).status, 0);
+    assert.equal(git(dir, ['branch', 'feat/b'], { env: entorno() }).status, 0);
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'pp-real.txt');
+    ganchoLocal(dir, 'pre-push', `#!/bin/sh\ncat > "${ruta(marca)}"\n`);
+
+    const r = git(dir, ['push', '-q', 'origin', 'feat/a', 'feat/b'], { env: conClaude() });
+
+    assert.equal(r.status, 0, r.stderr);
+    const texto = fs.readFileSync(marca, 'utf8');
+    assert.equal(texto.endsWith('\n'), true);
+    const lineas = texto.trim().split('\n').sort();
+    const esperado = [
+      `refs/heads/feat/a ${base} refs/heads/feat/a ${CERO}`,
+      `refs/heads/feat/b ${base} refs/heads/feat/b ${CERO}`,
+    ].sort();
+    assert.deepEqual(lineas, esperado);
+  });
+
+  test('un update-ref --stdin de dos refs entrega las dos líneas', (t) => {
+    const dir = crearRepo(t, {});
+    const base = commitSinGanchos(dir, 'base');
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'rt-real.txt');
+    ganchoLocal(
+      dir,
+      'reference-transaction',
+      `#!/bin/sh\nif [ "$1" = prepared ]; then cat > "${ruta(marca)}"; fi\n`,
+    );
+
+    const r = git(dir, ['update-ref', '--stdin'], {
+      env: conClaude(),
+      input: `create refs/heads/uno ${base}\ncreate refs/heads/dos ${base}\n`,
+    });
+
+    assert.equal(r.status, 0, r.stderr);
+    const texto = fs.readFileSync(marca, 'utf8');
+    assert.equal(texto.endsWith('\n'), true);
+    const lineas = texto.trim().split('\n');
+    assert.equal(lineas.length, 2);
+    assert.equal(lineas[0].endsWith('refs/heads/uno'), true);
+    assert.equal(lineas[1].endsWith('refs/heads/dos'), true);
+    for (const linea of lineas) {
+      assert.match(linea, new RegExp(`^0{40} ${base} refs/heads/`));
+    }
+  });
+
+  test('ningún gancho de hooks/git usa mktemp', () => {
+    for (const nombre of GANCHOS_CONOCIDOS) {
+      const contenido = fs.readFileSync(path.join(GANCHOS, nombre), 'utf8');
+      assert.equal(/mktemp/.test(contenido), false, `${nombre} usa mktemp`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('G2-C6: carpeta común bajo una ruta con worktrees', () => {
+  function repoBajoWorktrees(t) {
+    const padre = carpeta(t, 'ganchos-worktrees-');
+    const dir = path.join(padre, 'worktrees', 'app');
+    fs.mkdirSync(dir, { recursive: true });
+    assert.equal(git(dir, ['init', '-q', '-b', 'main']).status, 0);
+    git(dir, ['config', 'user.name', 'Prueba']);
+    git(dir, ['config', 'user.email', 'prueba@example.com']);
+    git(dir, ['config', 'core.hooksPath', ruta(GANCHOS)]);
+    commitSinGanchos(dir, 'base');
+    return { dir, padre };
+  }
+
+  test('el repo principal ejecuta su gancho local con y sin CLAUDECODE', (t) => {
+    const { dir } = repoBajoWorktrees(t);
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'app.txt');
+    ganchoLocal(dir, 'pre-commit', `#!/bin/sh\necho app >> "${ruta(marca)}"\n`);
+
+    const con = git(dir, ['commit', '-q', '--allow-empty', '-m', 'x'], { env: conClaude() });
+    assert.equal(con.status, 0, con.stderr);
+    const sin = git(dir, ['commit', '-q', '--allow-empty', '-m', 'y'], { env: entorno() });
+    assert.equal(sin.status, 0, sin.stderr);
+    assert.equal(fs.readFileSync(marca, 'utf8').trim().split('\n').length, 2);
+  });
+
+  test('con GIT_DIR exportada también ejecuta el gancho local', (t) => {
+    const { dir } = repoBajoWorktrees(t);
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'gitdir.txt');
+    ganchoLocal(dir, 'pre-commit', `#!/bin/sh\necho app > "${ruta(marca)}"\n`);
+
+    const r = ejecutar('sh', [path.join(GANCHOS, 'pre-commit')], {
+      cwd: dir,
+      env: entorno({ GIT_DIR: path.join(dir, '.git') }),
+    });
+
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(marca, 'utf8').trim(), 'app');
+  });
+
+  test('un worktree bajo worktrees/ usa el gancho del repo principal', (t) => {
+    const { dir, padre } = repoBajoWorktrees(t);
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'wt.txt');
+    ganchoLocal(dir, 'pre-commit', `#!/bin/sh\necho app > "${ruta(marca)}"\n`);
+    const wt = path.join(padre, 'worktrees', 'app-wt');
+    assert.equal(git(dir, ['worktree', 'add', '-q', wt, '-b', 'wt-rama']).status, 0);
+
+    const r = git(wt, ['commit', '-q', '--allow-empty', '-m', 'x'], { env: conClaude() });
+
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(marca, 'utf8').trim(), 'app');
+  });
+
+  test('respeta GIT_COMMON_DIR y un commondir absoluto', (t) => {
+    const { dir, padre } = repoBajoWorktrees(t);
+    const marca = path.join(carpeta(t, 'ganchos-marca-'), 'comun.txt');
+    ganchoLocal(dir, 'pre-commit', `#!/bin/sh\necho app > "${ruta(marca)}"\n`);
+    const wt = path.join(padre, 'worktrees', 'app-wt2');
+    assert.equal(git(dir, ['worktree', 'add', '-q', wt, '-b', 'wt-rama2']).status, 0);
+
+    const porComun = ejecutar('sh', [path.join(GANCHOS, 'pre-commit')], {
+      cwd: wt,
+      env: entorno({
+        GIT_COMMON_DIR: path.join(dir, '.git'),
+        GIT_DIR: '/ruta/que/no/existe',
+      }),
+    });
+    assert.equal(porComun.status, 0, porComun.stderr);
+    assert.equal(fs.readFileSync(marca, 'utf8').trim(), 'app');
+
+    // El archivo commondir del worktree también puede traer una ruta absoluta.
+    const gitdirWt = path.resolve(
+      wt,
+      git(wt, ['rev-parse', '--git-dir'], { env: entorno() }).stdout.trim(),
+    );
+    fs.writeFileSync(path.join(gitdirWt, 'commondir'), `${ruta(path.join(dir, '.git'))}\n`);
+    fs.writeFileSync(marca, '');
+    const porArchivo = ejecutar('sh', [path.join(GANCHOS, 'pre-commit')], {
+      cwd: wt,
+      env: entorno(),
+    });
+    assert.equal(porArchivo.status, 0, porArchivo.stderr);
+    assert.equal(fs.readFileSync(marca, 'utf8').trim(), 'app');
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('G2-C7: los nombres de remoto se leen por línea', () => {
+  test('un remoto con espacios no protege un repo de remotos locales', (t) => {
+    const dir = crearRepo(t, {});
+    commitSinGanchos(dir, 'base');
+    const bare = crearBare(t);
+    assert.equal(git(dir, ['config', 'remote.copia local.url', ruta(bare)]).status, 0);
+    assert.match(git(dir, ['remote'], { env: entorno() }).stdout, /^copia local$/m);
+
+    const commit = git(dir, ['commit', '-q', '--allow-empty', '-m', 'x'], {
+      env: conClaude(),
+    });
+    assert.equal(commit.status, 0, commit.stderr);
+
+    const push = git(dir, ['push', '-q', 'copia local', 'main'], { env: conClaude() });
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(rev(bare, 'refs/heads/main'), head(dir));
+  });
+});
+
+// ---------------------------------------------------------------------------
 describe('C10: LF y bit ejecutable', () => {
   test('los scripts de hooks/git usan finales de línea LF', () => {
     for (const nombre of GANCHOS_CONOCIDOS) {
@@ -957,6 +1505,21 @@ describe('C10: LF y bit ejecutable', () => {
   test('.gitattributes fija LF para hooks/git', () => {
     const contenido = fs.readFileSync(path.join(RAIZ, '.gitattributes'), 'utf8');
     assert.match(contenido, /hooks\/git\/\*[^\n]*eol=lf/);
+  });
+
+  test('.gitattributes cubre las pruebas de las subcarpetas de hooks', () => {
+    const contenido = fs.readFileSync(path.join(RAIZ, '.gitattributes'), 'utf8');
+    assert.match(contenido, /hooks\/\*\*\/\*\.test\.mjs[^\n]*eol=lf/);
+  });
+
+  test('las pruebas de las subcarpetas de hooks no tienen CRLF', () => {
+    for (const carpetaPruebas of ['pruebas-verificador-ganchos-git']) {
+      for (const archivo of fs.readdirSync(path.join(AQUI, carpetaPruebas))) {
+        if (!archivo.endsWith('.test.mjs')) continue;
+        const contenido = fs.readFileSync(path.join(AQUI, carpetaPruebas, archivo), 'utf8');
+        assert.equal(contenido.includes('\r'), false, `${archivo} tiene CRLF`);
+      }
+    }
   });
 
   test('los scripts de hooks/git están en el índice con modo 100755', () => {

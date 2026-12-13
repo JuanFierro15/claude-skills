@@ -16,6 +16,9 @@ function base(extra = {}) {
   const e = { ...process.env };
   delete e.CLAUDECODE;
   Object.assign(e, extra);
+  // El proceso de prueba puede correr dentro de un gancho de git del repo
+  // padre: esas variables apuntarían al repo equivocado.
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete e[k];
   e.GIT_TERMINAL_PROMPT = '0';
   e.GIT_AUTHOR_NAME = 'Verif';
   e.GIT_AUTHOR_EMAIL = 'verif@example.com';
@@ -121,11 +124,16 @@ describe('V1-C2: formas forzadas con viejo en ceros', () => {
     );
   });
 
-  test('borrar main (nuevo en ceros) sigue pasando', (t) => {
-    const { dir } = repoConAjeno(t);
+  test('borrar main (nuevo en ceros) se rechaza y borrar otra rama pasa', (t) => {
+    const { dir, antes } = repoConAjeno(t);
     git(dir, ['switch', '-q', '-c', 'trabajo'], { env: base() });
     const r = git(dir, ['update-ref', '-d', 'refs/heads/main'], { env: conClaude() });
-    assert.equal(r.status, 0, r.stderr);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho reference-transaction/);
+    assert.equal(sha(dir, 'refs/heads/main'), antes);
+
+    const otra = git(dir, ['branch', '-D', 'otra'], { env: conClaude() });
+    assert.equal(otra.status, 0, otra.stderr);
   });
 
   test('crear main desde origin/main tras un fetch pasa (caso clone)', (t) => {

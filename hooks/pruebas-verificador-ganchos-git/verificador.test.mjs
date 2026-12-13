@@ -338,13 +338,19 @@ describe('V-C3: lo que pasa con remoto no local', () => {
     assert.equal(sha(destino, 'HEAD'), sha(bare, 'refs/heads/main'));
   });
 
-  test('git fetch pasa y borrar rama local main pasa', (t) => {
+  test('git fetch pasa y borrar la rama local main se rechaza', (t) => {
     const { dir } = repoNoLocal(t);
     assert.equal(git(dir, ['fetch', '-q', 'origin'], { env: conClaude() }).status, 0);
     git(dir, ['switch', '-q', '-c', 'trabajo'], { env: base() });
+    const antes = sha(dir, 'refs/heads/main');
     const r = git(dir, ['update-ref', '-d', 'refs/heads/main'], { env: conClaude() });
-    assert.equal(r.status, 0, r.stderr);
-    assert.notEqual(git(dir, ['rev-parse', '--verify', 'refs/heads/main'], { env: base() }).status, 0);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Gancho reference-transaction/);
+    assert.equal(sha(dir, 'refs/heads/main'), antes);
+    // El resto del caso sigue probado: borrar otra rama pasa.
+    assert.equal(git(dir, ['branch', 'otra'], { env: base() }).status, 0);
+    const otra = git(dir, ['branch', '-D', 'otra'], { env: conClaude() });
+    assert.equal(otra.status, 0, otra.stderr);
   });
 });
 
@@ -378,6 +384,8 @@ describe('V-C5: push a main o master de remoto no local', () => {
   test('todas las formas fallan sin mover el bare', (t) => {
     const { bare, dir } = repoNoLocal(t);
     const antes = lsRemoteMain(bare);
+    // Las formas con feat:main y feat:master necesitan la rama feat.
+    assert.equal(git(dir, ['branch', 'feat'], { env: base() }).status, 0);
 
     const formas = [
       ['push', []],
@@ -394,9 +402,16 @@ describe('V-C5: push a main o master de remoto no local', () => {
     ];
 
     for (const [, args] of formas) {
-      const r = git(dir, args, { env: conClaude() });
-      assert.notEqual(r.status, 0, `git ${args.join(' ')} debió fallar`);
-      assert.equal(lsRemoteMain(bare), antes, `git ${args.join(' ')} movió el bare`);
+      const r = git(dir, ['push', ...args], { env: conClaude() });
+      const nombre = `git push ${args.join(' ')}`;
+      assert.notEqual(r.status, 0, `${nombre} debió fallar`);
+      if (args[0] === 'origin' && args[1] === 'main:') {
+        // Git rechaza este refspec antes de llegar al gancho.
+        assert.match(r.stderr, /invalid refspec|Gancho pre-push/, nombre);
+      } else {
+        assert.match(r.stderr, /Gancho pre-push/, `${nombre} debió rechazarse en pre-push`);
+      }
+      assert.equal(lsRemoteMain(bare), antes, `${nombre} movió el bare`);
     }
   });
 
@@ -453,6 +468,12 @@ describe('V-C6: remotos locales o sin remotos no se protegen', () => {
     git(dir, ['switch', '-q', 'main'], { env: conClaude() });
     const m = git(dir, ['merge', '--ff-only', 'otra'], { env: conClaude() });
     assert.equal(m.status, 0, m.stderr);
+
+    // El push va por ruta, así el repo sigue "sin remotos".
+    const bare = crearBare(t);
+    const p = git(dir, ['push', '-q', ruta(bare), 'main'], { env: conClaude() });
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(sha(bare, 'refs/heads/main'), head(dir));
   });
 
   const variantes = [
@@ -493,7 +514,7 @@ describe('V-C6: remotos locales o sin remotos no se protegen', () => {
 
 // ---------------------------------------------------------------- C7
 describe('V-C7: encadenado con los ganchos locales', () => {
-  test('pre-commit local corre y el commit pasa; si sale 1, el commit falla', (t) => {
+  test('pre-commit local corre y el commit pasa; si sale 23, el commit falla', (t) => {
     const dir = crearRepo(t, { remoto: URL_NO_LOCAL });
     commit(dir, 'base');
     const marca = path.join(tmp(t, 'verif-marca-'), 'pc.txt');
@@ -506,12 +527,25 @@ describe('V-C7: encadenado con los ganchos locales', () => {
 
     const dir2 = crearRepo(t, { remoto: URL_NO_LOCAL });
     commit(dir2, 'base');
-    ganchoLocal(dir2, 'pre-commit', '#!/bin/sh\nexit 1\n');
+    ganchoLocal(
+      dir2,
+      'pre-commit',
+      '#!/bin/sh\necho "pre-commit propio: falta el ticket" >&2\nexit 23\n',
+    );
     git(dir2, ['switch', '-q', '-c', 'feat'], { env: base() });
     const antes = head(dir2);
     const r2 = git(dir2, ['commit', '--allow-empty', '-m', 'x'], { env: conClaude() });
     assert.notEqual(r2.status, 0);
+    assert.match(r2.stderr, /pre-commit propio: falta el ticket/);
     assert.equal(head(dir2), antes);
+
+    // El encadenado devuelve el código del gancho local, no otro.
+    const directo = run('sh', [path.join(GANCHOS, 'pre-commit')], {
+      cwd: dir2,
+      env: conClaude(),
+    });
+    assert.equal(directo.status, 23);
+    assert.match(directo.stderr, /pre-commit propio: falta el ticket/);
   });
 
   test('pre-push local recibe la entrada completa con sus cuatro campos', (t) => {
@@ -540,6 +574,7 @@ describe('V-C7: encadenado con los ganchos locales', () => {
     assert.equal(r.status, 0, r.stderr);
     const texto = fs.readFileSync(marca, 'utf8');
     assert.match(texto, /estado=prepared/);
+    assert.match(texto, /estado=committed/);
     assert.match(texto, /refs\/heads\/nueva/);
   });
 

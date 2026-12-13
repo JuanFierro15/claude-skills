@@ -6,7 +6,9 @@ nombre=post-update
 
 # Ruta del gancho local, sin lanzar ningún comando de git.
 dir_comun() {
-  if [ -n "${GIT_DIR-}" ]; then
+  if [ -n "${GIT_COMMON_DIR-}" ]; then
+    d=$GIT_COMMON_DIR
+  elif [ -n "${GIT_DIR-}" ]; then
     d=$GIT_DIR
   elif [ -d .git ]; then
     d=.git
@@ -15,9 +17,15 @@ dir_comun() {
   else
     d=.
   fi
-  case "$d" in
-    */worktrees/*) d=${d%%/worktrees/*};;
-  esac
+  # En un worktree la carpeta común está en el archivo commondir y puede
+  # venir relativa a esta carpeta.
+  if [ -f "$d/commondir" ]; then
+    c=$(sed -n '1p' "$d/commondir" 2>/dev/null | tr -d '\r')
+    case "$c" in
+      /*|[A-Za-z]:[\\/]*) d=$c;;
+      *) d=$d/$c;;
+    esac
+  fi
   printf '%s' "$d"
 }
 

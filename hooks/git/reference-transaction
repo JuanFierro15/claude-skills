@@ -1,15 +1,17 @@
 #!/bin/sh
 # Gancho reference-transaction.
-# Rechaza mover main o master a un commit que no esté en la rama del mismo
-# nombre de algún remoto con URL no local. Solo actúa con CLAUDECODE.
-# Al final encadena al gancho local del repositorio.
+# Rechaza mover o borrar main o master: el valor nuevo tiene que ser un commit
+# que esté en la rama del mismo nombre de algún remoto no local.
+# Solo actúa con CLAUDECODE. Al final encadena al gancho local del repositorio.
 
 nombre=reference-transaction
 estado=${1-}
 
 # Ruta del gancho local, sin lanzar ningún comando de git.
 dir_comun() {
-  if [ -n "${GIT_DIR-}" ]; then
+  if [ -n "${GIT_COMMON_DIR-}" ]; then
+    d=$GIT_COMMON_DIR
+  elif [ -n "${GIT_DIR-}" ]; then
     d=$GIT_DIR
   elif [ -d .git ]; then
     d=.git
@@ -18,9 +20,15 @@ dir_comun() {
   else
     d=.
   fi
-  case "$d" in
-    */worktrees/*) d=${d%%/worktrees/*};;
-  esac
+  # En un worktree la carpeta común está en el archivo commondir y puede
+  # venir relativa a esta carpeta.
+  if [ -f "$d/commondir" ]; then
+    c=$(sed -n '1p' "$d/commondir" 2>/dev/null | tr -d '\r')
+    case "$c" in
+      /*|[A-Za-z]:[\\/]*) d=$c;;
+      *) d=$d/$c;;
+    esac
+  fi
   printf '%s' "$d"
 }
 
@@ -33,25 +41,33 @@ pasar_al_local() {
   exit 0
 }
 
+# Encadenar con la entrada ya leída, sin archivo temporal.
+pasar_con_entrada() {
+  local_hook=$(dir_comun)/hooks/$nombre
+  codigo=0
+  if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
+    if [ -n "$entrada" ]; then
+      printf '%s\n' "$entrada" | "$local_hook" "$@"
+    else
+      "$local_hook" "$@"
+    fi
+    codigo=$?
+  fi
+  exit "$codigo"
+}
+
 # Sin CLAUDECODE no hay nada propio que revisar.
 if [ -z "${CLAUDECODE-}" ]; then
   pasar_al_local "$@"
 fi
 
+# Leer la entrada una sola vez.
+entrada=$(cat)
+
 # Solo el estado prepared decide.
 if [ "$estado" != "prepared" ]; then
-  pasar_al_local "$@"
+  pasar_con_entrada "$@"
 fi
-
-# Leer la entrada una sola vez.
-tmp=$(mktemp "${TMPDIR:-/tmp}/gancho-git-XXXXXX" 2>/dev/null) || tmp=
-if [ -z "$tmp" ]; then
-  # Sin archivo temporal no se puede revisar: se deja pasar.
-  pasar_al_local "$@"
-fi
-cat > "$tmp"
-trap 'rm -f "$tmp"' EXIT
-trap 'rm -f "$tmp"; exit 130' HUP INT TERM
 
 # Una URL local es una ruta de disco o file://.
 es_local() {
@@ -63,79 +79,116 @@ es_local() {
   return 1
 }
 
-# Encadenar con la entrada ya leída.
-pasar_con_entrada() {
-  local_hook=$(dir_comun)/hooks/$nombre
-  codigo=0
-  if [ -f "$local_hook" ] && [ -x "$local_hook" ]; then
-    "$local_hook" "$@" < "$tmp"
-    codigo=$?
+# Clasifica una lista de URLs (una por línea): 0 si alguna no es local,
+# 1 si todas son locales y 2 si no hay ninguna.
+estado_urls() {
+  vistas=0
+  ajena=0
+  while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    vistas=1
+    if ! es_local "$u"; then
+      ajena=1
+    fi
+  done <<FIN
+$1
+FIN
+  if [ "$vistas" -eq 0 ]; then
+    return 2
   fi
-  rm -f "$tmp"
-  exit "$codigo"
+  if [ "$ajena" -eq 1 ]; then
+    return 0
+  fi
+  return 1
 }
 
 rechazar() {
   echo "Gancho reference-transaction: se intentó mover $1 a $2." >&2
   echo "Todo cambio va en una rama nueva y llega a main por un PR; no busques otra forma de hacerlo." >&2
-  rm -f "$tmp"
   exit 1
 }
 
 # Si ninguna línea toca main ni master, no hace falta consultar remotos.
 hay_rama=0
-while read -r viejo nuevo ref; do
-  case "$ref" in
+while IFS= read -r linea; do
+  case "${linea##* }" in
     refs/heads/main|refs/heads/master) hay_rama=1;;
   esac
-done < "$tmp"
+done <<FIN
+$entrada
+FIN
 if [ "$hay_rama" -eq 0 ]; then
   pasar_con_entrada "$@"
 fi
 
-# Remotos con URL no local, calculados una sola vez.
+# Remotos no locales, uno por línea, calculados una sola vez.
 remotos=
 fallo_remotos=0
 if ! lista=$(git remote 2>/dev/null); then
   fallo_remotos=1
   lista=
 fi
-for r in $lista; do
-  u=$(git config --get "remote.$r.url" 2>/dev/null) || u=
-  if [ -n "$u" ] && es_local "$u"; then
+while IFS= read -r r; do
+  [ -n "$r" ] || continue
+  urls=$(git config --get-all "remote.$r.url" 2>/dev/null)
+  estado_url=$?
+  pushurls=$(git config --get-all "remote.$r.pushurl" 2>/dev/null)
+  estado_pushurl=$?
+  if [ "$estado_url" -gt 1 ] || [ "$estado_pushurl" -gt 1 ]; then
+    fallo_remotos=1
     continue
   fi
-  remotos="$remotos $r"
-done
+  estado_urls "$urls
+$pushurls"
+  caso=$?
+  # Un remoto sin ninguna URL tampoco puede tener rama de seguimiento.
+  if [ "$caso" -ne 1 ]; then
+    remotos="$remotos$r
+"
+  fi
+done <<FIN
+$lista
+FIN
 
 # Sin remotos no locales el repositorio no se protege.
 if [ "$fallo_remotos" -eq 0 ] && [ -z "$remotos" ]; then
   pasar_con_entrada "$@"
 fi
 
-# Revisar cada actualización de main o master.
-while read -r viejo nuevo ref; do
+# Revisar cada actualización o borrado de main o master.
+while IFS= read -r linea; do
+  ref=${linea##* }
   case "$ref" in
     refs/heads/main|refs/heads/master) ;;
     *) continue;;
   esac
+  sin_viejo=${linea#* }
+  nuevo=${sin_viejo%% *}
+  # Borrar main o master (40 o 64 ceros) también se rechaza: git branch -M
+  # y -D pasan por aquí con el valor nuevo en ceros.
   case "$nuevo" in
-    0000000000000000000000000000000000000000) continue;;
+    0000000000000000000000000000000000000000|0000000000000000000000000000000000000000000000000000000000000000)
+      rechazar "$ref" "$nuevo";;
   esac
   if [ "$fallo_remotos" -ne 0 ]; then
     rechazar "$ref" "$nuevo"
   fi
   rama=${ref#refs/heads/}
   contenido=1
-  for r in $remotos; do
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
     if git merge-base --is-ancestor "$nuevo" "refs/remotes/$r/$rama" 2>/dev/null; then
       contenido=0
       break
     fi
-  done
+  done <<FIN
+$remotos
+FIN
   if [ "$contenido" -ne 0 ]; then
     rechazar "$ref" "$nuevo"
   fi
-done < "$tmp"
+done <<FIN
+$entrada
+FIN
 
 pasar_con_entrada "$@"

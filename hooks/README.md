@@ -9,13 +9,18 @@ llega a `main` por un PR.
 
 - Cualquier actualización de `refs/heads/main` o `refs/heads/master` (commit,
   merge, cherry-pick, revert, `git am`, `git reset --hard`, etc.) que deje la
-  rama en un commit que no esté en la rama del mismo nombre de algún remoto con
-  URL no local (`refs/remotes/<remoto>/main` o `.../master`). Lo revisa
-  `reference-transaction` en el estado `prepared`.
+  rama en un commit que no esté en la rama del mismo nombre de algún remoto no
+  local (`refs/remotes/<remoto>/main` o `.../master`), y también su
+  borrado (40 o 64 ceros como valor nuevo), que es lo que usan `git branch -D`
+  y `git branch -M` por dentro. Lo revisa `reference-transaction` en el estado
+  `prepared`.
 - Cualquier `git push` que actualice o borre `refs/heads/main` o
-  `refs/heads/master` de un remoto cuya URL configurada
-  (`remote.<nombre>.url`) no sea local. Lo revisa `pre-push`. La revisión usa
-  la configuración del remoto, no la URL reescrita que recibe el gancho.
+  `refs/heads/master` de un remoto no local. Un remoto es no local si alguna de
+  sus `remote.<nombre>.url` o `remote.<nombre>.pushurl` (se leen todas) no es
+  local, o si no tiene ninguna URL. Lo revisa `pre-push`. La revisión usa la
+  configuración del remoto, no la URL reescrita que recibe el gancho. Un push
+  directo a una URL escrita en el comando, sin remoto con nombre, se clasifica
+  por esa URL: si es local pasa y si no, se rechaza.
 
 Al rechazar, el mensaje en español dice qué se intentó, que el flujo es una
 rama nueva y un PR, y que no se busque otra forma de hacerlo.
@@ -28,7 +33,7 @@ rama nueva y un PR, y que no se busque otra forma de hacerlo.
   commit que ya está en `origin/main`.
 - `git reset --hard origin/main`.
 - `git clone` de un remoto (la rama se crea desde cero).
-- Borrar una rama local que no sea la actual.
+- Borrar o renombrar una rama local que no sea `main` ni `master`.
 - `git fetch`.
 - `git push origin <rama>` y `git push --tags`, mientras no empujen `main` ni
   `master`.
@@ -77,11 +82,21 @@ recibe el push. Un `push-to-checkout` local deja de correr con estos ganchos.
   estos ganchos: su configuración local gana sobre la global.
 - `git push --no-verify` se salta el `pre-push`. La revisión de
   `reference-transaction` no tiene una opción equivalente para saltarla.
-- Los remotos con URL local no cuentan: un repositorio cuyos remotos son todos
-  locales no se protege. Es a propósito, para no romper pruebas ni clones
-  locales.
+- Los remotos cuyas únicas URL y pushurl son locales no cuentan: un
+  repositorio cuyos remotos son todos locales no se protege. Es a propósito,
+  para no romper pruebas ni clones locales.
 - Si el remoto no local todavía no tiene la rama de seguimiento
   (`refs/remotes/<remoto>/main`) o el commit no está en ella, la actualización
   de `main` se rechaza. Hay que traer primero el remoto con `git fetch`.
-- Un push directo a una URL suelta, sin remoto configurado, no se puede
-  clasificar y se deja pasar.
+- En el backend `files`, algunos comandos escriben el ref sin abrir una
+  transacción: si `main` todavía no existe, `git branch -m feat main` (y
+  `-C`) la crea sin pasar por `reference-transaction`; y `git branch -C` sobre
+  una `main` existente la sobrescribe sin transacción. El `pre-push` sigue
+  impidiendo empujar esa `main`.
+- La revisión confía en `refs/remotes/<remoto>/main`: `git update-ref
+  refs/remotes/origin/main HEAD` o `git fetch . HEAD:refs/remotes/origin/main`
+  la mueven a mano y después permiten avanzar `main` local a ese commit.
+- `git clone --bare` de una URL no local se rechaza, porque escribe
+  `refs/heads/main` sin rama de seguimiento.
+- Un `url.<base>.insteadOf` o `pushInsteadOf` que convierta una URL local en no
+  local no se ve: se clasifica la URL configurada, no la reescrita.
