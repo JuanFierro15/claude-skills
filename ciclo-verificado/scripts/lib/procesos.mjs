@@ -299,8 +299,9 @@ export function matarArbolPid(pid) {
   }
 }
 
-function matarArbolProceso(child) {
+export function matarArbolProceso(child) {
   if (!child || child.pid === undefined) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
   matarArbolPid(child.pid);
 }
 
@@ -596,7 +597,7 @@ export function iniciarObservadorProcesos(pollMs) {
     } catch {
       // Se borra al salir
     }
-    if (!cerrado && child.pid) matarArbolPid(child.pid);
+    if (!cerrado && child.pid) matarArbolProceso(child);
     await esperarConLimite(promesaCierre, 2500);
   };
 

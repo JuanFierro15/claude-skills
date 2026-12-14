@@ -430,8 +430,13 @@ prueba final y los ids de conversación:
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
+
+  La salida de siempre sigue en pantalla, y el `.tap` guarda además el código
+  de salida de cada archivo. Si un archivo falla sin ninguna prueba, su
+  `exitCode` dice si al proceso lo cerraron (`1`, sin señal) o si se cayó solo
+  (un código grande, como `3221225477`).
 
 - Usan agentes falsos (`scripts/pruebas/agy-falso.mjs`, `claude-falso.mjs` y
   `opencode-falso.mjs`, elegidos con `CICLO_AGY`, `CICLO_CLAUDE` y

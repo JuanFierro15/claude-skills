@@ -1,6 +1,6 @@
 // Pruebas del verificador del bloque o6-revision-pr4.
 // Reejercitan los criterios con sus propios datos, aparte de las de ciclo.test.mjs.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -440,24 +440,46 @@ test('C8: con respaldo elegido por el cupo de NaN, el log no dice que el bloque 
   await new Promise((listo) => servidor.listen(0, '127.0.0.1', listo));
   t.after(() => new Promise((listo) => servidor.close(() => listo())));
 
-  const res = spawnSync(process.execPath, [RUTA_CICLO, bloque], {
-    cwd: raiz,
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 120000,
-    env: {
-      ...process.env,
-      CICLO_PROCESOS_CMD: 'ninguno',
-      CICLO_CUPO_NAN: rutaCupo,
-      CICLO_AHORA_MS: String(Date.UTC(2026, 11, 7, 12, 0, 0)),
-      CICLO_ESTADO_CUOTA: path.join(raiz, 'estado', 'cuota.json'),
-      CICLO_NAN_URL: `http://127.0.0.1:${servidor.address().port}`,
-      NAN_API_KEY: 'sk-verificador-local',
-      CICLO_AGY: RUTA_AGY_FALSO,
-      AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario-agy.json'),
-      CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
-      CLAUDE_FALSO_ESCENARIO: escenarioClaude,
-    },
+  const res = await new Promise((resolve, reject) => {
+    const hijo = spawn(process.execPath, [RUTA_CICLO, bloque], {
+      cwd: raiz,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        CICLO_PROCESOS_CMD: 'ninguno',
+        CICLO_CUPO_NAN: rutaCupo,
+        CICLO_AHORA_MS: String(Date.UTC(2026, 11, 7, 12, 0, 0)),
+        CICLO_ESTADO_CUOTA: path.join(raiz, 'estado', 'cuota.json'),
+        CICLO_NAN_URL: `http://127.0.0.1:${servidor.address().port}`,
+        NAN_API_KEY: 'sk-verificador-local',
+        CICLO_AGY: RUTA_AGY_FALSO,
+        AGY_FALSO_ESCENARIO: path.join(raiz, 'escenario-agy.json'),
+        CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+        CLAUDE_FALSO_ESCENARIO: escenarioClaude,
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    hijo.stdout.setEncoding('utf8');
+    hijo.stderr.setEncoding('utf8');
+    hijo.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    hijo.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    const limite = setTimeout(() => {
+      hijo.kill('SIGKILL');
+    }, 120000);
+    hijo.on('error', (err) => {
+      clearTimeout(limite);
+      reject(err);
+    });
+    hijo.on('close', (status, signal) => {
+      clearTimeout(limite);
+      resolve({ status, signal, stdout, stderr });
+    });
   });
 
   const salida = `${res.stdout}\n${res.stderr}`;
@@ -471,4 +493,8 @@ test('C8: con respaldo elegido por el cupo de NaN, el log no dice que el bloque 
     false,
     salida,
   );
+  assert.equal(salida.includes('la consulta supero'), false, salida);
+  assert.ok(resultado?.cupoNan, salida);
+  assert.equal('error' in resultado.cupoNan, false, salida);
+  assert.equal(resultado.cupoNan.usarRespaldo, true, salida);
 });
