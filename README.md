@@ -168,8 +168,13 @@ Las pruebas del script del ciclo se corren desde la raíz del repositorio de
 skills, y tardan unos 40 minutos (37 el 14-12-2026):
 
 ```sh
-node --test ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
 ```
+
+La salida de siempre sigue en pantalla, y el `.tap` guarda además el código
+de salida de cada archivo. Si un archivo falla sin ninguna prueba, su
+`exitCode` dice si al proceso lo cerraron (`1`, sin señal) o si se cayó solo
+(un código grande, como `3221225477`).
 
 ## Estructura del repositorio
 
