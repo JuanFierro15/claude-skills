@@ -63,10 +63,10 @@ Anexos, que se leen solo cuando hacen falta:
 | Delicado: alto riesgo o lógica enredada (ver el `CLAUDE.md` global) | igual | Sonnet `high` implementa, Opus `high` verifica |
 
 - Implementador y verificador son siempre modelos distintos; el script
-  rechaza un par con el mismo motor y modelo. En el respaldo son de la misma
-  familia, y el revisor del PR es de otra (sección 6). Lo que cuenta es el
-  modelo, no la familia (decisión de Juan): el revisor puede ser de la misma
-  familia que quien implementó, mientras no sea el mismo modelo.
+  rechaza un par con el mismo motor y modelo. El revisor del PR es un
+  modelo distinto de los dos (sección 6). Lo que cuenta es el modelo, no la
+  familia (decisión de Juan): el revisor puede ser de la misma familia que
+  quien implementó o verificó, mientras no sea ninguno de esos dos modelos.
 - Implementa DeepSeek y verifica GLM, aunque DeepSeek sea el más capaz de
   los dos (decisión de Juan): lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en proporción a su
   tamaño. Detrás siguen las pruebas sobre la fusión y la revisión del PR.
