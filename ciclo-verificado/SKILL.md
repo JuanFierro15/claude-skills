@@ -165,11 +165,14 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   archivo va en `permitidos` y en `comandoPrueba`. Se buscan con el mismo
   radio de impacto del criterio de regresión (más abajo) y con `grep` del
   texto que cambia, si el cambio es de documentos o de mensajes.
-  - Toda instrucción, aunque no liste ajustables, dice además que si falla
-    otra prueba que ya existía, el implementador termina el resto de su
-    tarea pero no hace pasar esa prueba por ningún lado (ni la prueba, ni
-    su entrada, ni el producto), tampoco cuando vuelve como hallazgo en las
-    rondas de corrección: la deja fallando y la nombra en su reporte.
+  - Toda instrucción, aunque no liste ajustables, dice además qué hacer si
+    falla otra prueba que ya existía. Esa prueba y su entrada no se tocan
+    nunca. Si falla porque el cambio rompió algo, el implementador corrige
+    el producto. Si falla porque contradice lo que pide la instrucción
+    (quedó desactualizada y solo pasaría tocándola o torciendo el
+    producto), termina el resto de su tarea y la deja fallando, también
+    cuando vuelve como hallazgo en las rondas de corrección, y la nombra
+    en su reporte.
   - Si esa prueba está en `comandoPrueba`, el verificador y el script la
     ven fallar y el bloque termina en `NO_CONVERGE` (sección 5). Si no
     está, el bloque puede salir `APROBADO` y la atrapa la suite completa
