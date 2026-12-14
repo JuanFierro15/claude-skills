@@ -86,7 +86,10 @@ reglas de delegación y de cuotas está en
   frontera y el punto 4 del verificador prohíben cambiar la entrada de una
   prueba vieja, torcer el producto o esconderle entradas a un control, y
   una prueba vieja que falla fuera de la lista se reporta. Costo conocido:
-  ese reporte termina en `NO_CONVERGE` después de las rondas de corrección.
+  ese reporte termina en `NO_CONVERGE` después de las rondas de corrección,
+  o, si la prueba no está en `comandoPrueba`, el bloque sale `APROBADO` y la
+  atrapa la suite completa antes del PR: el reporte del implementador no le
+  llega al verificador ni a `resultado.json`.
   Pendiente una señal del script para las líneas cambiadas en pruebas que
   ya existían (issue #45).
 - **`permitidos` completo:** al primer bloque del presupuesto (03-12-2026)

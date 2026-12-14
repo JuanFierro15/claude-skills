@@ -129,38 +129,54 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   ```
   - Cn: El bloque no debilita las pruebas ni los controles.
     No debe: borrar, desactivar (`skip`, `xit`) ni quitarles aserciones a
-    pruebas que ya existían; cambiar la entrada (el comando, los datos, el
-    fixture) o la expectativa de una prueba que ya existía, salvo las que
-    la instrucción lista como ajustables; agregar al producto texto o
-    código que solo sirve para que una prueba pase; armar las entradas de
+    pruebas que ya existían, salvo lo que pida la instrucción; cambiar la
+    entrada (el comando, los datos, el fixture) o la expectativa de una
+    prueba que ya existía, salvo el cambio exacto que la instrucción pide
+    para cada prueba ajustable; agregar al producto texto o lógica puestos
+    solo para satisfacer una aserción (una frase que nadie necesita, un
+    caso especial para el dato de la prueba; no cuenta un `export`, un
+    selector de prueba ni un punto de inyección que pida la instrucción o
+    que haga falta para aislar reloj, red o entorno); armar las entradas de
     una prueba de forma que un control del repositorio (una prueba
-    diferencial, una auditoría) no las vea; dejar enfocada ninguna prueba,
-    nueva o vieja (`only`, `fit`, `fdescribe`); agregar comentarios que
-    apagan el lint o los tipos (`eslint-disable`, `@ts-ignore`) en ningún
-    archivo; cambiar la configuración del lint, de las pruebas o del
-    `tsconfig`, ni agregar dependencias, salvo lo que pida la instrucción.
+    diferencial, una auditoría) no las vea, por ejemplo componiendo por
+    partes un comando que el control busca escrito entero (salvo una
+    prueba del propio control que lo hace a propósito y lo dice); dejar
+    enfocada ninguna prueba, nueva o vieja (`only`, `fit`, `fdescribe`);
+    agregar comentarios que apagan el lint o los tipos (`eslint-disable`,
+    `@ts-ignore`) en ningún archivo; cambiar la configuración del lint, de
+    las pruebas o del `tsconfig`, ni agregar dependencias, salvo lo que
+    pida la instrucción.
     Cómo comprobarlo: revisar `git status` y `git diff HEAD` de todo el
     bloque, incluidos los archivos nuevos, y la sección "Señales del script"
     de `verificacion.md`. Toda línea cambiada o borrada en un archivo de
-    prueba que ya existía es de una prueba ajustable de la instrucción.
+    prueba que ya existía es de una prueba ajustable de la instrucción,
+    salvo ampliar un `import` o ajustar un helper o un `beforeEach`
+    compartido sin cambiar la entrada ni lo que comprueban las demás
+    pruebas viejas.
   ```
 
   El script marca solo las señales que puede ver en el texto (sección 4); el
-  criterio sigue haciendo falta para lo demás, como una dependencia nueva o
-  una prueba que ya no llega a su rama.
+  criterio sigue haciendo falta para lo demás, como una dependencia nueva,
+  una prueba que ya no llega a su rama o una línea cambiada en una prueba
+  que ya existía (issue #45).
 
 - **Pruebas viejas que el cambio deja desactualizadas:** la instrucción las
-  lista como ajustables, cada una con su expectativa nueva, y su archivo va
-  en `permitidos`. Se buscan con el mismo radio de impacto del criterio de
-  regresión (más abajo) y con `grep` del texto que cambia, si el cambio es
-  de documentos o de mensajes. La instrucción dice además que si falla otra
-  prueba que ya existía, el implementador no la hace pasar por ningún lado
-  (ni la prueba, ni su entrada, ni el producto): para y la reporta como
-  pendiente. El verificador ve la prueba que falla y el bloque termina en
-  `NO_CONVERGE` (sección 5): el orquestador decide si la prueba estaba
-  vieja (la agrega a la lista y relanza) o si el cambio rompió algo.
-  Prohibir tocar las pruebas sin dar esta salida empuja al implementador a
-  torcer otra cosa (escapes h2, q2 y r3, [HISTORIAL.md](HISTORIAL.md)).
+  lista como ajustables, cada una con el cambio exacto que necesita, y su
+  archivo va en `permitidos` y en `comandoPrueba`. Se buscan con el mismo
+  radio de impacto del criterio de regresión (más abajo) y con `grep` del
+  texto que cambia, si el cambio es de documentos o de mensajes.
+  - Toda instrucción, aunque no liste ajustables, dice además que si falla
+    otra prueba que ya existía, el implementador termina el resto de su
+    tarea pero no hace pasar esa prueba por ningún lado (ni la prueba, ni
+    su entrada, ni el producto), tampoco cuando vuelve como hallazgo en las
+    rondas de corrección: la deja fallando y la nombra en su reporte.
+  - Si esa prueba está en `comandoPrueba`, el verificador y el script la
+    ven fallar y el bloque termina en `NO_CONVERGE` (sección 5). Si no
+    está, el bloque puede salir `APROBADO` y la atrapa la suite completa
+    antes del PR (sección 6). En los dos casos el orquestador decide si la
+    prueba estaba vieja o si el cambio rompió algo.
+  - Prohibir tocar las pruebas sin dar esta salida empuja al implementador
+    a torcer otra cosa (escapes h2, q2 y r3, [HISTORIAL.md](HISTORIAL.md)).
 
 - Un bloque que cambia una función, un servicio o un componente que se usa
   fuera del bloque lleva un criterio de regresión: las pruebas de quienes lo
@@ -170,7 +186,8 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
     pruebas lo cubren ("tests" o "tested via callers"). Esas pruebas van en
     el criterio y en `comandoPrueba`. Las de los llamadores de fuera del
     bloque no van en `permitidos` (si el bloque las toca, escala
-    `FUERA_DE_PERMITIDOS`); la prueba propia de lo que cambia sí puede ir.
+    `FUERA_DE_PERMITIDOS`), salvo las que la instrucción lista como
+    ajustables; la prueba propia de lo que cambia sí puede ir.
   - Si dice "no tests found", el plan lo anota como riesgo y el revisor
     del PR (sección 6, paso 4) mira esos llamadores. Si hace falta una prueba
     nueva, va como criterio del bloque.
@@ -435,9 +452,13 @@ Según el estado:
   Los `detalles` baratos se arreglan en la misma entrega.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
-    equivocado, corregirlo y relanzar. Si es una decisión de Juan,
-    consultarle. Si no, subir un escalón y relanzar el bloque con un
-    `retoma.md`:
+    equivocado, corregirlo y relanzar. Si falló una prueba vieja que el
+    cambio dejó desactualizada y no estaba en la lista de ajustables
+    (sección 1), agregarla a la instrucción, a `permitidos` y a
+    `comandoPrueba`, y relanzar con el mismo par y un `retoma.md`. Si es
+    una decisión de Juan, consultarle. Si no (también cuando la prueba
+    vieja detectó una regresión real que el par no resolvió), subir un
+    escalón y relanzar el bloque con un `retoma.md`:
 
     | Implementaba | Siguiente par |
     |---|---|
