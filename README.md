@@ -77,8 +77,9 @@ criterios.md + instruccion.md
 
 - **Implementador y verificador son modelos distintos**: el verificador prueba
   el bloque intentando romperlo, devuelve un veredicto en JSON y solo deja
-  cambios en su carpeta de pruebas (para comprobar que cada rama nueva tiene
-  una prueba, la quita por un momento y después restaura el archivo).
+  cambios en su carpeta de pruebas (para comprobar que cada rama nueva o
+  cambiada tiene una prueba, la quita por un momento y después restaura el
+  archivo).
 - **El script corre el ciclo**: valida la configuración, lanza al
   implementador con `instruccion.md`, controla que `HEAD` y la rama no cambien
   y que solo se toquen los archivos permitidos, genera `verificacion.md`,
@@ -113,7 +114,8 @@ git clone https://github.com/JuanFierro15/claude-skills.git ~/.claude/skills
 ```
 
 Si ya tienes skills en `~/.claude/skills`, `git clone` no escribe en una
-carpeta con contenido: clónalo en otra carpeta y copia las skills que quieras.
+carpeta con contenido: clónalo en otra carpeta y copia las skills que quieras,
+y `hooks/` si vas a activar los ganchos.
 
 Activa los ganchos de git como `core.hooksPath` global:
 
@@ -130,9 +132,14 @@ Requisitos de `ciclo-verificado`:
 
 - Node.js (probado con la versión 24).
 - Los motores de los agentes. El par principal corre en OpenCode, con
-  DeepSeek y GLM del proveedor NaN; sin NaN, el respaldo corre en Claude Code
-  (Sonnet implementa y Opus verifica). agy es opcional: es el implementador
-  de quien no tiene NaN, con Sonnet verificando.
+  DeepSeek y GLM del proveedor NaN; necesita la key de NaN guardada en
+  OpenCode y el archivo `ciclo-verificado/estado/cupo-nan.json`, que no viene
+  en el repositorio (su formato está en
+  [referencia/script.md](ciclo-verificado/referencia/script.md)). Sin ese
+  archivo o sin cupo, los bloques con `respaldo` corren en Claude Code (Sonnet
+  implementa y Opus verifica). Quien no tiene NaN puede usar agy como
+  implementador, con Sonnet verificando
+  ([referencia/agy.md](ciclo-verificado/referencia/agy.md)).
 - Recomendado: el repositorio
   [procesos](https://github.com/JuanFierro15/procesos), clonado en
   `~/.claude/herramientas/procesos`. Su `con-limite.mjs` lanza el ciclo y, si
@@ -140,9 +147,12 @@ Requisitos de `ciclo-verificado`:
   directo, pero sus procesos hijos pueden quedar vivos.
 
 Lo que **no** viene en este repositorio: el `AGENTS.md` de ejecutor de
-OpenCode y su lista `deny` (`~/.config/opencode/`), que le prohíben al agente
-delegar, hacer commits y salir del repositorio. Sin ellos, OpenCode corre con
-`--auto` sin esas protecciones: escribe los tuyos antes de lanzar un ciclo.
+OpenCode (no delegar, no hacer commits, no salir del repositorio) y la lista
+`deny` de su `opencode.jsonc` (push, `reset --hard`, `clean`, borrados
+recursivos, leer `.env`), los dos en `~/.config/opencode/`. El script igual
+niega la web y la lectura fuera del repositorio, salvo la carpeta del bloque,
+pero eso no cubre la terminal y OpenCode corre con `--auto`: escribe los
+tuyos antes de lanzar un ciclo.
 
 ## Antes de usarlas
 
