@@ -19,7 +19,7 @@ import { contarPasosAgy, eventosDesdeConversacionAgy, rutaConversacionAgy } from
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
 export { parsearPorcelain, coincideGlob, coincideAlgunGlob, estaEnCarpeta, diferenciaInstantaneas } from './lib/archivos.mjs';
 export { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
-export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos } from './lib/procesos.mjs';
+export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos, starttimeDeStat, tickMsDeClkTck, bootMsDesde, inicioMsDesdeTicks, scriptObservadorUnix } from './lib/procesos.mjs';
 export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVeredicto, generarHallazgosMd, generarVerificacionMd, extraerIdsCriterios, extraerTextoCriterios, generarReverificacionMd } from './lib/veredicto.mjs';
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';

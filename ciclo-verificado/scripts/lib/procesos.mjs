@@ -347,20 +347,100 @@ while ($true) {
 }`;
 }
 
-function scriptObservadorUnix() {
+// Las cuatro funciones siguientes se incrustan tal cual en el script del
+// observador Unix (Function.prototype.toString), asi que no pueden usar nada
+// de este modulo: el texto que corre en `node -e` es el mismo que se prueba.
+
+/**
+ * Campo 22 (`starttime`, en ticks desde el arranque) del contenido de
+ * `/proc/<pid>/stat`, o null. El campo 2 (`comm`) puede traer espacios y
+ * parentesis: los campos se cuentan desde el ultimo `)`. Despues de el viene
+ * el campo 3, asi que `starttime` es el vigesimo contando desde el 3.
+ */
+export function starttimeDeStat(texto) {
+  if (typeof texto !== 'string') return null;
+  const corte = texto.lastIndexOf(')');
+  if (corte === -1) return null;
+  const campos = texto.slice(corte + 1).trim().split(/\s+/);
+  if (!/^\d+$/.test(campos[19])) return null;
+  const valor = Number(campos[19]);
+  return Number.isSafeInteger(valor) ? valor : null;
+}
+
+/**
+ * Milisegundos por tick a partir de la salida de `getconf CLK_TCK`, o null si
+ * no es un entero positivo.
+ */
+export function tickMsDeClkTck(texto) {
+  if (typeof texto !== 'string') return null;
+  const limpio = texto.trim();
+  if (!/^\d+$/.test(limpio)) return null;
+  const n = Number(limpio);
+  return Number.isSafeInteger(n) && n > 0 ? 1000 / n : null;
+}
+
+/** Hora de arranque del equipo a partir de la hora de origen del propio proceso. */
+export function bootMsDesde(timeOriginMs, ticksPropios, tickMs) {
+  return timeOriginMs - ticksPropios * tickMs;
+}
+
+/** Hora de inicio de un proceso: el final de su tick, nunca antes de nacer. */
+export function inicioMsDesdeTicks(starttime, bootMs, tickMs) {
+  return bootMs + (starttime + 1) * tickMs;
+}
+
+export function scriptObservadorUnix() {
   return String.raw`const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const trigger = process.argv[1];
 const pollMs = Number(process.argv[2]);
+${starttimeDeStat.toString()}
+${tickMsDeClkTck.toString()}
+${bootMsDesde.toString()}
+${inicioMsDesdeTicks.toString()}
+const prueba = process.env.CICLO_OBSERVADOR_UNIX_PRUEBA
+  ? JSON.parse(fs.readFileSync(process.env.CICLO_OBSERVADOR_UNIX_PRUEBA, 'utf8'))
+  : null;
+const procRaiz = prueba ? prueba.procRaiz : '/proc';
+function ejecutarPs() {
+  const args = ['-eo', 'pid=,ppid=,comm=,args=,etimes='];
+  const opciones = { encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 * 1024 };
+  if (prueba) return execFileSync(process.execPath, [prueba.ps, ...args], opciones);
+  return execFileSync('ps', args, opciones);
+}
+function resolverReloj() {
+  try {
+    const ticksPropios = starttimeDeStat(fs.readFileSync(procRaiz + '/self/stat', 'utf8'));
+    if (ticksPropios === null) return null;
+    let textoTck;
+    if (prueba) {
+      textoTck = String(prueba.clkTck);
+    } else {
+      textoTck = execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8', windowsHide: true });
+    }
+    const tickMs = tickMsDeClkTck(textoTck);
+    if (tickMs === null) return null;
+    const origen = prueba && typeof prueba.timeOriginMs === 'number' ? prueba.timeOriginMs : performance.timeOrigin;
+    return { tickMs, bootMs: bootMsDesde(origen, ticksPropios, tickMs) };
+  } catch {
+    return null;
+  }
+}
+const reloj = resolverReloj();
+function inicioDesdeProc(pid) {
+  try {
+    const ticks = starttimeDeStat(fs.readFileSync(procRaiz + '/' + pid + '/stat', 'utf8'));
+    if (ticks === null) return null;
+    return inicioMsDesdeTicks(ticks, reloj.bootMs, reloj.tickMs);
+  } catch {
+    return null;
+  }
+}
 function lista() {
   let salida = '';
   const vistoMs = Date.now();
   try {
-    salida = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args=,etimes='], {
-      encoding: 'utf8',
-      windowsHide: true,
-      maxBuffer: 10 * 1024 * 1024,
-    });
+    salida = ejecutarPs();
   } catch {
     return null;
   }
@@ -369,12 +449,19 @@ function lista() {
   for (const linea of salida.split(/\r?\n/)) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*?)\s+(\d+)\s*$/.exec(linea);
     if (!m) continue;
+    let inicioMs;
+    if (reloj === null) {
+      inicioMs = ahora - Number(m[5]) * 1000;
+    } else {
+      inicioMs = inicioDesdeProc(m[1]);
+      if (inicioMs === null) continue;
+    }
     procesos.push({
       pid: Number(m[1]),
       ppid: Number(m[2]),
       nombre: m[3],
       comando: m[4],
-      inicioMs: ahora - Number(m[5]) * 1000,
+      inicioMs,
       vistoMs,
     });
   }

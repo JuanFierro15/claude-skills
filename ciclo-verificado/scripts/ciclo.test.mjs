@@ -42,6 +42,11 @@ import {
   proximaRenovacionNan,
   resolverComando,
   resolverPollProcesosMs,
+  starttimeDeStat,
+  tickMsDeClkTck,
+  bootMsDesde,
+  inicioMsDesdeTicks,
+  scriptObservadorUnix,
   auditarAccesosOpencode,
   sinCuotaOpencode,
   textoParaCuotaAgy,
@@ -11844,6 +11849,442 @@ describe('auditoria de los turnos de agy en el ciclo', () => {
     assert.deepEqual(res.resultado.turnosSinAuditar, [
       { turno: 'r0-verificador', motor: 'claude', motivo: 'no se encontro el historial de la sesion' },
     ]);
+  });
+});
+
+describe('Observador Unix: hora de inicio desde /proc', () => {
+  const RUTA_PS_FALSO = fileURLToPath(new URL('./pruebas/ps-falso.mjs', import.meta.url));
+  const TIME_ORIGIN_MS = 1_800_000_000_000;
+  const RAIZ = 9_080_100;
+  const CAMPOS_3_A_21 = ['S', '1', '1', '1', '0', '-1', '4194560', '0', '0', '0', '0', '1', '2', '0', '0', '20', '0', '1', '0'];
+
+  // Linea de /proc/<pid>/stat: el starttime es el campo 22, justo despues del campo 21.
+  const statTexto = (pid, comm, starttime) =>
+    `${pid} (${comm}) ${CAMPOS_3_A_21.join(' ')} ${starttime} 1000 200 18446744073709551615\n`;
+  const filaPs = (pid, ppid, nombre, comando, etimes) => `${pid} ${ppid} ${nombre} ${comando} ${etimes}`;
+  const dormirMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const resumen = (lista) => lista.map((p) => [p.pid, p.ppid, p.nombre, p.comando, p.inicioMs]);
+
+  function crearEntorno({ clkTck = '100', ticksPropios = 123456, conSelf = true } = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-observador-unix-'));
+    const procRaiz = path.join(dir, 'proc');
+    fs.mkdirSync(path.join(procRaiz, 'self'), { recursive: true });
+    if (conSelf) fs.writeFileSync(path.join(procRaiz, 'self', 'stat'), statTexto(1, 'node', ticksPropios));
+    const config = path.join(dir, 'config.json');
+    fs.writeFileSync(config, JSON.stringify({ procRaiz, ps: RUTA_PS_FALSO, clkTck, timeOriginMs: TIME_ORIGIN_MS }));
+    return {
+      dir,
+      config,
+      trigger: path.join(dir, 'disparo'),
+      stat(pid, texto) {
+        fs.mkdirSync(path.join(procRaiz, String(pid)), { recursive: true });
+        fs.writeFileSync(path.join(procRaiz, String(pid), 'stat'), texto);
+      },
+      salidaPs(n, filas) {
+        fs.writeFileSync(path.join(dir, `ps-salida-${n}.txt`), `${filas.join('\n')}\n`);
+      },
+      carpetaStat(pid) {
+        fs.mkdirSync(path.join(procRaiz, String(pid), 'stat'), { recursive: true });
+      },
+      borrar() {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      },
+    };
+  }
+
+  // Lanza el script como lo lanza resolverComandoObservadorProcesos en Unix.
+  function lanzarObservador(entorno, { pollMs = 150, sinVariable = false } = {}) {
+    const env = { ...process.env };
+    if (sinVariable) delete env.CICLO_OBSERVADOR_UNIX_PRUEBA;
+    else env.CICLO_OBSERVADOR_UNIX_PRUEBA = entorno.config;
+    const child = spawn(process.execPath, ['-e', scriptObservadorUnix(), entorno.trigger, String(pollMs)], {
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const pasadas = [];
+    let final = null;
+    let buffer = '';
+    let stderr = '';
+    let cerrado = false;
+    let codigo = null;
+    let avisos = [];
+    const despertar = () => {
+      const pendientes = avisos;
+      avisos = [];
+      for (const aviso of pendientes) aviso();
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      let corte;
+      while ((corte = buffer.indexOf('\n')) !== -1) {
+        const linea = buffer.slice(0, corte).replace(/\r$/, '');
+        buffer = buffer.slice(corte + 1);
+        if (!linea.trim()) continue;
+        if (linea.startsWith('FINAL ')) final = JSON.parse(linea.slice(6));
+        else pasadas.push(JSON.parse(linea));
+      }
+      despertar();
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('close', (c) => {
+      cerrado = true;
+      codigo = c;
+      despertar();
+    });
+    const esperar = (condicion) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`el observador no respondio: ${stderr}`)), 20000);
+        const revisar = () => {
+          if (condicion()) {
+            clearTimeout(timer);
+            resolve();
+          } else if (cerrado) {
+            clearTimeout(timer);
+            reject(new Error(`el observador termino antes de lo esperado: ${stderr}`));
+          } else {
+            avisos.push(revisar);
+          }
+        };
+        revisar();
+      });
+    return {
+      esperarPasadas: (n) => esperar(() => pasadas.length >= n),
+      async finalizar() {
+        fs.writeFileSync(entorno.trigger, 'fin');
+        await esperar(() => cerrado);
+        return { pasadas: [...pasadas], final, codigo, stderr };
+      },
+      cerrar() {
+        if (!cerrado) child.kill('SIGKILL');
+      },
+    };
+  }
+
+  async function conEntorno(opciones, cuerpo) {
+    const entorno = crearEntorno(opciones);
+    const lanzados = [];
+    const lanzar = (o) => {
+      const obs = lanzarObservador(entorno, o);
+      lanzados.push(obs);
+      return obs;
+    };
+    try {
+      await cuerpo(entorno, lanzar);
+    } finally {
+      for (const obs of lanzados) obs.cerrar();
+      entorno.borrar();
+    }
+  }
+
+  async function correr(lanzar, { pasadas = 2, pollMs = 150 } = {}) {
+    const obs = lanzar({ pollMs });
+    await obs.esperarPasadas(pasadas);
+    return obs.finalizar();
+  }
+
+  const elegir = (vistos, finales, hastaMs) =>
+    elegirProcesosACerrar({ vistos, finales, raizPid: RAIZ, desdeMs: 0, hastaMs, repo: 'C:/repo' });
+
+  test('starttimeDeStat saca el campo 22 de una linea real y de los comm raros', () => {
+    const real =
+      '4242 (bash) S 4000 4242 4242 34816 4242 4194304 1500 6000 0 0 3 2 1 0 20 0 1 0 987654 12345678 900 18446744073709551615 1 1 0\n';
+    assert.equal(starttimeDeStat(real), 987654);
+    assert.equal(starttimeDeStat(statTexto(7, 'a b', 111)), 111);
+    assert.equal(starttimeDeStat(statTexto(7, 'a) b', 222)), 222);
+    assert.equal(starttimeDeStat(statTexto(7, '(', 333)), 333);
+    assert.equal(starttimeDeStat(statTexto(7, 'x', 0)), 0);
+    assert.equal(
+      starttimeDeStat('7 (x)      S 1 1 1 0 -1 4194560 0 0 0 0 1 2 0 0 20 0 1 0    444   1000 200\n'),
+      444,
+    );
+  });
+
+  test('starttimeDeStat da null sin ), con pocos campos o con un starttime que no es entero no negativo', () => {
+    const sinStarttime = `7 (x) ${CAMPOS_3_A_21.join(' ')}\n`;
+    assert.equal(starttimeDeStat('7 x S 1 1 1 0 -1 4194560 0 0 0 0 1 2 0 0 20 0 1 0 555 1\n'), null);
+    assert.equal(starttimeDeStat(sinStarttime), null);
+    assert.equal(starttimeDeStat('7 (x)\n'), null);
+    assert.equal(starttimeDeStat(''), null);
+    assert.equal(starttimeDeStat(undefined), null);
+    for (const malo of ['abc', '-5', '1.5', '12a', '1e3', '+5', '0x10', '99999999999999999999']) {
+      assert.equal(starttimeDeStat(statTexto(7, 'x', malo)), null, `starttime ${JSON.stringify(malo)}`);
+    }
+  });
+
+  test('tickMsDeClkTck devuelve 1000 / n solo para un entero positivo', () => {
+    assert.equal(tickMsDeClkTck('100\n'), 10);
+    assert.equal(tickMsDeClkTck('250'), 4);
+    assert.equal(tickMsDeClkTck('  100  \n'), 10);
+    assert.equal(tickMsDeClkTck('1000'), 1);
+    for (const malo of [
+      '0',
+      '-100',
+      'abc',
+      '',
+      '  ',
+      '1.5',
+      '100 200',
+      '100abc',
+      '1e2',
+      '+100',
+      '0x64',
+      '99999999999999999999',
+      null,
+      undefined,
+      100,
+    ]) {
+      assert.equal(tickMsDeClkTck(malo), null, `CLK_TCK ${JSON.stringify(malo)}`);
+    }
+  });
+
+  test('bootMsDesde e inicioMsDesdeTicks dan los numeros calculados a mano', () => {
+    assert.equal(bootMsDesde(1_000_000, 500, 10), 995_000);
+    assert.equal(bootMsDesde(1_800_000_000_000, 123456, 10), 1_799_998_765_440);
+    assert.equal(bootMsDesde(1_800_000_000_000, 600000, 4), 1_799_997_600_000);
+    assert.equal(inicioMsDesdeTicks(0, 1000, 10), 1010);
+    assert.equal(inicioMsDesdeTicks(200000, 1_799_998_765_440, 10), 1_800_000_765_450);
+    assert.equal(inicioMsDesdeTicks(700000, 1_799_997_600_000, 4), 1_800_000_400_004);
+  });
+
+  test('el script incrusta el mismo texto de las funciones puras', () => {
+    const script = scriptObservadorUnix();
+    for (const funcion of [starttimeDeStat, tickMsDeClkTck, bootMsDesde, inicioMsDesdeTicks]) {
+      assert.ok(script.includes(funcion.toString()), funcion.name);
+    }
+  });
+
+  test('C1/C2/C7: CLK_TCK 100, inicioMs = bootMs + (starttime + 1) * tickMs y no cambia entre pasadas', async () => {
+    await conEntorno({ clkTck: '100\n', ticksPropios: 123456 }, async (entorno, lanzar) => {
+      entorno.stat(9_070_001, statTexto(9_070_001, 'node', 200000));
+      entorno.stat(9_070_002, statTexto(9_070_002, 'sleep', 300000));
+      entorno.salidaPs(1, [
+        filaPs(9_070_001, 1, 'node', 'node servidor.js --puerto 80', 5),
+        filaPs(9_070_002, 9_070_001, 'sleep', 'sleep 30', 99999),
+      ]);
+      entorno.salidaPs(2, [
+        filaPs(9_070_001, 1, 'node', 'node servidor.js --puerto 80', 9),
+        filaPs(9_070_002, 9_070_001, 'sleep', 'sleep 30', 1),
+      ]);
+      const res = await correr(lanzar, { pasadas: 2 });
+      const esperado = [
+        [9_070_001, 1, 'node', 'node servidor.js --puerto 80', 1_800_000_765_450],
+        [9_070_002, 9_070_001, 'sleep', 'sleep 30', 1_800_001_765_450],
+      ];
+      assert.deepEqual(resumen(res.pasadas[0]), esperado);
+      assert.deepEqual(resumen(res.pasadas[1]), esperado);
+      assert.deepEqual(resumen(res.final), esperado);
+      assert.equal(res.codigo, 0);
+      for (const p of [...res.pasadas[0], ...res.pasadas[1], ...res.final]) assert.equal(typeof p.vistoMs, 'number');
+    });
+  });
+
+  test('C1: bootMs se calcula una sola vez por observador, aunque self/stat cambie entre pasadas', async () => {
+    await conEntorno({ clkTck: '100', ticksPropios: 123456 }, async (entorno, lanzar) => {
+      const pid = 9_070_010;
+      entorno.stat(pid, statTexto(pid, 'node', 200000));
+      entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 5)]);
+      const obs = lanzar({ pollMs: 500 });
+      await obs.esperarPasadas(1);
+      fs.writeFileSync(path.join(path.dirname(entorno.config), 'proc', 'self', 'stat'), statTexto(1, 'node', 999999));
+      await obs.esperarPasadas(2);
+      const res = await obs.finalizar();
+      assert.deepEqual(resumen(res.pasadas[0]), [[pid, 1, 'node', 'node a.js', 1_800_000_765_450]]);
+      assert.deepEqual(resumen(res.pasadas[1]), [[pid, 1, 'node', 'node a.js', 1_800_000_765_450]]);
+      assert.deepEqual(resumen(res.final), [[pid, 1, 'node', 'node a.js', 1_800_000_765_450]]);
+    });
+  });
+
+  test('C1/C7: CLK_TCK 250 usa tickMs 4', async () => {
+    await conEntorno({ clkTck: '250', ticksPropios: 600000 }, async (entorno, lanzar) => {
+      entorno.stat(9_070_003, statTexto(9_070_003, 'node', 700000));
+      entorno.salidaPs(1, [filaPs(9_070_003, 1, 'node', 'node a.js', 12)]);
+      const res = await correr(lanzar, { pasadas: 1 });
+      assert.deepEqual(resumen(res.pasadas[0]), [[9_070_003, 1, 'node', 'node a.js', 1_800_000_400_004]]);
+      assert.deepEqual(resumen(res.final), [[9_070_003, 1, 'node', 'node a.js', 1_800_000_400_004]]);
+    });
+  });
+
+  test('C3: dos instancias del mismo PID a un tick de distancia no se funden', async () => {
+    await conEntorno({ clkTck: '100' }, async (entorno, lanzar) => {
+      const pid = 9_080_001;
+      const hijo = 9_080_002;
+      entorno.stat(pid, statTexto(pid, 'node', 300000));
+      entorno.stat(hijo, statTexto(hijo, 'sleep', 300000));
+      entorno.salidaPs(1, [filaPs(pid, RAIZ, 'node', 'node viejo.js', 50)]);
+      entorno.salidaPs(2, [filaPs(pid, 1, 'node', 'node nuevo.js', 0), filaPs(hijo, pid, 'sleep', 'sleep 5', 0)]);
+      const obs = lanzar({ pollMs: 500 });
+      await obs.esperarPasadas(1);
+      entorno.stat(pid, statTexto(pid, 'node', 300001));
+      await obs.esperarPasadas(2);
+      const res = await obs.finalizar();
+      const vieja = res.pasadas[0].find((p) => p.pid === pid);
+      const nueva = res.final.find((p) => p.pid === pid);
+      assert.equal(vieja.inicioMs, 1_800_001_765_450);
+      assert.equal(nueva.inicioMs, 1_800_001_765_460);
+      const hijoFinal = res.final.find((p) => p.pid === hijo);
+      assert.equal(hijoFinal.inicioMs, vieja.inicioMs);
+      const vistos = res.pasadas.flat().map((p) => (p.pid === pid ? { ...p, vistoMs: hijoFinal.inicioMs + 5 } : p));
+      const elegidos = elegir(vistos, res.final, nueva.inicioMs + 1000);
+      assert.deepEqual(elegidos.map((p) => [p.pid, p.regla]), [[hijo, 'descendiente']]);
+    });
+  });
+
+  test('C4: un padre visto vivo por ultima vez antes del nacimiento del hijo, en el mismo segundo, no enlaza', async () => {
+    await conEntorno({ clkTck: '100' }, async (entorno, lanzar) => {
+      const padre = 9_080_010;
+      const hijo = 9_080_011;
+      entorno.stat(padre, statTexto(padre, 'node', 400000));
+      entorno.stat(hijo, statTexto(hijo, 'sleep', 400003));
+      entorno.salidaPs(1, [filaPs(padre, RAIZ, 'node', 'node padre.js', 9)]);
+      entorno.salidaPs(2, [filaPs(hijo, padre, 'sleep', 'sleep 5', 0)]);
+      const res = await correr(lanzar, { pasadas: 2 });
+      const hijoFinal = res.final.find((p) => p.pid === hijo);
+      assert.equal(hijoFinal.inicioMs, 1_800_002_765_480);
+      const hasta = hijoFinal.inicioMs + 1000;
+      const conVisto = (vistoPadre) =>
+        res.pasadas.flat().map((p) => (p.pid === padre ? { ...p, vistoMs: vistoPadre } : p));
+      assert.deepEqual(elegir(conVisto(hijoFinal.inicioMs - 5), res.final, hasta), []);
+      assert.deepEqual(
+        elegir(conVisto(hijoFinal.inicioMs + 20), res.final, hasta).map((p) => [p.pid, p.regla]),
+        [[hijo, 'descendiente']],
+      );
+    });
+  });
+
+  test('C4: una instancia nueva del PID del padre, nacida despues del hijo en el mismo segundo, no lo adopta', async () => {
+    await conEntorno({ clkTck: '100' }, async (entorno, lanzar) => {
+      const padre = 9_080_020;
+      const hijo = 9_080_021;
+      entorno.stat(padre, statTexto(padre, 'node', 500000));
+      entorno.stat(hijo, statTexto(hijo, 'sleep', 500005));
+      entorno.salidaPs(1, [filaPs(padre, RAIZ, 'node', 'node padre.js', 9)]);
+      entorno.salidaPs(2, [filaPs(hijo, padre, 'sleep', 'sleep 5', 0), filaPs(padre, 1, 'node', 'node otro.js', 0)]);
+      const obs = lanzar({ pollMs: 500 });
+      await obs.esperarPasadas(1);
+      entorno.stat(padre, statTexto(padre, 'node', 500006));
+      await obs.esperarPasadas(2);
+      const res = await obs.finalizar();
+      const hijoFinal = res.final.find((p) => p.pid === hijo);
+      const padreNuevo = res.final.find((p) => p.pid === padre);
+      assert.equal(padreNuevo.inicioMs - hijoFinal.inicioMs, 10);
+      const hasta = padreNuevo.inicioMs + 1000;
+      const conVisto = (vistoPadreViejo) =>
+        res.pasadas.flat().map((p) => (p.pid === padre ? { ...p, vistoMs: vistoPadreViejo } : p));
+      assert.deepEqual(elegir(conVisto(hijoFinal.inicioMs - 5), res.final, hasta), []);
+      assert.deepEqual(
+        elegir(conVisto(hijoFinal.inicioMs + 20), res.final, hasta).map((p) => [p.pid, p.regla]),
+        [[hijo, 'descendiente']],
+      );
+    });
+  });
+
+  test('C5: comm raros se leen bien y un stat sin starttime valido saca al proceso de la lista', async () => {
+    await conEntorno({ clkTck: '100', ticksPropios: 123456 }, async (entorno, lanzar) => {
+      const base = 9_081_000;
+      entorno.stat(base + 1, statTexto(base + 1, 'a b', 600001));
+      entorno.stat(base + 2, statTexto(base + 2, 'a) b', 600002));
+      entorno.stat(base + 3, statTexto(base + 3, '(', 600003));
+      entorno.stat(base + 4, `${base + 4} (x)      ${CAMPOS_3_A_21.join(' ')}   600004   1000 200\n`);
+      entorno.stat(base + 5, `${base + 5} node ${CAMPOS_3_A_21.join(' ')} 600005 1000\n`);
+      entorno.stat(base + 6, `${base + 6} (node) ${CAMPOS_3_A_21.join(' ')}\n`);
+      entorno.stat(base + 7, statTexto(base + 7, 'node', 'abc'));
+      entorno.stat(base + 8, statTexto(base + 8, 'node', '-5'));
+      entorno.carpetaStat(base + 10);
+      const filas = [];
+      for (let i = 1; i <= 10; i += 1) filas.push(filaPs(base + i, 1, 'node', `node proceso${i}.js`, 3));
+      entorno.salidaPs(1, filas);
+      const res = await correr(lanzar, { pasadas: 1 });
+      const esperado = [
+        [base + 1, 1, 'node', 'node proceso1.js', 1_800_004_765_460],
+        [base + 2, 1, 'node', 'node proceso2.js', 1_800_004_765_470],
+        [base + 3, 1, 'node', 'node proceso3.js', 1_800_004_765_480],
+        [base + 4, 1, 'node', 'node proceso4.js', 1_800_004_765_490],
+      ];
+      assert.deepEqual(resumen(res.pasadas[0]), esperado);
+      assert.deepEqual(resumen(res.final), esperado);
+    });
+  });
+
+  test('C6: un PID cuyo stat falla en una pasada no entra en esa lista ni recibe la hora de etimes', async () => {
+    await conEntorno({ clkTck: '100', ticksPropios: 123456 }, async (entorno, lanzar) => {
+      const pid = 9_082_001;
+      const otro = 9_082_002;
+      entorno.stat(pid, statTexto(pid, 'node', 200000));
+      entorno.stat(otro, statTexto(otro, 'node', 200000));
+      entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 5), filaPs(otro, 1, 'node', 'node b.js', 5)]);
+      const obs = lanzar({ pollMs: 500 });
+      await obs.esperarPasadas(1);
+      fs.rmSync(path.join(path.dirname(entorno.config), 'proc', String(pid)), { recursive: true, force: true });
+      await obs.esperarPasadas(2);
+      const res = await obs.finalizar();
+      assert.deepEqual(res.pasadas[0].map((p) => p.pid), [pid, otro]);
+      assert.deepEqual(res.pasadas[1].map((p) => p.pid), [otro]);
+      assert.deepEqual(res.final.map((p) => p.pid), [otro]);
+      assert.equal(res.pasadas[1][0].inicioMs, 1_800_000_765_450);
+    });
+  });
+
+  const casosSinProc = [
+    ['sin self/stat', { clkTck: '100', conSelf: false }],
+    ['getconf que falla', { clkTck: null }],
+    ['CLK_TCK 0', { clkTck: '0' }],
+    ['CLK_TCK -100', { clkTck: '-100' }],
+    ['CLK_TCK abc', { clkTck: 'abc' }],
+    ['CLK_TCK vacio', { clkTck: '' }],
+    ['CLK_TCK 1.5', { clkTck: '1.5' }],
+  ];
+  for (const [nombre, opciones] of casosSinProc) {
+    test(`C6: ${nombre} deja al observador en modo etimes en todas sus pasadas`, async () => {
+      await conEntorno(opciones, async (entorno, lanzar) => {
+        const conStat = 9_083_001;
+        const sinStat = 9_083_002;
+        entorno.stat(conStat, statTexto(conStat, 'node', 200000));
+        entorno.salidaPs(1, [filaPs(conStat, 1, 'node', 'node a.js', 5000), filaPs(sinStat, 1, 'node', 'node b.js', 7000)]);
+        const antes = Date.now();
+        const res = await correr(lanzar, { pasadas: 2 });
+        const despues = Date.now();
+        for (const lista of [res.pasadas[0], res.pasadas[1], res.final]) {
+          assert.deepEqual(lista.map((p) => p.pid), [conStat, sinStat]);
+          const [a, b] = lista;
+          // Tolerancia por la resolucion del reloj entre procesos.
+          assert.ok(a.inicioMs >= antes - 5_000_000 - 100 && a.inicioMs <= despues - 5_000_000 + 100, `${a.inicioMs}`);
+          assert.ok(b.inicioMs >= antes - 7_000_000 - 100 && b.inicioMs <= despues - 7_000_000 + 100, `${b.inicioMs}`);
+        }
+      });
+    });
+  }
+
+  test('C6: un starttime ilegible en self/stat deja al observador en modo etimes', async () => {
+    await conEntorno({ clkTck: '100', conSelf: false }, async (entorno, lanzar) => {
+      const pid = 9_083_010;
+      fs.writeFileSync(path.join(path.dirname(entorno.config), 'proc', 'self', 'stat'), 'basura sin parentesis\n');
+      entorno.stat(pid, statTexto(pid, 'node', 200000));
+      entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 4000)]);
+      const antes = Date.now();
+      const res = await correr(lanzar, { pasadas: 1 });
+      const despues = Date.now();
+      const p = res.pasadas[0][0];
+      assert.ok(p.inicioMs >= antes - 4_000_000 - 100 && p.inicioMs <= despues - 4_000_000 + 100, `${p.inicioMs}`);
+    });
+  });
+
+  test('C7: sin la variable de prueba el script no usa el /proc ni el ps falsos', async () => {
+    await conEntorno({ clkTck: '100' }, async (entorno, lanzar) => {
+      const pid = 9_084_001;
+      entorno.stat(pid, statTexto(pid, 'node', 200000));
+      entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node falso.js', 5)]);
+      const obs = lanzar({ pollMs: 150, sinVariable: true });
+      await dormirMs(450);
+      const res = await obs.finalizar();
+      assert.equal(res.codigo, 0);
+      const todos = [...res.pasadas.flat(), ...(res.final ?? [])];
+      assert.equal(todos.some((p) => p.pid === pid), false);
+    });
   });
 });
 
