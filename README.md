@@ -136,8 +136,8 @@ Requisitos de `ciclo-verificado`:
   OpenCode y el archivo `ciclo-verificado/estado/cupo-nan.json`, que no viene
   en el repositorio (su formato está en
   [referencia/script.md](ciclo-verificado/referencia/script.md)). Sin ese
-  archivo o sin cupo, los bloques con `respaldo` corren en Claude Code (Sonnet
-  implementa y Opus verifica). Quien no tiene NaN puede usar agy como
+  archivo, sin cupo o si no se puede leer el uso de NaN, los bloques con
+  `respaldo` corren en Claude Code (Sonnet implementa y Opus verifica). Quien no tiene NaN puede usar agy como
   implementador, con Sonnet verificando
   ([referencia/agy.md](ciclo-verificado/referencia/agy.md)).
 - Recomendado: el repositorio
