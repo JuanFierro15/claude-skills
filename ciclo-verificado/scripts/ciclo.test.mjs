@@ -6826,11 +6826,12 @@ describe('Procesos que quedan vivos', () => {
     const rutaAgente = path.join(env.raiz, 'raiz-agente.txt');
     const rutaPrueba = path.join(env.raiz, 'raiz-prueba.txt');
     const lanzarDummy = () => {
-      const hijo = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      // env.raiz como argumento: la marca de matarProcesoDePrueba es solo de esta prueba.
+      const hijo = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', env.raiz], {
         stdio: 'ignore',
         windowsHide: true,
       });
-      t.after(() => matarProcesoDePrueba(hijo.pid, 'setInterval(() => {}, 1000)'));
+      t.after(() => matarProcesoDePrueba(hijo.pid, env.raiz));
       return hijo.pid;
     };
     const dummyAgente = lanzarDummy();

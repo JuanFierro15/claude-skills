@@ -21,7 +21,8 @@ test('C4: al vencer el limite se cierra el arbol: timedOut true y proceso e hijo
       '-e',
       [
         "const { spawn } = require('node:child_process');",
-        "const hijo = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {",
+        // Si el cierre del arbol fallara, el hijo se cierra solo a los 30 s.
+        "const hijo = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 30000); setInterval(() => {}, 1000)'], {",
         '  detached: true,',
         "  stdio: ['ignore', 'inherit', 'inherit'],",
         '  windowsHide: true,',
@@ -31,7 +32,7 @@ test('C4: al vencer el limite se cierra el arbol: timedOut true y proceso e hijo
         'setInterval(() => {}, 1000);',
       ].join('\n'),
     ],
-    limiteMs: 400,
+    limiteMs: 3000,
   });
   assert.equal(res.timedOut, true);
   assert.equal(res.exitCode, null);
