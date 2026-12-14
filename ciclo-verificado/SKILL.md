@@ -238,10 +238,10 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
   La copia de cada mutación va en la carpeta del bloque y no en el
   temporal del sistema: el `AGENTS.md` de OpenCode no deja salir del
-  repositorio, salvo a la carpeta del bloque. Si el bloque escala durante el turno del verificador
-  (`TIEMPO_AGOTADO`, `SIN_CUOTA`), el script no alcanza a comparar los
-  archivos: revisar el diff antes de relanzar, porque un archivo puede
-  haber quedado mutado.
+  repositorio, salvo a la carpeta del bloque. Si el bloque escala durante
+  el turno del verificador (`TIEMPO_AGOTADO`, `SIN_CUOTA`), el script no
+  alcanza a comparar los archivos: revisar el diff antes de relanzar,
+  porque un archivo puede haber quedado mutado.
 
 - Un bloque que cambia archivos de interfaz (HTML, CSS o SCSS, plantillas de
   componentes) lleva además un criterio con el detector de impeccable
