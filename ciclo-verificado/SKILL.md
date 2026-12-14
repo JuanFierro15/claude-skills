@@ -220,19 +220,23 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   lo comprueba en todo bloque, aunque el plan no lo pida (regla 5 de
   `plantillas/verificador.md`): lista las ramas del diff, las quita o
   invierte una por una con una copia en `mutaciones/`, dentro de la carpeta
-  del bloque, y restaura cada archivo. El plan solo escribe un criterio de
+  del bloque, y restaura cada archivo. `instruccion.md` lo dice, para que
+  el implementador escriba esas pruebas desde la primera pasada: "cada rama
+  nueva o cambiada lleva una prueba que falla sin ella; el verificador las
+  muta todas". El plan solo escribe un criterio de
   mutación cuando hay que mutar algo que no es una rama del diff (el arreglo
   de un bug, una guardia que ya existía y el bloque empieza a usar), con su
   `Cn` y lo que se quita:
 
   ```
   - Cn: La prueba de <caso> falla sin <guardia o arreglo>. Cómo
-    comprobarlo (lo hace el verificador): como sus mutaciones, quitando
+    comprobarlo (lo hace el verificador): igual que en la regla 5 de su
+    plantilla, quitando
     <qué, archivo y línea>. La evidencia nombra la mutación y la prueba
     que falló.
   ```
 
-  La copia va en la carpeta del bloque y no en el temporal del sistema: el
+  La copia de cada mutación va en la carpeta del bloque y no en el temporal del sistema: el
   `AGENTS.md` de OpenCode no deja salir del repositorio, salvo a la carpeta
   del bloque. Si el bloque escala durante el turno del verificador
   (`TIEMPO_AGOTADO`, `SIN_CUOTA`), el script no alcanza a comparar los

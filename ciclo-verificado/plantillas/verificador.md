@@ -72,11 +72,28 @@ abajo, e intentar romperlo. No lo arreglas tú.
      muestra.
    - Por cada rama: guarda una copia del archivo en `mutaciones/`, dentro
      de la carpeta de `{{INSTRUCCION}}`; quita o invierte la rama; corre las
-     pruebas de ese archivo; anota si falló al menos una, y restaura el
+     pruebas que la cubren; anota si falló al menos una, y restaura el
      archivo copiando la copia encima. Es la única excepción a la regla 1, y
      al terminar cada archivo debe quedar idéntico al de antes.
+   - Puedes correr primero solo las pruebas que nombran la rama (por nombre
+     o por patrón). Antes de dar una rama por sobreviviente, corre todas las
+     pruebas de ese archivo.
+   - Solo cuentan las pruebas del repositorio (las que ya existían y las
+     del implementador). Si solo una prueba tuya atrapa la mutación, la rama
+     sobrevive.
+   - Una falla por sintaxis, compilación o carga del archivo no cuenta como
+     atrapada: la mutación quedó mal hecha. Repítela de otra forma, por
+     ejemplo cambiando la condición por `true` o `false`.
    - Una rama que sobrevive (no falla ninguna prueba) es un hallazgo
      bloqueante: archivo, línea y la mutación que no atrapó ninguna prueba.
+     Hay dos excepciones, que van como detalle con el motivo: una rama que
+     solo corre en otro sistema operativo, y una cuyo quitarla no cambia
+     ningún resultado que se pueda observar (un atajo de rendimiento, una
+     línea de registro). La red, el reloj y el entorno no son excepción: se
+     simulan.
+   - En una re-verificación, esta regla sigue: muta también las ramas que
+     agregó o cambió la corrección, aunque la re-verificación pida
+     comprobar solo algunos criterios.
    - En el `resumen`, di cuántas ramas mutaste y cuántas atraparon las
      pruebas. Si un criterio ya pide las mutaciones, se hacen una vez y la
      evidencia va en ese criterio. Si el bloque no agregó ni cambió ramas
