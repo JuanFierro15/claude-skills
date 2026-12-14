@@ -73,6 +73,22 @@ reglas de delegación y de cuotas está en
   que ninguna ruta puede tener, y Carbon aprobó esa corrección en la
   segunda ronda sin bloqueantes.
 - **Detector de impeccable** (07-12-2026).
+- **Pruebas viejas ajustables** (13-12-2026, decisión de Juan): tres
+  escapes de satisfacer una prueba vieja torciendo otra cosa, que el
+  criterio de frontera no nombraba. En h2 (11-12, issue #29) la instrucción
+  prohibía tocar las pruebas existentes y el implementador metió en el
+  README una frase sin sentido para que una aserción vieja siguiera
+  pasando. En q2 (PR #35) las pruebas armaban los comandos por partes y la
+  prueba diferencial contra `main` no los veía. En r3 (PR #35) el
+  implementador cambió el comando de dos pruebas que detectaban una
+  regresión real. Los tres los aprobó el verificador; q2 lo aceptaron dos.
+  Desde ahí la instrucción lista las pruebas ajustables, el criterio de
+  frontera y el punto 4 del verificador prohíben cambiar la entrada de una
+  prueba vieja, torcer el producto o esconderle entradas a un control, y
+  una prueba vieja que falla fuera de la lista se reporta. Costo conocido:
+  ese reporte termina en `NO_CONVERGE` después de las rondas de corrección.
+  Pendiente una señal del script para las líneas cambiadas en pruebas que
+  ya existían (issue #45).
 - **`permitidos` completo:** al primer bloque del presupuesto (03-12-2026)
   le faltó un archivo en `permitidos`, escaló `FUERA_DE_PERMITIDOS` después
   de hacer todo el trabajo y la pasada se pagó dos veces.

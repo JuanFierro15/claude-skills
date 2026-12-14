@@ -32,6 +32,16 @@ abajo, e intentar romperlo. No lo arreglas tú.
      valor escrito a mano, de un ejemplo resuelto o del plan;
    - una prueba que ya existía quedó borrada, desactivada (`skip`, `xit`)
      o con menos aserciones, sin que la instrucción lo pida;
+   - una prueba que ya existía cambió su entrada (el comando, los datos, el
+     fixture) o su expectativa sin estar en la lista de ajustables de la
+     instrucción: toda línea cambiada o borrada en un archivo de prueba que
+     ya existía es de una prueba de esa lista;
+   - el producto tiene texto o código que solo sirve para que una prueba
+     pase (una frase que nadie necesita, un caso especial para el dato de
+     la prueba);
+   - una prueba arma sus entradas de forma que un control del repositorio
+     (una prueba diferencial, una auditoría) no las vea, por ejemplo
+     componiendo por partes un comando que el control busca escrito entero;
    - una prueba, nueva o vieja, quedó enfocada (`only`, `fit`, `fdescribe`):
      apaga el resto de la suite. Revisa `git status` y `git diff HEAD` de
      todo el bloque, incluidos los archivos nuevos.

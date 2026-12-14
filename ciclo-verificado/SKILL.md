@@ -129,19 +129,38 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   ```
   - Cn: El bloque no debilita las pruebas ni los controles.
     No debe: borrar, desactivar (`skip`, `xit`) ni quitarles aserciones a
-    pruebas que ya existían; dejar enfocada ninguna prueba, nueva o vieja
-    (`only`, `fit`, `fdescribe`); agregar comentarios que apagan el lint o
-    los tipos (`eslint-disable`, `@ts-ignore`) en ningún archivo; cambiar la
-    configuración del lint, de las pruebas o del `tsconfig`, ni agregar
-    dependencias, salvo lo que pida la instrucción.
+    pruebas que ya existían; cambiar la entrada (el comando, los datos, el
+    fixture) o la expectativa de una prueba que ya existía, salvo las que
+    la instrucción lista como ajustables; agregar al producto texto o
+    código que solo sirve para que una prueba pase; armar las entradas de
+    una prueba de forma que un control del repositorio (una prueba
+    diferencial, una auditoría) no las vea; dejar enfocada ninguna prueba,
+    nueva o vieja (`only`, `fit`, `fdescribe`); agregar comentarios que
+    apagan el lint o los tipos (`eslint-disable`, `@ts-ignore`) en ningún
+    archivo; cambiar la configuración del lint, de las pruebas o del
+    `tsconfig`, ni agregar dependencias, salvo lo que pida la instrucción.
     Cómo comprobarlo: revisar `git status` y `git diff HEAD` de todo el
     bloque, incluidos los archivos nuevos, y la sección "Señales del script"
-    de `verificacion.md`.
+    de `verificacion.md`. Toda línea cambiada o borrada en un archivo de
+    prueba que ya existía es de una prueba ajustable de la instrucción.
   ```
 
   El script marca solo las señales que puede ver en el texto (sección 4); el
   criterio sigue haciendo falta para lo demás, como una dependencia nueva o
   una prueba que ya no llega a su rama.
+
+- **Pruebas viejas que el cambio deja desactualizadas:** la instrucción las
+  lista como ajustables, cada una con su expectativa nueva, y su archivo va
+  en `permitidos`. Se buscan con el mismo radio de impacto del criterio de
+  regresión (más abajo) y con `grep` del texto que cambia, si el cambio es
+  de documentos o de mensajes. La instrucción dice además que si falla otra
+  prueba que ya existía, el implementador no la hace pasar por ningún lado
+  (ni la prueba, ni su entrada, ni el producto): para y la reporta como
+  pendiente. El verificador ve la prueba que falla y el bloque termina en
+  `NO_CONVERGE` (sección 5): el orquestador decide si la prueba estaba
+  vieja (la agrega a la lista y relanza) o si el cambio rompió algo.
+  Prohibir tocar las pruebas sin dar esta salida empuja al implementador a
+  torcer otra cosa (escapes h2, q2 y r3, [HISTORIAL.md](HISTORIAL.md)).
 
 - Un bloque que cambia una función, un servicio o un componente que se usa
   fuera del bloque lleva un criterio de regresión: las pruebas de quienes lo
