@@ -215,20 +215,21 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
   existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
   del PR nadie más lo prueba (sección 6).
-- Un bloque que agrega ramas de código (un `if`, un caso de error, una
-  guardia) lleva un criterio de mutación: cada rama nueva tiene una prueba
-  que falla sin ella.
+- Criterio de mutación: cada rama nueva o cambiada (un `if`, un caso de
+  error, una guardia) tiene una prueba que falla sin ella. El verificador
+  lo comprueba en todo bloque, aunque el plan no lo pida (regla 5 de
+  `plantillas/verificador.md`): lista las ramas del diff, las quita o
+  invierte una por una con una copia en `mutaciones/`, dentro de la carpeta
+  del bloque, y restaura cada archivo. El plan solo escribe un criterio de
+  mutación cuando hay que mutar algo que no es una rama del diff (el arreglo
+  de un bug, una guardia que ya existía y el bloque empieza a usar), con su
+  `Cn` y lo que se quita:
 
   ```
-  - Cn: Cada rama nueva del bloque tiene una prueba que falla sin ella.
-    Cómo comprobarlo (lo hace el verificador): por cada rama, guardar una
-    copia del archivo en `mutaciones/`, dentro de la carpeta del bloque (la
-    de `instruccion.md`); quitar o invertir la rama; correr el spec de ese
-    archivo; confirmar que falla al menos una prueba, y restaurar el
-    archivo copiando la copia encima. Es la única excepción a la regla de
-    archivos del verificador, y al terminar el archivo debe quedar
-    idéntico. La evidencia nombra cada mutación (archivo, línea y cambio) y
-    la prueba que falló.
+  - Cn: La prueba de <caso> falla sin <guardia o arreglo>. Cómo
+    comprobarlo (lo hace el verificador): como sus mutaciones, quitando
+    <qué, archivo y línea>. La evidencia nombra la mutación y la prueba
+    que falló.
   ```
 
   La copia va en la carpeta del bloque y no en el temporal del sistema: el
@@ -510,8 +511,9 @@ Según el estado:
    detalles no bloqueantes y lo que anotó el verificador. El orquestador no
    repite la revisión del bloque: lo que ningún criterio nombra lo intenta
    romper el verificador con los casos de la regla 3 de
-   `plantillas/verificador.md`, lo que la instrucción no pide lo busca con
-   la regla 6, y las uniones entre bloques las cubren el paso 1 y la
+   `plantillas/verificador.md`, las ramas sin prueba las caza con las
+   mutaciones de la regla 5, lo que la instrucción no pide lo busca con
+   la regla 7, y las uniones entre bloques las cubren el paso 1 y la
    revisión del PR (paso 4). El alto riesgo que esos casos no cubren (datos
    persistidos, concurrencia, despliegue) solo se prueba si va en los
    criterios (sección 1).

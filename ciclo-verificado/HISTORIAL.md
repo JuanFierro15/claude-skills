@@ -63,6 +63,17 @@ reglas de delegación y de cuotas está en
   aprobó una rama sin prueba y unas pruebas que pasaban sin llegar a la rama
   que nombraban. Con este criterio, dos bloques atraparon todas sus
   mutaciones (3 y 5) sin un gasto de más que se notara.
+- **Mutaciones en la plantilla del verificador** (13-12-2026, decisión de
+  Juan): el criterio dependía de que Opus lo copiara en el plan, y el
+  verificador mutaba solo las ramas que se le ocurrían. El 13-12 hubo
+  cuatro escapes `mutacion` con el criterio vigente (PR #35 y #36 de
+  skills, #10 y #13 de `claude-config`). En el #13 el criterio estaba en
+  el plan y no se mutó la guardia de C1. Desde ahora la regla 5 de
+  `plantillas/verificador.md` lo hace en todo bloque: primero lista todas
+  las ramas nuevas o cambiadas del diff y después las muta todas. El plan
+  solo escribe un criterio para lo que no es una rama del diff (el arreglo
+  de un bug). Medición pendiente: los próximos bloques dirán si bajan los
+  escapes `mutacion` y cuánto sube el turno del verificador.
 - **Formatos de texto con una forma exacta** (13-12-2026, decisión de
   Juan): dos escapes del mismo día del tipo "formato reconocido por casos".
   En el PR #38 el hook de commits a `main` no reconocía siete formas de
