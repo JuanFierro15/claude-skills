@@ -12286,5 +12286,150 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
       assert.equal(todos.some((p) => p.pid === pid), false);
     });
   });
+
+  // Casos de la revision de Juan sobre el PR #36 (issue #40). El /proc falso usa
+  // CLK_TCK 100 (tickMs 10) y ticksPropios = TIME_ORIGIN_MS / 10, asi bootMs = 0: un
+  // proceso nacido en el milisegundo t lleva starttime = floor(t / 10) y el observador
+  // le da inicioMs = (floor(t / 10) + 1) * 10, que nunca es menor que t. Las horas de
+  // Juan son milisegundos de un reloj de ejemplo y se usan tal cual como esos t.
+  // Los inicioMs del modo /proc salen del script real; los vistoMs y hastaMs se arman
+  // a mano porque el script toma vistoMs de Date.now(). Los inicioMs de etimes se
+  // arman a mano con ahora - etimes * 1000, como en la revision.
+  const ticksJuan = (t) => Math.floor(t / 10);
+  const entornoJuan = { clkTck: '100', ticksPropios: TIME_ORIGIN_MS / 10 };
+  const conVistoMs = (lista, vistoMs) => lista.map((p) => ({ ...p, vistoMs }));
+  const procesoEtimes = (pid, ppid, inicioMs, vistoMs) => ({
+    pid,
+    ppid,
+    nombre: 'node',
+    comando: 'node tarea.js',
+    inicioMs,
+    vistoMs,
+  });
+  const elegirJuan = ({ vistos, finales, raizPid, desdeMs, hastaMs }) =>
+    elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, hastaMs, repo: 'C:/repo' }).map((p) => [p.pid, p.regla]);
+
+  test('B3.2 bloqueante 3 caso A: el hijo de un PID reutilizado nacido tras hastaMs no se cierra, con etimes si', async () => {
+    // Raiz 500 (ppid = el script), nace en 13_000 y termina en 13_800; hastaMs = 13_805.
+    // 500 se reutiliza en 13_815 (ppid 999) y en 13_820 lanza 600 (ppid 500); ese 500 ya
+    // no esta vivo en la foto FINAL, tomada en 14_015. desdeMs = 13_000.
+    await conEntorno(entornoJuan, async (entorno, lanzar) => {
+      entorno.stat(500, statTexto(500, 'node', ticksJuan(13_000)));
+      entorno.stat(600, statTexto(600, 'node', ticksJuan(13_820)));
+      entorno.salidaPs(1, [filaPs(500, process.pid, 'node', 'node tarea.js', 0)]);
+      entorno.salidaPs(2, [filaPs(600, 500, 'node', 'node tarea.js', 1)]);
+      const res = await correr(lanzar, { pasadas: 1 });
+      assert.deepEqual(resumen(res.pasadas[0]), [[500, process.pid, 'node', 'node tarea.js', 13_010]]);
+      assert.deepEqual(resumen(res.final), [[600, 500, 'node', 'node tarea.js', 13_830]]);
+      const hastaMs = 13_805;
+      const datos = { raizPid: 500, desdeMs: 13_000, hastaMs };
+      const vistosProc = conVistoMs(res.pasadas[0], 13_700);
+      assert.ok(res.final[0].inicioMs > hastaMs);
+      assert.deepEqual(elegirJuan({ vistos: vistosProc, finales: res.final, ...datos }), []);
+
+      // Antes: etimes = 14 - 13 = 1 en ahora = 14_015, o sea inicioMs = 13_015 <= hastaMs.
+      const vistosEtimes = [procesoEtimes(500, process.pid, 13_700, 13_700)];
+      const finalesEtimes = [procesoEtimes(600, 500, 14_015 - 1000, 14_015)];
+      assert.ok(finalesEtimes[0].inicioMs <= hastaMs);
+      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), [[600, 'descendiente']]);
+    });
+  });
+
+  test('B3.2 bloqueante 3, contra vistoMs: el hijo del PID reutilizado de un padre muerto no se cierra, con etimes si', async () => {
+    // Raiz 100 (ya terminada), desdeMs = 10_000 y hastaMs = 20_000, despues de todos los
+    // nacimientos. El padre 500 (ppid 100) nace en 12_500, se ve vivo por ultima vez en
+    // 13_050 y muere en 13_100. 500 se reutiliza y crea 600 (ppid 500) en 13_900; ese 500
+    // no sale en la foto FINAL, tomada en 14_020.
+    await conEntorno(entornoJuan, async (entorno, lanzar) => {
+      entorno.stat(500, statTexto(500, 'node', ticksJuan(12_500)));
+      entorno.stat(600, statTexto(600, 'node', ticksJuan(13_900)));
+      entorno.salidaPs(1, [filaPs(500, 100, 'node', 'node tarea.js', 0)]);
+      entorno.salidaPs(2, [filaPs(600, 500, 'node', 'node tarea.js', 0)]);
+      const res = await correr(lanzar, { pasadas: 1 });
+      assert.deepEqual(resumen(res.pasadas[0]), [[500, 100, 'node', 'node tarea.js', 12_510]]);
+      assert.deepEqual(resumen(res.final), [[600, 500, 'node', 'node tarea.js', 13_910]]);
+      const vistoPadre = 13_050;
+      const datos = { raizPid: 100, desdeMs: 10_000, hastaMs: 20_000 };
+      assert.ok(res.final[0].inicioMs > vistoPadre);
+      assert.deepEqual(elegirJuan({ vistos: conVistoMs(res.pasadas[0], vistoPadre), finales: res.final, ...datos }), []);
+
+      // Antes: 600 llegaba con inicioMs = 13_025 <= vistoMs (13_050) del padre muerto, y el
+      // padre visto en 13_050 con etimes 1 daba 12_050.
+      const vistosEtimes = [procesoEtimes(500, 100, 12_050, vistoPadre)];
+      const finalesEtimes = [procesoEtimes(600, 500, 13_025, 14_020)];
+      assert.ok(finalesEtimes[0].inicioMs <= vistoPadre);
+      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), [[600, 'descendiente']]);
+    });
+  });
+
+  test('B3.2 bloqueante 3 caso B: dos instancias del PID 500 no se funden y no se cierra el hijo ajeno, con etimes si', async () => {
+    // Raiz 100 (padre de A), desdeMs = 10_000 y hastaMs = 20_000. A (pid 500, ppid 100)
+    // nace en 10_100, se ve en la pasada 1 (vistoMs 10_495) y muere en 10_550. A_ajeno
+    // (pid 500, ppid 999) nace en 10_700 y crea H_ajeno (pid 600, ppid 500) en 12_000.
+    // La foto FINAL se toma en 16_500.
+    await conEntorno(entornoJuan, async (entorno, lanzar) => {
+      entorno.stat(500, statTexto(500, 'node', ticksJuan(10_100)));
+      entorno.stat(600, statTexto(600, 'node', ticksJuan(12_000)));
+      entorno.salidaPs(1, [filaPs(500, 100, 'node', 'node tarea.js', 0)]);
+      entorno.salidaPs(2, [
+        filaPs(500, 999, 'node', 'node tarea.js', 6),
+        filaPs(600, 500, 'node', 'node tarea.js', 4),
+      ]);
+      const obs = lanzar({ pollMs: 500 });
+      await obs.esperarPasadas(1);
+      entorno.stat(500, statTexto(500, 'node', ticksJuan(10_700)));
+      await obs.esperarPasadas(2);
+      const res = await obs.finalizar();
+      assert.deepEqual(resumen(res.pasadas[0]), [[500, 100, 'node', 'node tarea.js', 10_110]]);
+      assert.deepEqual(resumen(res.final), [
+        [500, 999, 'node', 'node tarea.js', 10_710],
+        [600, 500, 'node', 'node tarea.js', 12_010],
+      ]);
+      assert.notEqual(res.pasadas[0][0].inicioMs, res.final[0].inicioMs);
+      const datos = { raizPid: 100, desdeMs: 10_000, hastaMs: 20_000 };
+      assert.deepEqual(elegirJuan({ vistos: conVistoMs(res.pasadas[0], 10_495), finales: res.final, ...datos }), []);
+
+      // Antes: A y A_ajeno recibian inicioMs = 10_500 (A en ahora = 10_500 con etimes 0 y
+      // A_ajeno en ahora = 16_500 con etimes 6), asi que eran la misma instancia: se
+      // quedaba el ppid 100 de A y su vistoMs subia a +Infinity.
+      const vistosEtimes = [procesoEtimes(500, 100, 10_500, 10_495)];
+      const finalesEtimes = [procesoEtimes(500, 999, 10_500, 16_500), procesoEtimes(600, 500, 16_500 - 4000, 16_500)];
+      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), [[600, 'descendiente']]);
+    });
+  });
+
+  test('B3.2 detalle 2: un proceso visto en dos pasadas conserva su inicioMs y su descendiente se cierra; con etimes no', async () => {
+    // Raiz 100 (padre de 500), desdeMs = 10_000 y hastaMs = 20_000. El proceso 500 (ppid
+    // 100) nace en 10_100 y sigue vivo; se ve en una pasada con ahora = 10_510 (vistoMs
+    // 10_505) y en otra con ahora = 13_502 (vistoMs 13_498). Su hijo legitimo 600 nace en
+    // 12_000. Los dos siguen vivos en la foto FINAL.
+    await conEntorno(entornoJuan, async (entorno, lanzar) => {
+      entorno.stat(500, statTexto(500, 'node', ticksJuan(10_100)));
+      entorno.stat(600, statTexto(600, 'node', ticksJuan(12_000)));
+      entorno.salidaPs(1, [filaPs(500, 100, 'node', 'node tarea.js', 0)]);
+      entorno.salidaPs(2, [filaPs(500, 100, 'node', 'node tarea.js', 3), filaPs(600, 500, 'node', 'node tarea.js', 1)]);
+      const res = await correr(lanzar, { pasadas: 2 });
+      assert.deepEqual(resumen(res.pasadas[0]), [[500, 100, 'node', 'node tarea.js', 10_110]]);
+      assert.deepEqual(resumen(res.pasadas[1]), [
+        [500, 100, 'node', 'node tarea.js', 10_110],
+        [600, 500, 'node', 'node tarea.js', 12_010],
+      ]);
+      assert.deepEqual(resumen(res.final), resumen(res.pasadas[1]));
+      const datos = { raizPid: 100, desdeMs: 10_000, hastaMs: 20_000 };
+      const vistos = [...conVistoMs(res.pasadas[0], 10_505), ...conVistoMs(res.pasadas[1], 13_498)];
+      assert.deepEqual(elegirJuan({ vistos, finales: res.final, ...datos }), [
+        [500, 'descendiente'],
+        [600, 'descendiente'],
+      ]);
+
+      // Antes: la pasada 1 daba inicioMs = 10_510 (etimes 0) y la 2 daba 10_502 (etimes 3),
+      // dos claves distintas. instanciaMasNueva(600) elegia 10_510 con el vistoMs viejo
+      // 10_505 y 600 quedaba sin cerrar. 600 nace en 12_000 y en ahora = 13_502 su etimes
+      // es 1, o sea inicioMs 12_502.
+      const vistosEtimes = [procesoEtimes(500, 100, 10_510, 10_505), procesoEtimes(500, 100, 10_502, 13_498)];
+      const finalesEtimes = [procesoEtimes(500, 100, 10_502, 13_502), procesoEtimes(600, 500, 13_502 - 1000, 13_502)];
+      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), [[500, 'descendiente']]);
+    });
+  });
 });
 
