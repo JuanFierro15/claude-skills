@@ -51,7 +51,11 @@ reglas de delegación y de cuotas está en
   75 o 90, y el límite cuenta tiempo de reloj: una suspensión del equipo se
   comió el del verificador de h1 el 11-12-2026 (issue #29). Un corte pierde
   el turno; un límite más alto solo hace esperar más a que escale un agente
-  colgado, que no gasta tokens.
+  colgado, que no gasta tokens. El tope de `con-limite` al lanzar el ciclo
+  subió en la misma proporción, de 240 a 360 minutos: la peor ronda
+  completa pasó de 200 minutos (70 + 70 + 60 de la prueba) a 290 (100 +
+  100 + 90), y con 240 `con-limite` mataría el ciclo antes del corte por
+  turno, sin `resultado.json`.
 
 ## Criterios (sección 1)
 

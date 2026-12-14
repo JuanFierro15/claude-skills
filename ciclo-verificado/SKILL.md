@@ -339,7 +339,7 @@ script audita cada turno (sección 4). Cómo lo lanza:
 ## 3. Lanzar
 
 ```
-node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etiqueta "ciclo <id>" --log <carpeta-del-bloque>/salida.log -- node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloque>
+node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 360 --etiqueta "ciclo <id>" --log <carpeta-del-bloque>/salida.log -- node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloque>
 ```
 
 - En segundo plano, un proceso por bloque, envuelto en `con-limite` (del
