@@ -348,7 +348,7 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 360 --etique
 ```
 
 - En segundo plano, un proceso por bloque, envuelto en `con-limite` (del
-  repo privado `JuanFierro15/procesos`, en `~/.claude/herramientas/procesos`;
+  repo `JuanFierro15/procesos`, en `~/.claude/herramientas/procesos`;
   ver "Procesos colgados" en el `CLAUDE.md` global): si el ciclo se corta,
   cierra su árbol completo. Sin `con-limite`, el ciclo se lanza directo
   (`node ".../ciclo.mjs" <carpeta-del-bloque>`): el script igual cierra lo
