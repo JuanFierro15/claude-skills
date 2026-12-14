@@ -162,6 +162,11 @@ reglas de delegación y de cuotas está en
 
 ## agy (`referencia/agy.md`)
 
+- **Revisor de la misma familia** (14-12-2026, aclaración de Juan al tomar
+  la issue #53): Carbon puede revisar un PR que implementó Hydrogen o Neon.
+  Son modelos distintos y no comparten los sesgos de quien escribió; lo que
+  se descarta es que un modelo revise código que él implementó o verificó.
+
 - **Reglas `deny`** (07-12-2026): con `command(regex:whoami...)`, agy
   bloqueó `whoami` pero corrió `hostname; whoami`. Con
   `command(regex:.*whoami.*)` bloqueó los dos y también `echo $(whoami)`.
