@@ -44,6 +44,14 @@ reglas de delegación y de cuotas está en
   encendido, una suite entera agotó la memoria.
 - **Pruebas con agy falso fuera de todo repositorio:** la prueba C8 llegó a
   cambiar la rama del repositorio desde donde se corrían las pruebas.
+- **`timeoutMinutos` de 60 a 90 por defecto** (13-12-2026, issue #37,
+  decisión de Juan del 11-12-2026): el 60 venía de la primera versión del
+  script, sin medición. Los turnos de bloques grandes ya rondaban ese tiempo
+  (un implementador de 72 min y otro de 51), en 6 bloques se subió a mano a
+  75 o 90, y el límite cuenta tiempo de reloj: una suspensión del equipo se
+  comió el del verificador de h1 el 11-12-2026 (issue #29). Un corte pierde
+  el turno; un límite más alto solo hace esperar más a que escale un agente
+  colgado, que no gasta tokens.
 
 ## Criterios (sección 1)
 

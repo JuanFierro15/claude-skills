@@ -210,7 +210,7 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
     maxCorrecciones = cfg.maxCorrecciones;
   }
 
-  let timeoutMinutos = 60;
+  let timeoutMinutos = 90;
   if (cfg.timeoutMinutos !== undefined) {
     if (!Number.isInteger(cfg.timeoutMinutos) || cfg.timeoutMinutos <= 0) {
       return { ok: false, motivo: 'configuracion: timeoutMinutos debe ser un entero > 0' };

@@ -308,7 +308,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
   "pruebasVerificador": "tests/verificacion/login-back",
   "comandoPrueba": "npm test -- tests/auth tests/verificacion/login-back",
   "maxCorrecciones": 2,
-  "timeoutMinutos": 60
+  "timeoutMinutos": 90
 }
 ```
 
@@ -323,7 +323,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch). En Python, con el intérprete del entorno virtual por ruta absoluta y entre comillas, nunca `pytest` suelto: el script no activa el entorno (`"\"C:/ruta/.venv/Scripts/python.exe\" -m pytest tests"`, o `-m unittest discover -s tests -t .`) |
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
-| `timeoutMinutos` | no (60) | Límite por turno de agente y para `comandoPrueba` |
+| `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en

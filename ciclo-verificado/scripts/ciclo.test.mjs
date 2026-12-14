@@ -951,6 +951,35 @@ describe('Ciclo completo end-to-end con agy-falso', () => {
     assert.ok(verifMd.includes(env.bloqueNombre));
   });
 
+  test('1b. sin timeoutMinutos en ciclo.json, cada turno usa 90 minutos', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { timeoutMinutos: undefined },
+      pasos: [
+        {
+          escribir: { 'src/app.js': 'export const ok = true;\n' },
+          salida: { conversation_id: 'impl-1', status: 'SUCCESS', response: 'Listo' },
+        },
+        {
+          salida: {
+            conversation_id: 'verif-1',
+            status: 'SUCCESS',
+            structured_output: hacerVeredicto('APROBADO'),
+          },
+        },
+      ],
+    });
+    const ciclo = JSON.parse(fs.readFileSync(path.join(env.bloque, 'ciclo.json'), 'utf8'));
+    assert.equal('timeoutMinutos' in ciclo, false);
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.llamadas.length, 2);
+    for (const llamada of res.llamadas) {
+      assert.equal(valorFlag(llamada.argv, '--print-timeout'), '90m');
+    }
+  });
+
   test('2. una correccion retoma conversaciones y genera hallazgos-r1.md', (t) => {
     const env = crearEntorno(t, {
       pasos: [
