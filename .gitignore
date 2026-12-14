@@ -1,6 +1,8 @@
 # Solo se versionan las skills propias de Juan; las demas las instala otra herramienta
 /*
 !/.gitignore
+!/README.md
+!/LICENSE
 !/depurar/
 !/ciclo-verificado/
 !/planificacion-por-etapas/

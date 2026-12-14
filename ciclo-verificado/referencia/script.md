@@ -426,7 +426,7 @@ prueba final y los ids de conversación:
 - Las pruebas están en `scripts/ciclo.test.mjs` y
   `scripts/metricas.test.mjs`, y las de los verificadores que aprobaron
   cambios en `scripts/pruebas-verificador*/` (una carpeta por bloque). Se
-  corren todas desde la raíz del repositorio de skills (unos 8 minutos), con
+  corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
