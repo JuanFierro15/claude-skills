@@ -51,7 +51,7 @@ import {
 } from './ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
 import { analizarTerminalesAnidadas } from './lib/auditoria.mjs';
-import { ejecutarProcesoConLimite } from './lib/procesos.mjs';
+import { ejecutarProcesoConLimite, matarArbolProceso } from './lib/procesos.mjs';
 
 // El ayudante de las bases de agy se carga al usarlo, no al importar este archivo: las
 // pruebas de verificadores que copian ciclo.test.mjs a una caja de arena no lo llevan.
@@ -6305,8 +6305,37 @@ function procesoSigueVivo(pid) {
   }
 }
 
-function matarProcesoDePrueba(pid) {
+function lineaComandoProceso(pid) {
+  if (process.platform === 'win32') {
+    const res = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 },
+    );
+    if (res.error || res.status !== 0) return null;
+    const linea = (res.stdout ?? '').trim();
+    return linea === '' ? null : linea;
+  }
+  const res = spawnSync('ps', ['-p', String(pid), '-o', 'args='], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 15000,
+  });
+  if (res.error || res.status !== 0) return null;
+  const linea = (res.stdout ?? '').trim();
+  return linea === '' ? null : linea;
+}
+
+function matarProcesoDePrueba(pid, marca) {
   if (!Number.isInteger(pid) || pid <= 0) return;
+  if (typeof marca !== 'string' || !marca) return;
+  const linea = lineaComandoProceso(pid);
+  if (!linea || !linea.includes(marca)) return;
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
   }
@@ -6413,7 +6442,7 @@ describe('Procesos que quedan vivos', () => {
       'utf8',
     );
     t.after(() => {
-      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath), script);
     });
 
     const res = ejecutarCiclo(env.bloque, env.escenario, {
@@ -6424,7 +6453,7 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.resultado.estado, 'APROBADO');
 
     const pid = pidDeArchivo(pidPath);
-    t.after(() => matarProcesoDePrueba(pid));
+    t.after(() => matarProcesoDePrueba(pid, script));
     const cerrado = res.resultado.procesosCerrados.find(
       (p) => p.pid === pid && p.turno === 'r0-implementador',
     );
@@ -6461,7 +6490,7 @@ describe('Procesos que quedan vivos', () => {
       'utf8',
     );
     t.after(() => {
-      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath), script);
     });
 
     // Con un intervalo largo el observador no alcanza a ver al intermediario:
@@ -6472,7 +6501,7 @@ describe('Procesos que quedan vivos', () => {
     });
     assert.equal(res.status, 0, res.stderr);
     const pid = pidDeArchivo(pidPath);
-    t.after(() => matarProcesoDePrueba(pid));
+    t.after(() => matarProcesoDePrueba(pid, script));
     const cerrado = res.resultado.procesosCerrados.find(
       (p) => p.pid === pid && p.turno === 'r0-implementador',
     );
@@ -6485,7 +6514,7 @@ describe('Procesos que quedan vivos', () => {
     const env = crearEntorno(t, { pasos: [] });
     const script = crearScriptVivo(env.repo, 'antes.mjs');
     const pid = lanzarProcesoVivo(script, os.tmpdir());
-    t.after(() => matarProcesoDePrueba(pid));
+    t.after(() => matarProcesoDePrueba(pid, script));
     assert.equal(await esperarHasta(() => procesoSigueVivo(pid), 5000), true);
 
     fs.writeFileSync(
@@ -6508,7 +6537,7 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.equal(procesoSigueVivo(pid), true);
     assert.equal(res.resultado.procesosCerrados.some((p) => p.pid === pid), false);
-    matarProcesoDePrueba(pid);
+    matarProcesoDePrueba(pid, script);
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
   });
 
@@ -6542,7 +6571,7 @@ describe('Procesos que quedan vivos', () => {
     // Fuera del repo: el archivo no puede aparecer como cambio del implementador.
     const script = crearScriptVivo(env.raiz, 'durante.mjs');
     const pid = lanzarProcesoVivo(script, os.tmpdir());
-    t.after(() => matarProcesoDePrueba(pid));
+    t.after(() => matarProcesoDePrueba(pid, script));
     assert.equal(await esperarHasta(() => procesoSigueVivo(pid), 5000), true);
     fs.writeFileSync(senal, 'sigue', 'utf8');
 
@@ -6550,7 +6579,7 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.equal(procesoSigueVivo(pid), true);
     assert.equal(res.resultado.procesosCerrados.some((p) => p.pid === pid), false);
-    matarProcesoDePrueba(pid);
+    matarProcesoDePrueba(pid, script);
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
   });
 
@@ -6578,7 +6607,7 @@ describe('Procesos que quedan vivos', () => {
       'utf8',
     );
     t.after(() => {
-      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath), script);
     });
 
     const res = ejecutarCiclo(env.bloque, env.escenario, {
@@ -6588,7 +6617,7 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.resultado.estado, 'APROBADO');
     const pid = pidDeArchivo(pidPath);
-    t.after(() => matarProcesoDePrueba(pid));
+    t.after(() => matarProcesoDePrueba(pid, script));
     const cerrado = res.resultado.procesosCerrados.find((p) => p.pid === pid && p.turno === 'r0-prueba');
     assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
@@ -6614,7 +6643,7 @@ describe('Procesos que quedan vivos', () => {
       'utf8',
     );
     t.after(() => {
-      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath));
+      if (fs.existsSync(pidPath)) matarProcesoDePrueba(pidDeArchivo(pidPath), script);
     });
 
     const res = ejecutarCiclo(env.bloque, env.escenario, {
@@ -6625,7 +6654,7 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.status, 1, res.stderr);
     assert.equal(res.resultado.codigo, 'TIEMPO_AGOTADO');
     const pid = pidDeArchivo(pidPath);
-    t.after(() => matarProcesoDePrueba(pid));
+    t.after(() => matarProcesoDePrueba(pid, script));
     assert.equal(Array.isArray(res.resultado.procesosCerrados), true);
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
   });
@@ -6636,7 +6665,9 @@ describe('Procesos que quedan vivos', () => {
     const envSinObservador = crearEntorno(t, { pasos });
     const sinObservador = ejecutarCicloConHijo(envSinObservador.bloque, envSinObservador.escenario);
     t.after(() => {
-      if (sinObservador.child.exitCode === null) matarProcesoDePrueba(sinObservador.child.pid);
+      if (sinObservador.child.exitCode === null) {
+        matarProcesoDePrueba(sinObservador.child.pid, envSinObservador.bloque);
+      }
     });
     const observadoresVistos = await contarObservadoresHastaFin(sinObservador.child);
     const resSin = await sinObservador.fin;
@@ -6654,7 +6685,9 @@ describe('Procesos que quedan vivos', () => {
       CICLO_PROCESOS_CMD: '',
     });
     t.after(() => {
-      if (conObservador.child.exitCode === null) matarProcesoDePrueba(conObservador.child.pid);
+      if (conObservador.child.exitCode === null) {
+        matarProcesoDePrueba(conObservador.child.pid, envConObservador.bloque);
+      }
     });
     const observadoresReales = await contarObservadoresHastaFin(conObservador.child);
     const resCon = await conObservador.fin;
@@ -6797,7 +6830,7 @@ describe('Procesos que quedan vivos', () => {
         stdio: 'ignore',
         windowsHide: true,
       });
-      t.after(() => matarProcesoDePrueba(hijo.pid));
+      t.after(() => matarProcesoDePrueba(hijo.pid, 'setInterval(() => {}, 1000)'));
       return hijo.pid;
     };
     const dummyAgente = lanzarDummy();
@@ -6911,6 +6944,59 @@ describe('Procesos que quedan vivos', () => {
     assert.deepEqual(res.resultado.procesosCerrados, []);
     assert.equal(procesoSigueVivo(dummyAgente), true);
     assert.equal(procesoSigueVivo(dummyPrueba), true);
+  });
+
+  async function lanzarAuxiliarParaPrueba(t, prefijo, nombre) {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), prefijo));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const script = path.join(raiz, nombre);
+    fs.writeFileSync(script, 'setInterval(() => {}, 1000);\n', 'utf8');
+    const pid = lanzarProcesoVivo(script, os.tmpdir());
+    t.after(() => matarProcesoDePrueba(pid, script));
+    assert.equal(await esperarHasta(() => procesoSigueVivo(pid), 5000), true);
+    return { pid, script, raiz };
+  }
+
+  test('C2: matarArbolProceso no cierra nada si exitCode es 0', async (t) => {
+    const { pid } = await lanzarAuxiliarParaPrueba(t, 'matar-arbol-', 'auxiliar.mjs');
+    matarArbolProceso({ pid, exitCode: 0, signalCode: null });
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 500), false);
+  });
+
+  test('C2: matarArbolProceso no cierra nada si exitCode es distinto de 0', async (t) => {
+    const { pid } = await lanzarAuxiliarParaPrueba(t, 'matar-arbol-', 'auxiliar.mjs');
+    matarArbolProceso({ pid, exitCode: 1, signalCode: null });
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 500), false);
+  });
+
+  test('C2: matarArbolProceso no cierra nada si signalCode no es null', async (t) => {
+    const { pid } = await lanzarAuxiliarParaPrueba(t, 'matar-arbol-', 'auxiliar.mjs');
+    matarArbolProceso({ pid, exitCode: null, signalCode: 'SIGTERM' });
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 500), false);
+  });
+
+  test('C2: matarArbolProceso cierra el arbol si exitCode y signalCode son null', async (t) => {
+    const { pid } = await lanzarAuxiliarParaPrueba(t, 'matar-arbol-', 'auxiliar.mjs');
+    matarArbolProceso({ pid, exitCode: null, signalCode: null });
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C5: matarProcesoDePrueba deja vivo un proceso lanzado desde otro script', async (t) => {
+    const { pid, raiz } = await lanzarAuxiliarParaPrueba(t, 'matar-proceso-', 'script-a.mjs');
+    const scriptB = path.join(raiz, 'script-b.mjs');
+    fs.writeFileSync(scriptB, 'setInterval(() => {}, 1000);\n', 'utf8');
+    matarProcesoDePrueba(pid, scriptB);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 500), false);
+  });
+
+  test('C5: matarProcesoDePrueba cierra el proceso cuando la marca es la de su script', async (t) => {
+    const { pid, script } = await lanzarAuxiliarParaPrueba(t, 'matar-proceso-', 'script-a.mjs');
+    matarProcesoDePrueba(pid, script);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
+  });
+
+  test('C5: matarProcesoDePrueba con un PID inexistente no lanza error', () => {
+    assert.doesNotThrow(() => matarProcesoDePrueba(999999999, 'marca-inexistente'));
   });
 });
 
