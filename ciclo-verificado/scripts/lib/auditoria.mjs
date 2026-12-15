@@ -495,12 +495,40 @@ function esEspacioDeTexto(caracter) {
 // Fin de una duplicacion de descriptor (`>&N`, `<&N`, `>&-`, `<&-`): consume
 // los digitos o el `-`. Devuelve `desde` si no hay ninguno (el `&` forma parte
 // del operador y lo que sigue es la palabra del destino).
-function finDeDuplicacion(texto, desde) {
+// En POSIX solo es duplicacion si la palabra entera que sigue al `&` es `-`,
+// digitos o digitos y un `-` (`>&2-`): `>&1.log` o `>&-x` escriben en un
+// archivo (issue #44). La palabra termina al final del texto o en un espacio,
+// tabulador, salto de linea, `;`, `&`, `|`, `(`, `)`, `<` o `>`. Si la palabra
+// empieza con digito o `-` y no tiene esa forma entera, el lector no la modela
+// y devuelve -1 (ante la duda, informa).
+function finDeDuplicacion(texto, desde, dialecto) {
   let m = desde;
   while (m < texto.length && texto[m] >= '0' && texto[m] <= '9') m += 1;
-  if (m > desde) return m;
-  if (texto[desde] === '-') return desde + 1;
-  return desde;
+  let fin = m;
+  if (m > desde) {
+    if (dialecto === DIALECTO_POSIX && texto[m] === '-') fin = m + 1;
+  } else if (texto[desde] === '-') {
+    fin = desde + 1;
+  } else {
+    return desde;
+  }
+  if (dialecto === DIALECTO_POSIX && fin < texto.length) {
+    const siguiente = texto[fin];
+    if (!esEspacioDeTexto(siguiente) && !'\n\r;&|()<>'.includes(siguiente)) return -1;
+  }
+  return fin;
+}
+
+// Fin de un `{nombre}` pegado a un operador `>` o `<` al principio de una
+// palabra POSIX (`{fd}>/dev/null`). Devuelve `posicion` si no hay tal forma.
+// Quien la llama comprueba que en `posicion` hay una `{` y que lo que sigue al
+// valor devuelto es un `>` o un `<`.
+function finDeDescriptorConNombre(texto, posicion) {
+  if (posicion > 0 && !' \t\n\r;&|()'.includes(texto[posicion - 1])) return posicion;
+  const cierre = texto.indexOf('}', posicion + 1);
+  if (cierre === -1) return posicion;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(texto.slice(posicion + 1, cierre))) return posicion;
+  return cierre + 1;
 }
 
 // Lee la redireccion que empieza en `posicion`, si la hay. Devuelve el fin del
@@ -516,7 +544,11 @@ function leerRedireccion(texto, posicion, dialecto) {
     return { fin: i, destino: true };
   }
   if (dialecto === DIALECTO_POWERSHELL && texto[i] === '*') i += 1;
-  while (i < texto.length && texto[i] >= '0' && texto[i] <= '9') i += 1;
+  if (dialecto === DIALECTO_POSIX && texto[i] === '{') {
+    i = finDeDescriptorConNombre(texto, i);
+  } else {
+    while (i < texto.length && texto[i] >= '0' && texto[i] <= '9') i += 1;
+  }
   const operador = texto[i];
   if (operador !== '>' && operador !== '<') return null;
   if (operador === '>') {
@@ -524,7 +556,8 @@ function leerRedireccion(texto, posicion, dialecto) {
     if (texto[j] === '>') j += 1;
     if (texto[j] === '|') return { fin: j + 1, destino: true };
     if (texto[j] === '&') {
-      const k = finDeDuplicacion(texto, j + 1);
+      const k = finDeDuplicacion(texto, j + 1, dialecto);
+      if (k === -1) return { error: true };
       if (k > j + 1) return { fin: k, destino: false };
       return { fin: j + 1, destino: true };
     }
@@ -541,7 +574,8 @@ function leerRedireccion(texto, posicion, dialecto) {
   }
   if (texto[j] === '>') j += 1;
   if (texto[j] === '&') {
-    const k = finDeDuplicacion(texto, j + 1);
+    const k = finDeDuplicacion(texto, j + 1, dialecto);
+    if (k === -1) return { error: true };
     if (k > j + 1) return { fin: k, destino: false };
     return { fin: j + 1, destino: true };
   }
@@ -783,6 +817,7 @@ function leerSegmentos(texto, dialecto) {
     // el lector no puede cerrar la palabra y el texto devuelve error.
     const redireccion = leerRedireccion(texto, i, dialecto);
     if (redireccion !== null) {
+      if (redireccion.error) return { error: true };
       i = redireccion.fin;
       if (redireccion.destino) {
         const objetivo = saltarEspacios(i);
@@ -877,8 +912,13 @@ function leerSegmentos(texto, dialecto) {
 // leer: ahi se informa salvo que no haya ninguna terminal que analizar.
 const RE_NOMBRA_TERMINAL = /\b(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?\b/i;
 
+// Tambien cuenta el nombre partido con comillas o `\` (`bas"h"`, `bas\h`,
+// `bas\` + salto de linea + `h`): se prueba sobre una copia sin `\` + salto de
+// linea y sin comillas ni `\` (issue #44).
 function nombraUnaTerminal(texto) {
-  return RE_NOMBRA_TERMINAL.test(texto);
+  if (RE_NOMBRA_TERMINAL.test(texto)) return true;
+  const normalizado = texto.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '');
+  return RE_NOMBRA_TERMINAL.test(normalizado);
 }
 
 // Valor de una palabra en la linea de comandos de Windows: los valores vacios
