@@ -1,8 +1,10 @@
 // Senales de pruebas debilitadas: revisa los cambios del bloque contra HEAD y
 // detecta pruebas borradas, desactivadas o enfocadas, aserciones que faltan,
-// silenciadores del lint o de los tipos y cambios de configuracion.
+// lineas cambiadas o borradas en pruebas que ya existian, silenciadores del
+// lint o de los tipos y cambios de configuracion.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { normalizarRuta, quitarBom } from './comun.mjs';
@@ -197,6 +199,61 @@ function calcularLineasAgregadas(lineasHoy, lineasHead) {
   return agregadas;
 }
 
+function recortarTextoGrupo(lineas) {
+  let texto = lineas.map((linea) => linea.trim()).join(' / ');
+  if (texto.length > 200) texto = `${texto.slice(0, 200)}...`;
+  return texto;
+}
+
+/**
+ * Compara dos listas de lineas con git diff --no-index sobre copias temporales
+ * sin BOM ni CRLF y devuelve los grupos de lineas cambiadas o borradas.
+ * Se compara por posicion y no con calcularLineasAgregadas porque a ese conteo
+ * se le escapa una linea borrada que aparece igual en una prueba nueva; las
+ * banderas evitan que la configuracion de git de cada quien cambie el resultado.
+ */
+export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutarGit) {
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'senales-diff-'));
+  try {
+    fs.writeFileSync(path.join(carpeta, 'head.txt'), lineasHead.map((linea) => `${linea}\n`).join(''), 'utf8');
+    fs.writeFileSync(path.join(carpeta, 'hoy.txt'), lineasHoy.map((linea) => `${linea}\n`).join(''), 'utf8');
+    const res = ejecutar(carpeta, [
+      'diff',
+      '--no-index',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-color',
+      '--text',
+      '--minimal',
+      '-U0',
+      '--inter-hunk-context=0',
+      '--',
+      'head.txt',
+      'hoy.txt',
+    ]);
+    if (res.error) throw res.error;
+    if (res.status !== 0 && res.status !== 1) {
+      throw new Error(`git diff termino con codigo ${res.status}`);
+    }
+    const salida = res.stdout.toString('utf8');
+    const grupos = [];
+    const regex = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
+    let coincidencia;
+    while ((coincidencia = regex.exec(salida)) !== null) {
+      const a = Number(coincidencia[1]);
+      const b = coincidencia[2] === undefined ? 1 : Number(coincidencia[2]);
+      const c = Number(coincidencia[3]);
+      const d = coincidencia[4] === undefined ? 1 : Number(coincidencia[4]);
+      const viejo = recortarTextoGrupo(lineasHead.slice(a - 1, a - 1 + b));
+      const nuevo = d === 0 ? '(nada en ese lugar)' : recortarTextoGrupo(lineasHoy.slice(c - 1, c - 1 + d));
+      grupos.push({ a, b, c, d, viejo, nuevo });
+    }
+    return grupos;
+  } finally {
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+}
+
 function contarAserciones(texto) {
   const coincidencias = texto.match(REGEX_ASERCIONES);
   return coincidencias ? coincidencias.length : 0;
@@ -281,6 +338,28 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
           detalle: `aserciones: ${antes} en HEAD, ${ahora} ahora`,
         });
       }
+
+      try {
+        const grupos = compararLineasConHead(lineasHead, lineasHoy);
+        for (const grupo of grupos) {
+          if (grupo.b === 0) continue;
+          const rango = grupo.b === 1 ? `${grupo.a}` : `${grupo.a}-${grupo.a + grupo.b - 1}`;
+          senales.push({
+            tipo: 'pruebaCambiada',
+            archivo,
+            linea: grupo.c === 0 ? 1 : grupo.c,
+            detalle: `HEAD ${rango}: antes: ${grupo.viejo} | ahora: ${grupo.nuevo}`,
+          });
+        }
+      } catch (err) {
+        const mensaje = err.message;
+        senales.push({
+          tipo: 'pruebaCambiada',
+          archivo,
+          linea: null,
+          detalle: `no se pudo comparar con HEAD: ${mensaje}`,
+        });
+      }
     }
   }
 
@@ -295,12 +374,15 @@ export function formatearSenalesMd(senales) {
   const lista = Array.isArray(senales) ? senales : [];
   const encabezado = '## Señales del script';
   if (lista.length === 0) {
-    return `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y no encontró pruebas borradas, desactivadas, enfocadas o con menos aserciones, ni silenciadores del lint o de los tipos, ni cambios de configuración.\n`;
+    return `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y no encontró pruebas borradas, desactivadas, enfocadas o con menos aserciones, ni líneas cambiadas o borradas en pruebas que ya existían, ni silenciadores del lint o de los tipos, ni cambios de configuración.\n`;
   }
   const intro = `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y encontró esto. Por cada señal: si la instrucción o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (\`foco\`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.`;
   const vinetas = lista.map((senal) => {
     const ubicacion = senal.linea === null ? senal.archivo : `${senal.archivo}:${senal.linea}`;
     return `- \`${senal.tipo}\` en \`${ubicacion}\`: ${senal.detalle}`;
   });
-  return `${intro}\n\n${vinetas.join('\n')}\n`;
+  const parrafoCambiada = lista.some((senal) => senal.tipo === 'pruebaCambiada')
+    ? '\n\nUna `pruebaCambiada` son líneas cambiadas o borradas de una prueba que ya existía. Compárala con la lista de pruebas ajustables de la instrucción: se acepta solo el cambio exacto que pide para esa prueba, ampliar un `import`, o ajustar un helper o un `beforeEach` compartido sin cambiar la entrada ni lo que comprueban las demás pruebas viejas. El detalle va recortado: lee el grupo completo en `git diff HEAD`.'
+    : '';
+  return `${intro}${parrafoCambiada}\n\n${vinetas.join('\n')}\n`;
 }

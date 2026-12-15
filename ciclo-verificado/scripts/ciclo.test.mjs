@@ -9725,6 +9725,12 @@ describe('e1: senales de pruebas debilitadas', () => {
         linea: null,
         detalle: 'aserciones: 3 en HEAD, 2 ahora',
       },
+      {
+        tipo: 'pruebaCambiada',
+        archivo: 'tests/aserciones.spec.ts',
+        linea: 2,
+        detalle: 'HEAD 3: antes: expect(3).toBe(3); | ahora: (nada en ese lugar)',
+      },
       { tipo: 'pruebaBorrada', archivo: 'tests/borrado.spec.ts', linea: null, detalle: 'borrado' },
       { tipo: 'foco', archivo: 'tests/foco.spec.ts', linea: 2, detalle: "fit('foco', () => {});" },
       { tipo: 'foco', archivo: 'tests/foco.spec.ts', linea: 3, detalle: "describe.only ('x', () => {});" },
@@ -9781,7 +9787,12 @@ describe('e1: senales de pruebas debilitadas', () => {
       'utf8',
     );
 
-    assert.deepEqual(detectarEn(repo, { bloque: 'bloque', ignorar: ['tests/ignorado.spec.ts'] }), []);
+    assert.deepEqual(
+      detectarEn(repo, { bloque: 'bloque', ignorar: ['tests/ignorado.spec.ts'] }).filter(
+        (senal) => senal.tipo !== 'pruebaCambiada',
+      ),
+      [],
+    );
   });
 
   test('C2: senales respeta el borde exacto de 2 MB y del primer byte 8000', (t) => {
@@ -9844,6 +9855,12 @@ describe('e1: senales de pruebas debilitadas', () => {
         detalle: 'aserciones: 2 en HEAD, 1 ahora',
       },
       { tipo: 'foco', archivo: 'a.spec.ts', linea: 2, detalle: "fit('a', () => {});" },
+      {
+        tipo: 'pruebaCambiada',
+        archivo: 'a.spec.ts',
+        linea: 2,
+        detalle: "HEAD 2: antes: expect(2).toBe(2); | ahora: fit('a', () => {});",
+      },
       { tipo: 'foco', archivo: 'b.spec.ts', linea: 1, detalle: "fit('b', () => {});" },
       { tipo: 'foco', archivo: 'c.spec.ts', linea: 2, detalle: "fit('c1', () => {});" },
       { tipo: 'foco', archivo: 'c.spec.ts', linea: 4, detalle: "fit('c2', () => {});" },
@@ -9943,7 +9960,14 @@ describe('e1: senales de pruebas debilitadas', () => {
     confirmarRepo(repo);
 
     escribirEnRepo(repo, 'tests/bom.spec.ts', `\uFEFFxit('bom', () => {});\nconst a = 2;\n`);
-    assert.deepEqual(detectarEn(repo), []);
+    assert.deepEqual(detectarEn(repo), [
+      {
+        tipo: 'pruebaCambiada',
+        archivo: 'tests/bom.spec.ts',
+        linea: 2,
+        detalle: 'HEAD 2: antes: const a = 1; | ahora: const a = 2;',
+      },
+    ]);
   });
 
   test('formatearSenalesMd arma la seccion con vinetas y el texto de "no encontro"', () => {
@@ -10114,7 +10138,7 @@ describe('e1: senales de pruebas debilitadas', () => {
     ]);
     assert.ok(
       res.stderr.includes(
-        'senales 3 (foco 0, omitidas 1, silenciadores 1, pruebas borradas 0, menos aserciones 0, configuracion 1)',
+        'senales 3 (foco 0, omitidas 1, silenciadores 1, pruebas borradas 0, menos aserciones 0, configuracion 1, pruebas cambiadas 0)',
       ),
     );
   });
@@ -10149,6 +10173,42 @@ describe('e1: senales de pruebas debilitadas', () => {
     const resConfig = ejecutarCiclo(envConfig.bloque, envConfig.escenario);
     assert.equal(resConfig.resultado.codigo, 'CONFIGURACION');
     assert.deepEqual(resConfig.resultado.senalesDebilitamiento, []);
+  });
+
+  test('C11: una prueba vieja cambiada queda como senal y no cambia la decision', (t) => {
+    const env = crearEntorno(t, {
+      pasos: [
+        pasoImpl('src/vieja.spec.ts', "test('vieja', () => {\n  expect(2).toEqual(2);\n});\n"),
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ],
+    });
+    fs.writeFileSync(
+      path.join(env.repo, 'src/vieja.spec.ts'),
+      "test('vieja', () => {\n  expect(2).toBe(2);\n});\n",
+      'utf8',
+    );
+    gitEn(env.repo, ['add', '-A']);
+    gitEn(env.repo, ['commit', '-m', 'prueba vieja']);
+
+    const res = ejecutarCiclo(env.bloque, env.escenario);
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.deepEqual(res.resultado.senalesDebilitamiento, [
+      {
+        tipo: 'pruebaCambiada',
+        archivo: 'src/vieja.spec.ts',
+        linea: 2,
+        detalle: 'HEAD 2: antes: expect(2).toBe(2); | ahora: expect(2).toEqual(2);',
+      },
+    ]);
+    assert.ok(res.stderr.includes('pruebas cambiadas 1'));
+    const verifMd = fs.readFileSync(path.join(env.bloque, 'verificacion.md'), 'utf8');
+    assert.ok(
+      verifMd.includes(
+        '`pruebaCambiada` en `src/vieja.spec.ts:2`: HEAD 2: antes: expect(2).toBe(2); | ahora: expect(2).toEqual(2);',
+      ),
+    );
+    assert.ok(verifMd.includes('Una `pruebaCambiada` son líneas cambiadas o borradas'));
   });
 });
 
