@@ -366,13 +366,16 @@ borradas):
   uno. Agregar una prueba nueva al archivo no la produce; mover una prueba o
   cambiarle la sangría, sí. No sabe qué pruebas son ajustables: eso está en
   la instrucción y lo compara el verificador. Usa `git diff --no-index` sobre
-  dos copias temporales sin BOM ni CRLF; si esa comparación falla, la señal
+  dos copias temporales sin BOM ni CRLF. Toda prueba que existía y cambió se
+  compara o avisa: si no se puede comparar (git falla, o el archivo de
+  `HEAD` o el de hoy no se puede leer, pasa de 2 MB o es binario), la señal
   sale con `linea` en `null` y el motivo, y las demás señales siguen;
 - `configuracion`: un archivo de configuración de lint, pruebas, tipos o
   paquetes nuevo, cambiado o borrado.
 
 Se saltan los archivos de más de 2 MB y los que tienen un byte `\0` en sus
-primeros 8000 bytes. Lo que hace con ellas:
+primeros 8000 bytes (en una prueba que ya existía, con el aviso de
+`pruebaCambiada`). Lo que hace con ellas:
 
 - La lista va al final de `verificacion.md` y de cada
   `reverificacion-r<n>.md`, en `## Señales del script`, para que el
