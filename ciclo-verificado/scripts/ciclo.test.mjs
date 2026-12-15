@@ -44,7 +44,7 @@ import {
   resolverPollProcesosMs,
   starttimeDeStat,
   tickMsDeClkTck,
-  bootMsDesde,
+  bootMsDesdeUptime,
   inicioMsDesdeTicks,
   scriptObservadorUnix,
   auditarAccesosOpencode,
@@ -11865,15 +11865,27 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
   const dormirMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const resumen = (lista) => lista.map((p) => [p.pid, p.ppid, p.nombre, p.comando, p.inicioMs]);
 
-  function crearEntorno({ clkTck = '100', ticksPropios = 123456, conSelf = true } = {}) {
+  function crearEntorno({ clkTck = '100', ticksPropios = 123456, conSelf = true, conUptime = true, uptime, ahoraMs = TIME_ORIGIN_MS } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-observador-unix-'));
     const procRaiz = path.join(dir, 'proc');
     fs.mkdirSync(path.join(procRaiz, 'self'), { recursive: true });
     if (conSelf) fs.writeFileSync(path.join(procRaiz, 'self', 'stat'), statTexto(1, 'node', ticksPropios));
+    if (conUptime) {
+      let textoUptime = uptime;
+      if (textoUptime === undefined) {
+        const tickMs = tickMsDeClkTck(String(clkTck ?? ''));
+        const seg = tickMs !== null ? ((ticksPropios * tickMs) / 1000).toFixed(2) : '0.00';
+        textoUptime = `${seg} 0.00\n`;
+      }
+      fs.writeFileSync(path.join(procRaiz, 'uptime'), textoUptime);
+    }
+    const cfg = { procRaiz, ps: RUTA_PS_FALSO, clkTck };
+    if (ahoraMs !== 'omitir') cfg.ahoraMs = ahoraMs;
     const config = path.join(dir, 'config.json');
-    fs.writeFileSync(config, JSON.stringify({ procRaiz, ps: RUTA_PS_FALSO, clkTck, timeOriginMs: TIME_ORIGIN_MS }));
+    fs.writeFileSync(config, JSON.stringify(cfg));
     return {
       dir,
+      procRaiz,
       config,
       trigger: path.join(dir, 'disparo'),
       stat(pid, texto) {
@@ -11893,11 +11905,14 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
   }
 
   // Lanza el script como lo lanza resolverComandoObservadorProcesos en Unix.
-  function lanzarObservador(entorno, { pollMs = 150, sinVariable = false } = {}) {
+  function lanzarObservador(entorno, { pollMs = 150, sinVariable = false, precarga = null } = {}) {
     const env = { ...process.env };
     if (sinVariable) delete env.CICLO_OBSERVADOR_UNIX_PRUEBA;
     else env.CICLO_OBSERVADOR_UNIX_PRUEBA = entorno.config;
-    const child = spawn(process.execPath, ['-e', scriptObservadorUnix(), entorno.trigger, String(pollMs)], {
+    const args = precarga
+      ? ['-r', precarga, '-e', scriptObservadorUnix(), entorno.trigger, String(pollMs)]
+      : ['-e', scriptObservadorUnix(), entorno.trigger, String(pollMs)];
+    const child = spawn(process.execPath, args, {
       env,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -12043,9 +12058,9 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
   });
 
   test('bootMsDesde e inicioMsDesdeTicks dan los numeros calculados a mano', () => {
-    assert.equal(bootMsDesde(1_000_000, 500, 10), 995_000);
-    assert.equal(bootMsDesde(1_800_000_000_000, 123456, 10), 1_799_998_765_440);
-    assert.equal(bootMsDesde(1_800_000_000_000, 600000, 4), 1_799_997_600_000);
+    assert.equal(bootMsDesdeUptime(2_000_000_000_000, '12345.67 999.00\n'), 1_999_987_654_330);
+    assert.equal(bootMsDesdeUptime(1_800_000_000_000, '1234.56 0\n'), 1_799_998_765_440);
+    assert.equal(bootMsDesdeUptime(1_800_000_000_000, '2400.00 0\n'), 1_799_997_600_000);
     assert.equal(inicioMsDesdeTicks(0, 1000, 10), 1010);
     assert.equal(inicioMsDesdeTicks(200000, 1_799_998_765_440, 10), 1_800_000_765_450);
     assert.equal(inicioMsDesdeTicks(700000, 1_799_997_600_000, 4), 1_800_000_400_004);
@@ -12053,10 +12068,199 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
 
   test('el script incrusta el mismo texto de las funciones puras', () => {
     const script = scriptObservadorUnix();
-    for (const funcion of [starttimeDeStat, tickMsDeClkTck, bootMsDesde, inicioMsDesdeTicks]) {
+    for (const funcion of [starttimeDeStat, tickMsDeClkTck, bootMsDesdeUptime, inicioMsDesdeTicks]) {
       assert.ok(script.includes(funcion.toString()), funcion.name);
     }
   });
+
+  test('B5.1 C1: bootMsDesdeUptime acepta enteros y hasta dos decimales y rechaza textos invalidos', () => {
+    assert.equal(bootMsDesdeUptime(2_000_000_000_000, '12345.67 999.00\n'), 1_999_987_654_330);
+    assert.equal(bootMsDesdeUptime(1_000, '0.01 0'), 990);
+    assert.equal(bootMsDesdeUptime(5_000, '3 1'), 2_000);
+    assert.equal(bootMsDesdeUptime(5_000, '1.5 0'), 3_500);
+    assert.equal(bootMsDesdeUptime(10_000, '  2.00 0\n'), 8_000);
+    assert.equal(bootMsDesdeUptime(10_000, '2.00\t3'), 8_000);
+    assert.equal(bootMsDesdeUptime(1_000, '0.29 0'), 710);
+    for (const malo of ['', '   \n', 'abc', '-1.00 2', '1.234 5', '1.ab 0', '3. 1', '1e3 5', null, undefined, 123]) {
+      assert.equal(bootMsDesdeUptime(5_000, malo), null, `uptime ${JSON.stringify(malo)}`);
+    }
+  });
+
+  test('B5.1 C5: limites exactos de Number.isSafeInteger en starttimeDeStat y tickMsDeClkTck', () => {
+    assert.equal(starttimeDeStat(statTexto(7, 'x', '9007199254740991')), 9007199254740991);
+    assert.equal(starttimeDeStat(statTexto(7, 'x', '9007199254740992')), null);
+    assert.equal(tickMsDeClkTck('9007199254740991'), 1.1102230246251567e-13);
+    assert.equal(tickMsDeClkTck('9007199254740992'), null);
+  });
+
+  test('B5.1 C2: el reloj sale de /proc/uptime y Date.now una sola vez, ignorando /proc/self/stat', async () => {
+    await conEntorno(
+      { clkTck: '100', ticksPropios: 1, conSelf: true, uptime: '1234.56 0\n' },
+      async (entorno, lanzar) => {
+        const pid = 9_091_001;
+        entorno.stat(pid, statTexto(pid, 'node', 200000));
+        entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 5)]);
+        const obs = lanzar({ pollMs: 500 });
+        await obs.esperarPasadas(1);
+        fs.writeFileSync(path.join(entorno.procRaiz, 'uptime'), '9999.00 0\n');
+        await obs.esperarPasadas(2);
+        const res = await obs.finalizar();
+        assert.deepEqual(resumen(res.pasadas[0]), [[pid, 1, 'node', 'node a.js', 1_800_000_765_450]]);
+        assert.deepEqual(resumen(res.pasadas[1]), [[pid, 1, 'node', 'node a.js', 1_800_000_765_450]]);
+        assert.deepEqual(resumen(res.final), [[pid, 1, 'node', 'node a.js', 1_800_000_765_450]]);
+      },
+    );
+
+    await conEntorno(
+      { clkTck: '100', ticksPropios: 1, conSelf: true, uptime: '50.00 0\n', ahoraMs: 'omitir' },
+      async (entorno, lanzar) => {
+        const pid = 9_091_002;
+        entorno.stat(pid, statTexto(pid, 'node', 5000));
+        entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 99999)]);
+        const antes = Date.now();
+        const res = await correr(lanzar, { pasadas: 1 });
+        const despues = Date.now();
+        const p = res.final[0];
+        assert.ok(p.inicioMs >= antes && p.inicioMs <= despues + 10, `${antes} ${p.inicioMs} ${despues}`);
+      },
+    );
+  });
+
+  test('B5.1 C2: la hora se toma despues de leer /proc/uptime', async () => {
+    await conEntorno(
+      { clkTck: '100', uptime: '100.00 0\n', ahoraMs: 'omitir' },
+      async (entorno, lanzar) => {
+        const pid = 9_091_003;
+        entorno.stat(pid, statTexto(pid, 'node', 9999));
+        entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 99999)]);
+        const precarga = path.join(entorno.dir, 'precarga-orden.cjs');
+        fs.writeFileSync(
+          precarga,
+          [
+            "const fs = require('node:fs');",
+            'const origRead = fs.readFileSync;',
+            'const origNow = Date.now;',
+            'const t0 = origNow();',
+            'let salto = 0;',
+            'Date.now = () => 1_800_000_000_000 + salto + (origNow() - t0);',
+            'fs.readFileSync = function (ruta, ...resto) {',
+            "  if (typeof ruta === 'string' && ruta.endsWith('/uptime')) salto = 5000;",
+            '  return origRead.call(this, ruta, ...resto);',
+            '};',
+          ].join('\n'),
+        );
+        const obs = lanzar({ pollMs: 150, precarga });
+        await obs.esperarPasadas(1);
+        const res = await obs.finalizar();
+        const p = res.final[0];
+        assert.ok(p.inicioMs >= 1_800_000_005_000 && p.inicioMs < 1_800_000_009_000, `${p.inicioMs}`);
+      },
+    );
+  });
+
+  test('B5.1 C2: sin variable de prueba lee /proc/uptime y toma Date.now', async () => {
+    await conEntorno({ clkTck: '100' }, async (entorno, lanzar) => {
+      const precarga = path.join(entorno.dir, 'precarga-prod.cjs');
+      const lineaStat = statTexto(501, 'node', 5000);
+      const lineaPs = filaPs(501, 1, 'node', 'node a.js', 99999);
+      fs.writeFileSync(
+        precarga,
+        [
+          "const fs = require('node:fs');",
+          "const cp = require('node:child_process');",
+          'const origRead = fs.readFileSync;',
+          'const origExec = cp.execFileSync;',
+          'fs.readFileSync = function (ruta, ...resto) {',
+          "  if (ruta === '/proc/uptime') return '50.00 0\\n';",
+          `  if (ruta === '/proc/501/stat') return ${JSON.stringify(lineaStat)};`,
+          '  return origRead.call(this, ruta, ...resto);',
+          '};',
+          'cp.execFileSync = function (cmd, args, ...resto) {',
+          "  if (cmd === 'getconf' && args?.[0] === 'CLK_TCK') return '100\\n';",
+          `  if (cmd === 'ps') return ${JSON.stringify(lineaPs + '\n')};`,
+          '  return origExec.call(this, cmd, args, ...resto);',
+          '};',
+        ].join('\n'),
+      );
+      const antes = Date.now();
+      const obs = lanzar({ pollMs: 150, sinVariable: true, precarga });
+      await obs.esperarPasadas(1);
+      const res = await obs.finalizar();
+      const despues = Date.now();
+      assert.equal(res.final.length, 1);
+      const p = res.final[0];
+      assert.equal(p.pid, 501);
+      assert.ok(p.inicioMs >= antes && p.inicioMs <= despues + 10, `${antes} ${p.inicioMs} ${despues}`);
+    });
+  });
+
+  test('B5.1 C3: proceso nacido 40 ms antes de desde no se cierra y uno nacido 1 tick despues si', async () => {
+    await conEntorno(
+      { clkTck: '100', uptime: '1000.00 0\n', ahoraMs: 1_800_000_000_000 },
+      async (entorno, lanzar) => {
+        const antesPid = 9_092_001;
+        const despuesPid = 9_092_002;
+        const desdeMs = 1_800_000_000_000;
+        const hastaMs = 1_800_000_005_000;
+        entorno.stat(antesPid, statTexto(antesPid, 'node', 99996));
+        entorno.stat(despuesPid, statTexto(despuesPid, 'node', 100001));
+        entorno.salidaPs(1, [
+          filaPs(antesPid, 1, 'node', 'node C:/repo/antes.js', 0),
+          filaPs(despuesPid, 1, 'node', 'node C:/repo/despues.js', 0),
+        ]);
+        const res = await correr(lanzar, { pasadas: 1 });
+        const procAntes = res.final.find((p) => p.pid === antesPid);
+        const procDespues = res.final.find((p) => p.pid === despuesPid);
+        assert.equal(procAntes.inicioMs, 1_799_999_999_970);
+        assert.ok(procAntes.inicioMs < desdeMs);
+        assert.equal(procDespues.inicioMs, 1_800_000_000_020);
+        assert.ok(procDespues.inicioMs >= desdeMs);
+        const elegidos = elegirProcesosACerrar({
+          vistos: res.pasadas[0],
+          finales: res.final,
+          raizPid: RAIZ,
+          desdeMs,
+          hastaMs,
+          repo: 'C:/repo',
+        });
+        assert.deepEqual(
+          elegidos.map((p) => [p.pid, p.regla]),
+          [[despuesPid, 'huerfano']],
+        );
+      },
+    );
+  });
+
+  for (const [nombre, opciones] of [
+    ['sin /proc/uptime', { clkTck: '100', conUptime: false }],
+    ['con uptime ilegible', { clkTck: '100', uptime: 'basura 0\n' }],
+    ['con uptime negativo', { clkTck: '100', uptime: '-1.00 2\n' }],
+    ['con uptime de tres decimales', { clkTck: '100', uptime: '1.234 5\n' }],
+  ]) {
+    test(`B5.1 C4: ${nombre} usa etimes para todos los procesos`, async () => {
+      await conEntorno(opciones, async (entorno, lanzar) => {
+        const conStat = 9_093_001;
+        const sinStat = 9_093_002;
+        entorno.stat(conStat, statTexto(conStat, 'node', 200000));
+        entorno.salidaPs(1, [
+          filaPs(conStat, 1, 'node', 'node a.js', 5000),
+          filaPs(sinStat, 1, 'node', 'node b.js', 7000),
+        ]);
+        const antes = Date.now();
+        const res = await correr(lanzar, { pasadas: 2 });
+        const despues = Date.now();
+        for (const lista of [res.pasadas[0], res.pasadas[1], res.final]) {
+          assert.deepEqual(
+            lista.map((p) => p.pid),
+            [conStat, sinStat],
+          );
+          const [a, b] = lista;
+          assert.ok(a.inicioMs >= antes - 5_000_000 - 100 && a.inicioMs <= despues - 5_000_000 + 100, `${a.inicioMs}`);
+          assert.ok(b.inicioMs >= antes - 7_000_000 - 100 && b.inicioMs <= despues - 7_000_000 + 100, `${b.inicioMs}`);
+        }
+      });
+    });
+  }
 
   test('C1/C2/C7: CLK_TCK 100, inicioMs = bootMs + (starttime + 1) * tickMs y no cambia entre pasadas', async () => {
     await conEntorno({ clkTck: '100\n', ticksPropios: 123456 }, async (entorno, lanzar) => {
@@ -12230,7 +12434,7 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
   });
 
   const casosSinProc = [
-    ['sin self/stat', { clkTck: '100', conSelf: false }],
+    ['sin /proc/uptime', { clkTck: '100', conUptime: false }],
     ['getconf que falla', { clkTck: null }],
     ['CLK_TCK 0', { clkTck: '0' }],
     ['CLK_TCK -100', { clkTck: '-100' }],
@@ -12259,10 +12463,9 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
     });
   }
 
-  test('C6: un starttime ilegible en self/stat deja al observador en modo etimes', async () => {
-    await conEntorno({ clkTck: '100', conSelf: false }, async (entorno, lanzar) => {
+  test('C6: un uptime ilegible deja al observador en modo etimes', async () => {
+    await conEntorno({ clkTck: '100', uptime: 'basura\n' }, async (entorno, lanzar) => {
       const pid = 9_083_010;
-      fs.writeFileSync(path.join(path.dirname(entorno.config), 'proc', 'self', 'stat'), 'basura sin parentesis\n');
       entorno.stat(pid, statTexto(pid, 'node', 200000));
       entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 4000)]);
       const antes = Date.now();

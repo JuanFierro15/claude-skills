@@ -379,9 +379,18 @@ export function tickMsDeClkTck(texto) {
   return Number.isSafeInteger(n) && n > 0 ? 1000 / n : null;
 }
 
-/** Hora de arranque del equipo a partir de la hora de origen del propio proceso. */
-export function bootMsDesde(timeOriginMs, ticksPropios, tickMs) {
-  return timeOriginMs - ticksPropios * tickMs;
+/**
+ * Hora de arranque del equipo como cota superior a partir de `ahoraMs` (tomado
+ * despues de leer `/proc/uptime`) y del contenido de `/proc/uptime`, o null si
+ * el primer campo no es un numero no negativo con hasta dos decimales.
+ */
+export function bootMsDesdeUptime(ahoraMs, textoUptime) {
+  if (typeof textoUptime !== 'string') return null;
+  const primero = textoUptime.trim().split(/\s+/)[0];
+  if (!/^\d+(\.\d{1,2})?$/.test(primero)) return null;
+  const [enteros, decimales = ''] = primero.split('.');
+  const centesimas = Number(enteros) * 100 + Number(decimales.padEnd(2, '0'));
+  return ahoraMs - centesimas * 10;
 }
 
 /** Hora de inicio de un proceso: el final de su tick, nunca antes de nacer. */
@@ -396,7 +405,7 @@ const trigger = process.argv[1];
 const pollMs = Number(process.argv[2]);
 ${starttimeDeStat.toString()}
 ${tickMsDeClkTck.toString()}
-${bootMsDesde.toString()}
+${bootMsDesdeUptime.toString()}
 ${inicioMsDesdeTicks.toString()}
 const prueba = process.env.CICLO_OBSERVADOR_UNIX_PRUEBA
   ? JSON.parse(fs.readFileSync(process.env.CICLO_OBSERVADOR_UNIX_PRUEBA, 'utf8'))
@@ -410,8 +419,10 @@ function ejecutarPs() {
 }
 function resolverReloj() {
   try {
-    const ticksPropios = starttimeDeStat(fs.readFileSync(procRaiz + '/self/stat', 'utf8'));
-    if (ticksPropios === null) return null;
+    const textoUptime = fs.readFileSync(procRaiz + '/uptime', 'utf8');
+    const ahoraMs = prueba && typeof prueba.ahoraMs === 'number' ? prueba.ahoraMs : Date.now();
+    const bootMs = bootMsDesdeUptime(ahoraMs, textoUptime);
+    if (bootMs === null) return null;
     let textoTck;
     if (prueba) {
       textoTck = String(prueba.clkTck);
@@ -420,8 +431,7 @@ function resolverReloj() {
     }
     const tickMs = tickMsDeClkTck(textoTck);
     if (tickMs === null) return null;
-    const origen = prueba && typeof prueba.timeOriginMs === 'number' ? prueba.timeOriginMs : performance.timeOrigin;
-    return { tickMs, bootMs: bootMsDesde(origen, ticksPropios, tickMs) };
+    return { tickMs, bootMs };
   } catch {
     return null;
   }

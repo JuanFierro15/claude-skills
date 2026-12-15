@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import {
   starttimeDeStat,
   tickMsDeClkTck,
-  bootMsDesde,
+  bootMsDesdeUptime,
   inicioMsDesdeTicks,
   scriptObservadorUnix,
   elegirProcesosACerrar,
@@ -22,13 +22,17 @@ const PS_FALSO = fileURLToPath(new URL('../pruebas/ps-falso.mjs', import.meta.ur
 const CAMPOS = 'S 1 1 1 0 -1 4194560 0 0 0 0 1 2 0 0 20 0 1 0';
 const stat = (pid, comm, st) => `${pid} (${comm}) ${CAMPOS} ${st} 1000 200\n`;
 
-function entorno({ clkTck = '100', self = stat(1, 'node', 1000), timeOriginMs = 2_000_000_000_000 } = {}) {
+function entorno({ clkTck = '100', self = stat(1, 'node', 1000), ahoraMs = 2_000_000_000_000 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verif-etimes-unix-'));
   const proc = path.join(dir, 'proc');
   fs.mkdirSync(path.join(proc, 'self'), { recursive: true });
   if (self !== null) fs.writeFileSync(path.join(proc, 'self', 'stat'), self);
+  const ticksSelf = self !== null ? starttimeDeStat(self) : null;
+  const tickMs = tickMsDeClkTck(String(clkTck ?? ''));
+  const segUptime = ticksSelf !== null && tickMs !== null ? ((ticksSelf * tickMs) / 1000).toFixed(2) : '0.00';
+  fs.writeFileSync(path.join(proc, 'uptime'), `${segUptime} 0.00\n`);
   const cfg = { procRaiz: proc, ps: PS_FALSO, clkTck };
-  if (timeOriginMs !== 'omitir') cfg.timeOriginMs = timeOriginMs;
+  if (ahoraMs !== 'omitir') cfg.ahoraMs = ahoraMs;
   const config = path.join(dir, 'config.json');
   fs.writeFileSync(config, JSON.stringify(cfg));
   return {
@@ -131,8 +135,8 @@ describe('Verificador etimes-unix: funciones puras', () => {
   });
 
   test('formulas con numeros escritos a mano', () => {
-    // CLK_TCK 100: tick 10 ms; self 1000 ticks; origen 2e12 -> boot 2e12 - 10000.
-    assert.equal(bootMsDesde(2_000_000_000_000, 1000, 10), 1_999_999_990_000);
+    // CLK_TCK 100: tick 10 ms; uptime 10.00 s; ahora 2e12 -> boot 2e12 - 10000.
+    assert.equal(bootMsDesdeUptime(2_000_000_000_000, '10.00 5.00\n'), 1_999_999_990_000);
     // starttime 1500 -> 1_999_999_990_000 + 1501 * 10
     assert.equal(inicioMsDesdeTicks(1500, 1_999_999_990_000, 10), 2_000_000_005_010);
   });
@@ -213,8 +217,8 @@ describe('Verificador etimes-unix: script entero', () => {
     });
   });
 
-  test('sin timeOriginMs usa performance.timeOrigin del observador', async () => {
-    await con({ timeOriginMs: 'omitir', self: stat(1, 'node', 5000) }, async (e) => {
+  test('sin ahoraMs usa Date.now del observador', async () => {
+    await con({ ahoraMs: 'omitir', self: stat(1, 'node', 5000) }, async (e) => {
       e.stat(501, stat(501, 'node', 5000));
       e.ps(1, ['501 1 node a 99999']);
       const antes = Date.now();

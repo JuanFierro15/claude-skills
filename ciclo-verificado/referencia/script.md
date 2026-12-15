@@ -113,15 +113,18 @@ Claude.
    (`starttime`, en ticks desde el arranque):
    `inicioMs = bootMs + (starttime + 1) * tickMs`, con
    `tickMs = 1000 / CLK_TCK` (`getconf CLK_TCK`) y
-   `bootMs = performance.timeOrigin - ticksPropios * tickMs`, calculado una
-   sola vez por observador con sus propios ticks (`/proc/self/stat`). El
-   `+ 1` y `timeOrigin` dejan la hora en o después del nacimiento real, así
-   que un padre no queda "visto vivo" cuando nació el hijo si no lo estaba,
-   y el mismo proceso tiene el mismo `inicioMs` en todas las pasadas. Si al
-   arrancar falta `/proc/self/stat` o `getconf` falla, ese observador usa
-   `ps -o etimes` (segundos enteros) en todas sus pasadas, y si el `stat` de
-   un PID no se puede leer en una pasada, ese proceso no entra en esa lista:
-   un observador nunca mezcla las dos fuentes.
+   `bootMs = ahoraMs - uptimeMs`, calculado una sola vez por observador
+   leyendo `/proc/uptime` (primer campo, en segundos con dos decimales) y
+   tomando `ahoraMs = Date.now()` después de leer el archivo. El `+ 1` en
+   `inicioMs` y el truncado de `/proc/uptime` dejan la hora con hasta 2
+   ticks de error (unos 20 ms con `CLK_TCK` 100) y siempre en o después del
+   nacimiento real, así que un padre no queda "visto vivo" cuando nació el
+   hijo si no lo estaba, y el mismo proceso tiene el mismo `inicioMs` en
+   todas las pasadas. Si al arrancar falta `/proc/uptime` (o no se puede
+   leer) o `getconf` falla, ese observador usa `ps -o etimes` (segundos
+   enteros) en todas sus pasadas, y si el `stat` de un PID no se puede leer
+   en una pasada, ese proceso no entra en esa lista: un observador nunca
+   mezcla las dos fuentes.
 
    Límites: en macOS, sin `/proc`, sigue `etimes`, así que un PID
    reutilizado dentro del mismo segundo todavía puede enlazar un proceso
@@ -129,7 +132,10 @@ Claude.
    la issue #40). En Linux, el `ppid`, el nombre y el comando salen de `ps`
    y la hora de `/proc`: si un PID muere y se reutiliza entre las dos
    lecturas (milisegundos), el proceso nuevo podría quedar con el `ppid` del
-   viejo. Linux asigna los PID en orden, así que no se controla.
+   viejo. Linux asigna los PID en orden, así que no se controla. El reloj se
+   calcula una sola vez, así que si el reloj de pared salta durante el turno
+   (NTP, suspensión), las horas de inicio quedan corridas en ese salto
+   respecto de `Date.now()`.
 
    Además audita los turnos de OpenCode (por sus eventos), los de Claude
    Code (por su historial de sesión en
@@ -474,9 +480,9 @@ prueba final y los ids de conversación:
     (`CICLO_PROCESOS_CMD` apuntando a un `.mjs`) y `CICLO_POLL_PROCESOS_MS`.
   - El observador de Unix se prueba en Windows con
     `CICLO_OBSERVADOR_UNIX_PRUEBA`: la ruta a un JSON con `procRaiz` (un
-    `/proc` falso), `ps` (un `.mjs` que hace de `ps`, como
+    `/proc` falso con `uptime`), `ps` (un `.mjs` que hace de `ps`, como
     `scripts/pruebas/ps-falso.mjs`), `clkTck` (la salida de `getconf`, o
-    `null` para que falle) y `timeOriginMs` (opcional). Sin la variable, el
+    `null` para que falle) y `ahoraMs` (opcional). Sin la variable, el
     script usa `/proc`, `ps` y `getconf` reales.
 
   El ayudante `ejecutarCiclo` de `ciclo.test.mjs` ya pone los dos; una
