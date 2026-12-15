@@ -44,18 +44,20 @@ alcanza, el script usa el respaldo.
 El revisor se elige con el procedimiento de `~/.claude/referencias/revision-pr.md`
 (regla 4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global): de la
 lista Neon `medium`, Carbon `high`, Sonnet `high` y Opus `high` se tacha
-todo modelo que implementó o verificó algún bloque del PR, y revisa el
-primero que queda (los dos primeros en un PR de contratos o seguridad). Lo
+todo modelo que implementó o verificó algún bloque del PR, Sonnet en los
+de contratos o seguridad y el que no tenga cuota, y revisa el primero que
+queda (los dos primeros en un PR de contratos o seguridad). Lo
 que cuenta es el modelo, no la familia (decisión de Juan).
 
 En el par sin NaN eso da:
 
 - Bloques de Hydrogen: revisa Neon; en contratos o seguridad, Neon y Carbon.
 - Algún bloque de Neon: revisa Carbon; en contratos o seguridad, Carbon y
-  Opus.
+  Opus (solo Carbon, y la fusión espera a Juan, si Opus implementó o
+  verificó algún bloque).
 - Sin cuota de Gemini: revisa Opus, salvo que haya implementado o
   verificado algún bloque (respaldo o escalón). Si no queda nadie, o el PR
-  es de contratos o seguridad, espera a que se renueve la cuota.
+  es de contratos o seguridad, espera a que se renueve la cuota de Gemini.
 
 Sin NaN, el revisor de Gemini sale de la reserva que el presupuesto diario
 deja para revisar PR (`reservaRevision`).
