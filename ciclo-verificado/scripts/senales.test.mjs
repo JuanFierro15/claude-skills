@@ -250,7 +250,7 @@ test('C4: una linea borrada se marca aunque reaparezca en una prueba nueva', (t)
   ]);
 });
 
-test('C5: archivo nuevo, no prueba, borrado, binario, grande o solo fin de linea/BOM no dan pruebaCambiada', (t) => {
+test('C5: archivo nuevo, no prueba, borrado o solo fin de linea/BOM no dan pruebaCambiada', (t) => {
   const repo = crearRepo(t);
   escribir(repo, 'src/codigo.ts', 'export const a = 1;\n');
   escribir(repo, 'tests/borrado.spec.ts', "test('b', () => {});\n");
@@ -275,7 +275,19 @@ test('C5: archivo nuevo, no prueba, borrado, binario, grande o solo fin de linea
   escribir(repo, 'tests/grande.spec.ts', 'const a = 2;\n');
 
   assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/binario.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de HEAD pasa de 2 MB o es binario',
+    },
     { tipo: 'pruebaBorrada', archivo: 'tests/borrado.spec.ts', linea: null, detalle: 'borrado' },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/grande.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de HEAD pasa de 2 MB o es binario',
+    },
   ]);
 });
 
@@ -612,4 +624,328 @@ test('C10: formatearSenalesMd agrega el parrafo solo con pruebaCambiada y cambia
       '',
     ].join('\n'),
   );
+});
+
+test('C1-correccion: una prueba vieja que no se puede leer o comparar avisa con linea null y las demas senales siguen', (t) => {
+  const repo = crearRepo(t);
+  const dosMb = 2 * 1024 * 1024;
+  const colaJusto = 'z'.repeat(dosMb - Buffer.byteLength('const a = 1;\n'));
+
+  escribir(repo, 'tests/ambos-binario.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'tests/hoy-binario.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'tests/hoy-grande.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'tests/hoy-binario-foco.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'tests/head-binario.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'tests/head-grande.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'tests/head-binario-foco.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'tests/justo.spec.ts', `const a = 1;\n${colaJusto}`);
+  escribir(repo, 'tests/lectura.spec.ts', 'expect(1).toBe(1);\n');
+  escribir(repo, 'src/hoy-binario.ts', 'export const a = 1;\n');
+  escribir(repo, 'src/hoy-grande.ts', 'export const a = 1;\n');
+  escribir(repo, 'src/head-binario.ts', 'export const a = 1;\n');
+  escribir(repo, 'src/head-grande.ts', 'export const a = 1;\n');
+  escribir(repo, 'src/lectura.ts', 'export const a = 1;\n');
+
+  fs.writeFileSync(path.join(repo, 'tests/ambos-binario.spec.ts'), Buffer.from('expect(1).toBe(1);\n\u0000x\n'));
+  fs.writeFileSync(path.join(repo, 'tests/head-binario.spec.ts'), Buffer.from('expect(1).toBe(1);\n\u0000x\n'));
+  fs.writeFileSync(path.join(repo, 'tests/head-grande.spec.ts'), Buffer.alloc(dosMb + 1, 120));
+  fs.writeFileSync(path.join(repo, 'tests/head-binario-foco.spec.ts'), Buffer.from('viejo\n\u0000\n'));
+  fs.writeFileSync(path.join(repo, 'src/head-binario.ts'), Buffer.from('export const a = 1;\n\u0000x\n'));
+  fs.writeFileSync(path.join(repo, 'src/head-grande.ts'), Buffer.alloc(dosMb + 1, 120));
+  confirmar(repo);
+
+  fs.writeFileSync(path.join(repo, 'tests/ambos-binario.spec.ts'), Buffer.from('expect(1).toBe(2);\n\u0000y\n'));
+  fs.writeFileSync(
+    path.join(repo, 'tests/hoy-binario.spec.ts'),
+    Buffer.concat([Buffer.from('expect(1).toBe(2);\n'), Buffer.from([0]), Buffer.from('x\n')]),
+  );
+  escribir(repo, 'tests/hoy-grande.spec.ts', `expect(1).toBe(2);\n${'z'.repeat(dosMb)}`);
+  fs.writeFileSync(
+    path.join(repo, 'tests/hoy-binario-foco.spec.ts'),
+    Buffer.concat([Buffer.from(`${FIT}\n`), Buffer.from([0])]),
+  );
+  escribir(repo, 'tests/head-binario.spec.ts', 'expect(1).toBe(2);\n');
+  escribir(repo, 'tests/head-grande.spec.ts', 'expect(1).toBe(2);\n');
+  escribir(repo, 'tests/head-binario-foco.spec.ts', `${FIT}\n`);
+  escribir(repo, 'tests/justo.spec.ts', `const a = 2;\n${colaJusto}`);
+  escribir(repo, 'tests/lectura.spec.ts', 'expect(1).toBe(2);\n');
+  escribir(repo, 'src/hoy-binario.ts', `export const a = 2;\n${'\u0000'}`);
+  escribir(repo, 'src/hoy-grande.ts', `export const a = 2;\n${'z'.repeat(dosMb)}`);
+  escribir(repo, 'src/head-binario.ts', 'export const a = 2;\n');
+  escribir(repo, 'src/head-grande.ts', 'export const a = 2;\n');
+  escribir(repo, 'src/lectura.ts', 'export const a = 2;\n');
+  fs.writeFileSync(
+    path.join(repo, 'tests/nueva-binaria.spec.ts'),
+    Buffer.concat([Buffer.from('expect(1).toBe(1);\n'), Buffer.from([0])]),
+  );
+  escribir(repo, 'tests/nueva-grande.spec.ts', `expect(1).toBe(1);\n${'z'.repeat(dosMb)}`);
+  escribir(repo, 'tests/nueva-lectura.spec.ts', 'expect(1).toBe(1);\n');
+
+  const lecturaFallida = new Set([
+    path.join(repo, 'tests/lectura.spec.ts'),
+    path.join(repo, 'tests/nueva-lectura.spec.ts'),
+    path.join(repo, 'src/lectura.ts'),
+  ]);
+  const leidas = new Map();
+  const leerOriginal = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (ruta, ...args) {
+    if (typeof ruta === 'string' && lecturaFallida.has(ruta)) {
+      const veces = (leidas.get(ruta) ?? 0) + 1;
+      leidas.set(ruta, veces);
+      if (veces >= 2) throw new Error('permiso denegado');
+    }
+    return leerOriginal.call(fs, ruta, ...args);
+  });
+
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/ambos-binario.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de hoy pasa de 2 MB o es binario',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/head-binario-foco.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de HEAD pasa de 2 MB o es binario',
+    },
+    { tipo: 'foco', archivo: 'tests/head-binario-foco.spec.ts', linea: 1, detalle: FIT },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/head-binario.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de HEAD pasa de 2 MB o es binario',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/head-grande.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de HEAD pasa de 2 MB o es binario',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/hoy-binario-foco.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de hoy pasa de 2 MB o es binario',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/hoy-binario.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de hoy pasa de 2 MB o es binario',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/hoy-grande.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de hoy pasa de 2 MB o es binario',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/justo.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 2;',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/lectura.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: permiso denegado',
+    },
+  ]);
+});
+
+test('C2-correccion: GIT_DIFF_OPTS no cambia el resultado ni se modifica process.env', (t) => {
+  const repo = crearRepo(t);
+  escribir(
+    repo,
+    'tests/opciones.spec.ts',
+    ['const a = 1;', 'const b = 2;', 'const c = 3;', 'const d = 4;', 'const e = 5;', ''].join('\n'),
+  );
+  escribir(repo, 'tests/agregada.spec.ts', 'const base = 1;\n');
+  confirmar(repo);
+
+  escribir(
+    repo,
+    'tests/opciones.spec.ts',
+    ['const a = 1;', 'const b = 2;', 'const c = 30;', 'const d = 4;', 'const e = 5;', ''].join('\n'),
+  );
+  escribir(
+    repo,
+    'tests/agregada.spec.ts',
+    ["const base = 1;", "test('nueva', () => {", '  expect(9).toBe(9);', '});', ''].join('\n'),
+  );
+
+  const esperadas = [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/opciones.spec.ts',
+      linea: 3,
+      detalle: 'HEAD 3: antes: const c = 3; | ahora: const c = 30;',
+    },
+  ];
+
+  guardarVariables(t, ['GIT_DIFF_OPTS']);
+  process.env.GIT_DIFF_OPTS = '-u3';
+  assert.deepEqual(detectar(repo), esperadas);
+  assert.equal(process.env.GIT_DIFF_OPTS, '-u3');
+
+  process.env.GIT_DIFF_OPTS = '--unified=5';
+  assert.deepEqual(detectar(repo), esperadas);
+  assert.equal(process.env.GIT_DIFF_OPTS, '--unified=5');
+});
+
+test('C3-correccion: diff.indentHeuristic en false o true da el mismo resultado', (t) => {
+  const repo = crearRepo(t);
+  escribir(
+    repo,
+    'tests/sangria.spec.ts',
+    ['beforeEach(() => {', '  a();', '});', 'beforeEach(() => {', '  b();', '});', ''].join('\n'),
+  );
+  confirmar(repo);
+
+  escribir(repo, 'tests/sangria.spec.ts', ['beforeEach(() => {', '  b();', '});', ''].join('\n'));
+
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'senales-indent-'));
+  t.after(() => {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  });
+  const configGlobal = path.join(raiz, 'gitconfig');
+  guardarVariables(t, ['GIT_CONFIG_GLOBAL']);
+  process.env.GIT_CONFIG_GLOBAL = configGlobal;
+
+  const esperadas = [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/sangria.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1-3: antes: beforeEach(() => { / a(); / }); | ahora: (nada en ese lugar)',
+    },
+  ];
+
+  fs.writeFileSync(configGlobal, '[diff]\n\tindentHeuristic = false\n');
+  assert.deepEqual(detectar(repo), esperadas);
+
+  fs.writeFileSync(configGlobal, '[diff]\n\tindentHeuristic = true\n');
+  assert.deepEqual(detectar(repo), esperadas);
+});
+
+test('C4-correccion: una linea agregada con separador seguido de falso encabezado no da senal y los grupos se leen todos', (t) => {
+  const repo = crearRepo(t);
+  escribir(repo, 'tests/encabezados.spec.ts', 'const base = 1;\n');
+  escribir(
+    repo,
+    'tests/varios.spec.ts',
+    ['const a = 1;', 'const b = 2;', 'const c = 3;', 'const d = 4;', 'const e = 5;', 'const f = 6;', 'const g = 7;', 'const h = 8;', ''].join('\n'),
+  );
+  confirmar(repo);
+
+  escribir(
+    repo,
+    'tests/encabezados.spec.ts',
+    [
+      'const base = 1;',
+      '// x\r@@ -1,1 +1,1 @@',
+      '// x\u2028@@ -1,1 +1,1 @@',
+      '// x\u2029@@ -1,1 +1,1 @@',
+      '',
+    ].join('\n'),
+  );
+  escribir(
+    repo,
+    'tests/varios.spec.ts',
+    ['const a = 10;', 'const b = 2;', 'const c = 3;', 'const d = 4;', 'const e = 5;', 'const f = 6;', 'const g = 70;', 'const h = 8;', ''].join('\n'),
+  );
+
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/varios.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 10;',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/varios.spec.ts',
+      linea: 7,
+      detalle: 'HEAD 7: antes: const g = 7; | ahora: const g = 70;',
+    },
+  ]);
+});
+
+test('C5-correccion: si falla la limpieza temporal las senales salen igual y git conserva su error', (t) => {
+  const repo = crearRepo(t);
+  escribir(repo, 'tests/limpieza.spec.ts', 'const a = 1;\n');
+  confirmar(repo);
+  escribir(repo, 'tests/limpieza.spec.ts', 'const a = 2;\n');
+
+  const borrarOriginal = fs.rmSync;
+  const carpetasFallidas = [];
+  t.mock.method(fs, 'rmSync', function (ruta, ...args) {
+    if (typeof ruta === 'string' && path.basename(ruta).startsWith('senales-diff-')) {
+      carpetasFallidas.push(ruta);
+      const err = new Error('EBUSY: recurso ocupado');
+      err.code = 'EBUSY';
+      throw err;
+    }
+    return borrarOriginal.call(fs, ruta, ...args);
+  });
+  t.after(() => {
+    for (const carpeta of carpetasFallidas) borrarOriginal(carpeta, { recursive: true, force: true });
+  });
+
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/limpieza.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 2;',
+    },
+  ]);
+  assert.throws(
+    () =>
+      compararLineasConHead(['a'], ['b'], () => ({
+        error: new Error('git no arranca'),
+        status: null,
+        stdout: Buffer.alloc(0),
+      })),
+    /git no arranca/,
+  );
+  assert.ok(carpetasFallidas.length >= 2);
+});
+
+test('C6-correccion: si el recorte iguala antes y ahora el detalle lo aclara', (t) => {
+  const repo = crearRepo(t);
+  const cola = 'x'.repeat(210);
+  escribir(repo, 'tests/sangria.spec.ts', 'const a = 1;\n');
+  escribir(repo, 'tests/corte.spec.ts', `${cola}uno\n`);
+  escribir(repo, 'tests/distinto.spec.ts', 'const a = 1;\n');
+  confirmar(repo);
+
+  escribir(repo, 'tests/sangria.spec.ts', '  const a = 1;\n');
+  escribir(repo, 'tests/corte.spec.ts', `${cola}dos\n`);
+  escribir(repo, 'tests/distinto.spec.ts', 'const a = 2;\n');
+
+  const recorte = `${'x'.repeat(200)}...`;
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/corte.spec.ts',
+      linea: 1,
+      detalle: `HEAD 1: antes: ${recorte} | ahora: ${recorte} (el recorte no muestra la diferencia)`,
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/distinto.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 2;',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/sangria.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 1; (el recorte no muestra la diferencia)',
+    },
+  ]);
 });

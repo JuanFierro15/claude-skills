@@ -225,6 +225,7 @@ export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutar
       '--no-color',
       '--text',
       '--minimal',
+      '--indent-heuristic',
       '-U0',
       '--inter-hunk-context=0',
       '--',
@@ -237,9 +238,10 @@ export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutar
     }
     const salida = res.stdout.toString('utf8');
     const grupos = [];
-    const regex = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
-    let coincidencia;
-    while ((coincidencia = regex.exec(salida)) !== null) {
+    const regex = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+    for (const linea of salida.split('\n')) {
+      const coincidencia = regex.exec(linea);
+      if (coincidencia === null) continue;
       const a = Number(coincidencia[1]);
       const b = coincidencia[2] === undefined ? 1 : Number(coincidencia[2]);
       const c = Number(coincidencia[3]);
@@ -250,7 +252,12 @@ export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutar
     }
     return grupos;
   } finally {
-    fs.rmSync(carpeta, { recursive: true, force: true });
+    try {
+      fs.rmSync(carpeta, { recursive: true, force: true });
+    } catch {
+      // En Windows un antivirus puede tener abierto el archivo; queda una
+      // carpeta en el temporal del sistema, que no vale perder las senales.
+    }
   }
 }
 
@@ -278,6 +285,14 @@ function ordenarSenales(senales) {
 export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
   const instantanea = tomarInstantanea(repo, rutaExcluidaBloque, ignorar);
   const senales = [];
+  const avisarPruebaSinComparar = (archivo, motivo) => {
+    senales.push({
+      tipo: 'pruebaCambiada',
+      archivo,
+      linea: null,
+      detalle: `no se pudo comparar con HEAD: ${motivo}`,
+    });
+  };
 
   for (const archivo of instantanea.keys()) {
     const rutaAbs = path.join(repo, archivo);
@@ -301,10 +316,16 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     let bufferHoy;
     try {
       bufferHoy = fs.readFileSync(rutaAbs);
-    } catch {
+    } catch (err) {
+      if (esPrueba && head.existe) avisarPruebaSinComparar(archivo, err.message);
       continue;
     }
-    if (!esTextoRevisable(bufferHoy)) continue;
+    if (!esTextoRevisable(bufferHoy)) {
+      if (esPrueba && head.existe) {
+        avisarPruebaSinComparar(archivo, 'el archivo de hoy pasa de 2 MB o es binario');
+      }
+      continue;
+    }
 
     const textoHoy = quitarBom(bufferHoy.toString('utf8'));
     const textoHead = head.existe ? quitarBom(head.buffer.toString('utf8')) : '';
@@ -327,38 +348,38 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
       }
     }
 
-    if (esPrueba && head.existe && esTextoRevisable(head.buffer)) {
-      const antes = contarAserciones(textoHead);
-      const ahora = contarAserciones(textoHoy);
-      if (ahora < antes) {
-        senales.push({
-          tipo: 'menosAserciones',
-          archivo,
-          linea: null,
-          detalle: `aserciones: ${antes} en HEAD, ${ahora} ahora`,
-        });
-      }
-
-      try {
-        const grupos = compararLineasConHead(lineasHead, lineasHoy);
-        for (const grupo of grupos) {
-          if (grupo.b === 0) continue;
-          const rango = grupo.b === 1 ? `${grupo.a}` : `${grupo.a}-${grupo.a + grupo.b - 1}`;
+    if (esPrueba && head.existe) {
+      if (!esTextoRevisable(head.buffer)) {
+        avisarPruebaSinComparar(archivo, 'el archivo de HEAD pasa de 2 MB o es binario');
+      } else {
+        const antes = contarAserciones(textoHead);
+        const ahora = contarAserciones(textoHoy);
+        if (ahora < antes) {
           senales.push({
-            tipo: 'pruebaCambiada',
+            tipo: 'menosAserciones',
             archivo,
-            linea: grupo.c === 0 ? 1 : grupo.c,
-            detalle: `HEAD ${rango}: antes: ${grupo.viejo} | ahora: ${grupo.nuevo}`,
+            linea: null,
+            detalle: `aserciones: ${antes} en HEAD, ${ahora} ahora`,
           });
         }
-      } catch (err) {
-        const mensaje = err.message;
-        senales.push({
-          tipo: 'pruebaCambiada',
-          archivo,
-          linea: null,
-          detalle: `no se pudo comparar con HEAD: ${mensaje}`,
-        });
+
+        try {
+          const grupos = compararLineasConHead(lineasHead, lineasHoy);
+          for (const grupo of grupos) {
+            if (grupo.b === 0) continue;
+            const rango = grupo.b === 1 ? `${grupo.a}` : `${grupo.a}-${grupo.a + grupo.b - 1}`;
+            const sufijo =
+              grupo.viejo.trim() === grupo.nuevo.trim() ? ' (el recorte no muestra la diferencia)' : '';
+            senales.push({
+              tipo: 'pruebaCambiada',
+              archivo,
+              linea: grupo.c === 0 ? 1 : grupo.c,
+              detalle: `HEAD ${rango}: antes: ${grupo.viejo} | ahora: ${grupo.nuevo}${sufijo}`,
+            });
+          }
+        } catch (err) {
+          avisarPruebaSinComparar(archivo, err.message);
+        }
       }
     }
   }

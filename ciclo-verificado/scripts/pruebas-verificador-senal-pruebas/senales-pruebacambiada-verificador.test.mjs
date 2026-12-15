@@ -249,7 +249,19 @@ test('V-C5: binario y grande en HEAD, CRLF/LF y BOM en ambas direcciones no dan 
   escribir(repo, 'tests/grandeHead.spec.ts', 'const a = 2;\n');
 
   assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/binarioHead.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de HEAD pasa de 2 MB o es binario',
+    },
     { tipo: 'pruebaBorrada', archivo: 'tests/borrado2.spec.ts', linea: null, detalle: 'borrado' },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/grandeHead.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: el archivo de HEAD pasa de 2 MB o es binario',
+    },
   ]);
 });
 
@@ -379,7 +391,7 @@ test('V-C7: el mensaje del error es el de git que no arranca, sin codigo o con c
         status: null,
         stdout: Buffer.alloc(0),
       })),
-    /no se pudo|git no arranca/,
+    /git no arranca/,
   );
   assert.throws(
     () => compararLineasConHead(['a'], ['b'], () => ({ status: null, stdout: Buffer.alloc(0) })),
@@ -502,7 +514,7 @@ test('V-C10: sin pruebaCambiada no va el parrafo; vacio nombra las lineas cambia
   const lineas = conCambiada.split('\n');
   const indiceParrafo = lineas.findIndex((linea) => linea.startsWith('Una `pruebaCambiada`'));
   assert.equal(lineas[indiceParrafo - 1], '');
-  assert.equal(lineas[indiceParrafo + 2].startsWith('- `pruebaBorrada`'), true);;
+  assert.equal(lineas[indiceParrafo + 2].startsWith('- `pruebaBorrada`'), true);
 
   const vacio = formatearSenalesMd([]);
   assert.ok(

@@ -160,12 +160,7 @@ test('C2-verificador: falsas alarmas, limite exacto de 2 MB y binario con \\0 de
   );
 
   // Repetir la revision da lo mismo: el detector no acumula estado.
-  assert.deepEqual(
-    detectar(repo, { bloque: 'bloque', ignorar: ['tests/saltado.spec.ts'] }).filter(
-      (senal) => senal.tipo !== 'pruebaCambiada',
-    ),
-    senales.filter((senal) => senal.tipo !== 'pruebaCambiada'),
-  );
+  assert.deepEqual(detectar(repo, { bloque: 'bloque', ignorar: ['tests/saltado.spec.ts'] }), senales);
 });
 
 test('C3-verificador: foco en linea 2 y en la ultima de un archivo nuevo, null primero en el mismo archivo', (t) => {
