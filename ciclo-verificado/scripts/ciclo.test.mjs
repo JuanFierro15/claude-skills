@@ -11963,3 +11963,142 @@ describe('auditoria de los turnos de agy en el ciclo', () => {
   });
 });
 
+
+describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
+  const REPO = 'C:/repo/proyecto';
+  const BLOQUE = 'C:/bloques/b1';
+  const TEMPORAL = 'C:/Temp';
+  const ALCANCE = { repo: REPO, bloqueDir: BLOQUE, temporales: [TEMPORAL] };
+  const evento = (command) => eventoHerramienta('s', 'bash', { command, workdir: REPO });
+  const accesos = (command) => auditarAccesosOpencode([evento(command)], ALCANCE);
+  const unicoFuera = (command) => {
+    const lista = accesos(command);
+    assert.deepEqual(lista.map((acceso) => acceso.clase), ['fuera'], command);
+  };
+  const ningunoFuera = (command) => {
+    assert.deepEqual(accesos(command), [], command);
+  };
+  // Los comandos van como texto literal entero: la prueba diferencial
+  // (`pruebas-verificador-auditoria-sin-tachado`) extrae los literales de este
+  // archivo.
+
+  test('caso 1: el nombre de la terminal partido con comillas o \\ se informa si el lector no puede leer', () => {
+    unicoFuera('bas"h" -c \\\n  "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bas\\h -c \\\n  "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bas\\\nh -c "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('"b"ash -c \\\n  "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bas\\\r\nh -c "cp --target-directory=C:/otra a.txt"');
+  });
+
+  test('caso 1: un nombre partido que no es de terminal no se informa', () => {
+    ningunoFuera('ba"s"x -c \\\n  "cp --target-directory=C:/otra a.txt"');
+    ningunoFuera('ba\\sx -c \\\n  "cp --target-directory=C:/otra a.txt"');
+  });
+
+  test('caso 2: un descriptor {nombre} delante del operador no esconde la cadena interna', () => {
+    unicoFuera('bash -c {fd}>/dev/null "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c {fd}>>/dev/null "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c {fd}</dev/null "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c {fd}>&- "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c {_f1}>/dev/null "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c "ls"; bash -c {fd}>/dev/null "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c "ls" && (bash -c {fd}>/dev/null "cp --target-directory=C:/otra a.txt")');
+    ningunoFuera('bash -c {fd}>/dev/null "ls"');
+  });
+
+  test('caso 2: las formas que no son un descriptor {nombre} se leen como siempre', () => {
+    for (const command of [
+      'bash -c {1x}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {f d}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd} >/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c a{fd}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd}',
+    ]) {
+      ningunoFuera(command);
+    }
+  });
+
+  test('caso 3: >&palabra con un archivo que empieza con digito o - es un destino', () => {
+    unicoFuera('bash -c >&1.log "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&-x.log "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c <&1.log "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&2x "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c <&-../../x');
+    unicoFuera('bash -c >&-../../x "ls"');
+    ningunoFuera('bash -c >&archivo "ls"');
+  });
+
+  test('caso 3: >&N, >&-, >&N- y 2>&1 siguen siendo duplicaciones', () => {
+    unicoFuera('bash -c >&2 "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&- "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&2- "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c 2>&1 "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c <&0 "cp --target-directory=C:/otra a.txt"');
+    ningunoFuera('bash -c 2>&1 "ls"');
+    ningunoFuera('bash -c >&2- "ls"');
+    ningunoFuera('bash -c >&- "ls"');
+    ningunoFuera('bash -c >&2;ls');
+    ningunoFuera('bash -c 2>&1|ls');
+    ningunoFuera('bash -c >&2&ls');
+  });
+
+  test('caso 3: la palabra de >&N termina en espacio, tabulador, ; & | ( ) < o >', () => {
+    unicoFuera('bash -c >&2\t"cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&2>/dev/null "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&2</dev/null "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('(bash -c >&2;cp --target-directory=C:/otra a.txt)');
+    unicoFuera('bash -c >&2(cp --target-directory=C:/otra a.txt)');
+    unicoFuera('(bash -c >&2)cp --target-directory=C:/otra a.txt');
+    ningunoFuera('(bash -c >&2)ls');
+    ningunoFuera('bash -c >&2\n"cp --target-directory=C:/otra a.txt"');
+    ningunoFuera('bash -c >&2\r"cp --target-directory=C:/otra a.txt"');
+  });
+
+  test('caso 2: el descriptor {nombre} tambien cuenta tras un tabulador', () => {
+    unicoFuera('bash -c\t{fd}>/dev/null "cp --target-directory=C:/otra a.txt"');
+  });
+
+  test('C4: con cmd y PowerShell las reglas de los casos 2 y 3 no cambian la lectura', () => {
+    unicoFuera('powershell -c "cp --target-directory=C:/otra {fd}>x a.txt"');
+    unicoFuera('cmd /c "cp --target-directory=C:/otra {fd}>x a.txt"');
+    unicoFuera('powershell -c "cp --target-directory=C:/otra >&1.log a.txt"');
+    unicoFuera('cmd /c "cp --target-directory=C:/otra >&1.log a.txt"');
+    ningunoFuera('powershell -c "Get-ChildItem src {fd}>x"');
+    ningunoFuera('powershell -c "echo \\>&1-C:/otra/x"');
+    ningunoFuera('powershell -c "echo \\>&1.log"');
+  });
+
+  test('caso 3: una duplicacion al final del texto o antes de ( ) < > no es un error del lector', () => {
+    ningunoFuera('bash -c "ls >&2"');
+    ningunoFuera('bash -c "ls 2>&1"');
+    ningunoFuera('bash -c "ls <&-"');
+    ningunoFuera('bash -c "ls >&2(ls)"');
+    ningunoFuera('bash -c "(ls >&2)"');
+    ningunoFuera('bash -c "ls >&2</dev/null"');
+    ningunoFuera('bash -c "ls >&2>/dev/null"');
+  });
+
+  test('caso 2: una { sin } no cuelga el lector', () => {
+    ningunoFuera('bash -c ">x {fdx"');
+    ningunoFuera('bash -c "ls {fdx"');
+  });
+
+  test('caso 1: el nombre partido con comilla simple o con dos \\ tambien se informa', () => {
+    unicoFuera("bash'x -c \\\n  \"cp --target-directory=C:/otra a.txt\"");
+    unicoFuera('bash\\\\x -c \\\n  "cp --target-directory=C:/otra a.txt"');
+    unicoFuera("bas'h' -c \\\n  \"cp --target-directory=C:/otra a.txt\"");
+  });
+
+  test('C5: repetir el mismo comando en dos eventos informa los dos', () => {
+    const comandos = [
+      'bas"h" -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c >&1.log "cp --target-directory=C:/otra a.txt"',
+    ];
+    for (const command of comandos) {
+      const lista = auditarAccesosOpencode([evento(command), evento(command)], ALCANCE);
+      assert.deepEqual(lista.map((acceso) => acceso.clase), ['fuera', 'fuera'], command);
+    }
+  });
+});

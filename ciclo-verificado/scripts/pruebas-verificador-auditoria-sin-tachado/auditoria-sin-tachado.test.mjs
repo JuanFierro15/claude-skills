@@ -48,10 +48,14 @@ const llevaVariable = (command) =>
   (/\$[A-Za-z_{(]/.test(command) || /%[A-Za-z_][A-Za-z0-9_]*%/.test(command) || command.includes('\u0060'));
 
 // Nombra una terminal con nombre propio o dentro de una ruta (`./bin/bash`,
-// `.\\tools\\bash.exe`, `cmd.exe`).
+// `.\\tools\\bash.exe`, `cmd.exe`). Tambien cuenta el nombre partido con
+// comillas o `\` (`bas"h"`, `bas\h`, issue #44).
+const RE_NOMBRA_TERMINAL_PRUEBA =
+  /(?:^|[\s;&|"'()\\/])(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)"'\\/])/i;
 const nombraTerminal = (command) =>
   typeof command === 'string' &&
-  /(?:^|[\s;&|"'()\\/])(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)"'\\/])/i.test(command);
+  (RE_NOMBRA_TERMINAL_PRUEBA.test(command) ||
+    RE_NOMBRA_TERMINAL_PRUEBA.test(command.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '')));
 
 // ---------------------------------------------------------------------------
 // Comandos extraidos de los archivos de prueba, auditados contra `main` con
