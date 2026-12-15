@@ -384,8 +384,8 @@ primeros 8000 bytes. Lo que hace con ellas:
 - Las demás señales no cambian la decisión: las pesa el verificador.
 - El log de cada turno con señales dice `senales <n> (foco ..., omitidas
   ..., silenciadores ..., pruebas borradas ..., menos aserciones ...,
-  configuracion ..., pruebas cambiadas ...)`. Si el detector falla, dice `senales: no se pudo
-  revisar` y el ciclo sigue.
+  configuracion ..., pruebas cambiadas ...)`. Si el detector falla, dice
+  `senales: no se pudo revisar` y el ciclo sigue.
 
 ## Campos de `resultado.json`
 
@@ -433,8 +433,9 @@ prueba final y los ids de conversación:
   verificado, con el `repo` en el worktree, y se fusiona cuando pasan las
   pruebas.
 - Las pruebas están en `scripts/ciclo.test.mjs`,
-  `scripts/metricas.test.mjs` y `scripts/senales.test.mjs`, y las de los verificadores que aprobaron
-  cambios en `scripts/pruebas-verificador*/` (una carpeta por bloque). Se
+  `scripts/metricas.test.mjs` y `scripts/senales.test.mjs`, y las de los
+  verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
+  carpeta por bloque). Se
   corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
   `con-limite` y la salida a un log, porque son una suite completa:
 

@@ -406,8 +406,9 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
    `HEAD`: `foco` (`fit`, `fdescribe`, `.only`), `omitida`, `silenciador`
    (`eslint-disable`, `@ts-ignore`, `# noqa`...), `pruebaBorrada`,
    `menosAserciones`, `pruebaCambiada` (líneas cambiadas o borradas en una
-   prueba que ya existía) y `configuracion`. Van al final de `verificacion.md`
-   para que el verificador justifique cada una o la marque como hallazgo.
+   prueba que ya existía) y `configuracion`. Van al final de
+   `verificacion.md` para que el verificador justifique cada una o la marque
+   como hallazgo.
    Un `foco` en un archivo del implementador vuelve como hallazgo
    bloqueante sin correr `comandoPrueba`; en `pruebasVerificador` escala
    `PRUEBAS_ENFOCADAS`. Las demás señales las pesa el verificador.
@@ -452,8 +453,8 @@ si algo de otra tarea se cayó:
   quiere decir que hubo un problema, sino que sus accesos no se vieron: si el
   bloque toca algo sensible, mirar el diff con eso en mente.
 - `senalesDebilitamiento`: cada `omitida`, `silenciador`, `pruebaBorrada`,
-  `menosAserciones`, `pruebaCambiada` o `configuracion` que no pida la instrucción se revisa en
-  el diff antes del PR.
+  `menosAserciones`, `pruebaCambiada` o `configuracion` que no pida la
+  instrucción se revisa en el diff antes del PR.
 - `procesosCerrados`: si algo de otra tarea se cayó durante el ciclo, mirar
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
