@@ -41,21 +41,24 @@ alcanza, el script usa el respaldo.
 
 ### Revisión del PR sin NaN
 
-El revisor del PR es distinto del que implementó (Hydrogen, Neon o Sonnet) y
-del que verificó (Sonnet u Opus). Lo que cuenta es el modelo, no la familia
-(decisión de Juan): Neon `medium` revisa un PR que implementó Hydrogen, y
-Carbon uno que implementó Neon, aunque sean de Gemini. En un PR de contratos
-o seguridad revisan dos: Neon y Carbon, o Carbon y Opus `high` si implementó
-Neon. Sin NaN, el revisor de Gemini sale de la reserva que el presupuesto
-diario deja para revisar PR (`reservaRevision`).
+El revisor se elige con el procedimiento de `~/.claude/referencias/revision-pr.md`
+(regla 4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global): de la
+lista Neon `medium`, Carbon `high`, Sonnet `high` y Opus `high` se tacha
+todo modelo que implementó o verificó algún bloque del PR, y revisa el
+primero que queda (los dos primeros en un PR de contratos o seguridad). Lo
+que cuenta es el modelo, no la familia (decisión de Juan).
 
-Sin cuota de Gemini, un PR que no es de contratos ni de seguridad lo revisa
-Opus `high` en Claude Code, porque no implementó ni verificó los bloques del
-par principal. Si el PR trae bloques del respaldo o del escalón donde
-implementa Opus, Opus no revisa, y Sonnet tampoco revisa un PR con bloques
-que implementó o verificó: ese PR espera a que se renueve la cuota, igual que
-uno de contratos o seguridad. Todo está en `~/.claude/referencias/revision-pr.md` (regla
-4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global).
+En el par sin NaN eso da:
+
+- Bloques de Hydrogen: revisa Neon; en contratos o seguridad, Neon y Carbon.
+- Algún bloque de Neon: revisa Carbon; en contratos o seguridad, Carbon y
+  Opus.
+- Sin cuota de Gemini: revisa Opus, salvo que haya implementado o
+  verificado algún bloque (respaldo o escalón). Si no queda nadie, o el PR
+  es de contratos o seguridad, espera a que se renueve la cuota.
+
+Sin NaN, el revisor de Gemini sale de la reserva que el presupuesto diario
+deja para revisar PR (`reservaRevision`).
 
 ## Campos de `ciclo.json` que solo valen con agy
 
