@@ -162,6 +162,15 @@ reglas de delegación y de cuotas está en
 
 ## agy (`referencia/agy.md`)
 
+- **Neon `medium` revisa los PR** (14-12-2026, decisión de Juan, issue
+  #53): en una medición con 23 bloqueantes de Carbon `high` como
+  referencia, Neon `medium` encontró ~72 % a ~0,75 % de la semanal por
+  ronda (Carbon gasta 5–7 %), y Carbon `high` repetido aprobó una ronda
+  que la primera vez había rechazado. Carbon se suma solo en los PR de
+  contratos o seguridad, y reemplaza a Neon cuando Neon implementó. En el
+  par sin NaN, sin cuota de Gemini, revisa Opus. Detalle en
+  `~/.claude/referencias/delegacion-y-cuotas.md`.
+
 - **Revisor de la misma familia** (14-12-2026, aclaración de Juan al tomar
   la issue #53): Carbon puede revisar un PR que implementó Hydrogen o Neon.
   Son modelos distintos y no comparten los sesgos de quien escribió; lo que

@@ -43,11 +43,16 @@ alcanza, el script usa el respaldo.
 
 El revisor del PR es distinto del que implementó (Hydrogen, Neon o Sonnet) y
 del que verificó (Sonnet u Opus). Lo que cuenta es el modelo, no la familia
-(decisión de Juan): Carbon revisa un PR que implementó Hydrogen o Neon,
-aunque los tres sean de Gemini. Sin NaN, Carbon sale de la reserva que el
-presupuesto diario deja para revisar PR (`reservaRevision`). Sonnet no revisa
-un PR con bloques que implementó o verificó: ese espera a Carbon (regla 4 de
-"Ramas, pruebas y servidores" del `CLAUDE.md` global).
+(decisión de Juan): Neon `medium` revisa un PR que implementó Hydrogen, y
+Carbon uno que implementó Neon, aunque sean de Gemini. En un PR de contratos
+o seguridad se suma Carbon. Sin NaN, el revisor de Gemini sale de la reserva
+que el presupuesto diario deja para revisar PR (`reservaRevision`).
+
+Sin cuota de Gemini, el PR lo revisa Opus `high` en Claude Code: no
+implementó ni verificó esos bloques. Sonnet no revisa un PR con bloques que
+implementó o verificó. Un PR de contratos o seguridad espera a que se
+renueve la cuota. Todo está en `~/.claude/referencias/revision-pr.md` (regla
+4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global).
 
 ## Campos de `ciclo.json` que solo valen con agy
 
@@ -113,7 +118,7 @@ Límites:
   bloque que gasta más que `costoEstimadoBloque` puede pasar el presupuesto
   del día. Mientras un bloque corre, lo que ya gastó cuenta dos veces (en lo
   gastado hoy y en su reserva); el error va hacia el lado de usar Claude.
-- Si Gemini se usa fuera del ciclo (Carbon, agy a mano) antes de la primera
+- Si Gemini se usa fuera del ciclo (revisar PR, agy a mano) antes de la primera
   lectura del día, ese gasto no cuenta para el día; por eso un hook corre
   `--presupuesto` al abrir cada sesión.
 - Si un proceso muere con el candado tomado y dos ciclos lo encuentran
@@ -274,5 +279,5 @@ clasificación está en [script.md](script.md), "Auditoría de los turnos").
   bloquea `git push`, `git reset --hard`, `git clean` y los borrados
   recursivos. Juan no usa agy sin Claude, así que no importa que también lo
   bloquee en la terminal.
-- Hoy solo se usa para que Carbon revise PR (regla 4 del `CLAUDE.md`
-  global).
+- Hoy solo se usa para que Neon y Carbon revisen PR (regla 4 del
+  `CLAUDE.md` global).
