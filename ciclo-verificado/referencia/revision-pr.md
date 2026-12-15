@@ -106,8 +106,8 @@ Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 2. Casos límite y de error: valores límite, el segundo y el último elemento,
    repetir la acción, fallos de red, datos de otro usuario y otro rol.
 3. Seguridad: RLS y políticas, claves, datos de otro usuario.
-4. Las pruebas, con esta lista: <copiar el punto 4 de
-   plantillas/verificador.md>
+4. Las pruebas, con esta lista: <copiar el punto 4 de las reglas de
+   verificador.md>
 5. Que no agregue abstracciones, parámetros ni opciones que el plan no pide.
 6. Commits convencionales, sin datos reales ni menciones a IA.
 7. <los puntos de riesgo que Opus encontró en su revisión>
@@ -121,6 +121,10 @@ Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 con `archivo:línea` y un caso concreto cada uno, separando bloqueantes de
 detalles.
 ```
+
+El punto 4 sale de
+[../plantillas/verificador.md](../plantillas/verificador.md): se copia el texto,
+porque el revisor puede no tener ese archivo.
 
 **Encargo acotado** (gasta cerca de la mitad que la revisión completa):
 

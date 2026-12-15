@@ -34,7 +34,7 @@ Anexos, que se leen solo cuando hacen falta:
 - Todo bloque delegado que escribe o corrige código, pruebas, docs del
   repositorio o config.
 - No se usa para explorar, para correr pruebas sueltas ni para revisar un PR
-  (eso sigue la regla de revisión del PR del `CLAUDE.md` global).
+  (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
 - Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
   fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
   que sea un cambio trivial de una o dos líneas que hace Opus:
