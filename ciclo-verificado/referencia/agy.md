@@ -41,8 +41,8 @@ alcanza, el script usa el respaldo.
 
 ### Revisión del PR sin NaN
 
-El revisor se elige con el procedimiento de `~/.claude/referencias/revision-pr.md`
-(regla 4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global): de la
+El revisor se elige y se lanza con el procedimiento de
+[revision-pr.md](revision-pr.md), que trae el comando y el encargo: de la
 lista Neon `medium`, Carbon `high`, Sonnet `high` y Opus `high` se tacha
 todo modelo que implementó o verificó algún bloque del PR, Sonnet en los
 de contratos o seguridad y el que no tenga cuota, y revisa el primero que
@@ -287,5 +287,5 @@ clasificación está en [script.md](script.md), "Auditoría de los turnos").
   bloquea `git push`, `git reset --hard`, `git clean` y los borrados
   recursivos. Juan no usa agy sin Claude, así que no importa que también lo
   bloquee en la terminal.
-- Hoy solo se usa para que Neon y Carbon revisen PR (regla 4 del
-  `CLAUDE.md` global).
+- Hoy solo se usa para que Neon y Carbon revisen PR
+  ([revision-pr.md](revision-pr.md)).

@@ -101,8 +101,8 @@ criterios.md + instruccion.md
   configuración).
 - **Antes del PR**: se fusionan los worktrees, se corren todas las pruebas,
   el lint y el build, y el PR lo revisa un modelo distinto del que implementó
-  y del que verificó (esa regla está en el `CLAUDE.md` global, que no viene en
-  este repositorio).
+  y del que verificó (quién revisa y cómo se lanza está en
+  [revision-pr.md](ciclo-verificado/referencia/revision-pr.md)).
 
 ## Instalación
 

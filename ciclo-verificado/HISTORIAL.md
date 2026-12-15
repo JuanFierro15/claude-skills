@@ -168,8 +168,15 @@ reglas de delegación y de cuotas está en
   ronda (Carbon gasta 5–7 %), y Carbon `high` repetido aprobó una ronda
   que la primera vez había rechazado. Carbon se suma solo en los PR de
   contratos o seguridad, y reemplaza a Neon cuando Neon implementó. En el
-  par sin NaN, sin cuota de Gemini, revisa Opus. Detalle en
-  `~/.claude/referencias/delegacion-y-cuotas.md`.
+  par sin NaN, sin cuota de Gemini, revisa Opus. Detalle en la issue #53.
+- **El procedimiento de revisión vive en la skill** (14-12-2026): el PR #57
+  mandaba a un archivo del `CLAUDE.md` global, que es privado, y Miguel avisó
+  que no tenía ni el procedimiento ni el comando. Ahora la única copia es
+  `referencia/revision-pr.md`. Lección: lo que una skill manda a hacer debe
+  poder hacerse sin archivos de fuera del repositorio.
+- **La re-revisión busca defectos del mismo tipo** (14-12-2026): en el PR #39,
+  una ronda 2 acotada aprobó y después aparecieron cuatro defectos del mismo
+  tipo que el corregido.
 
 - **Revisor de la misma familia** (14-12-2026, aclaración de Juan al tomar
   la issue #53): Carbon puede revisar un PR que implementó Hydrogen o Neon.

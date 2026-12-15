@@ -24,6 +24,8 @@ Anexos, que se leen solo cuando hacen falta:
   el script.
 - [referencia/agy.md](referencia/agy.md): bloques con agy (el par sin NaN de
   Miguel), el presupuesto de Gemini y los permisos de agy.
+- [referencia/revision-pr.md](referencia/revision-pr.md): quién revisa el PR,
+  el encargo, el comando, las rondas y cuándo se fusiona.
 - [HISTORIAL.md](HISTORIAL.md): de dónde salió cada regla, con fechas y
   mediciones. Se lee al cambiar una regla.
 
@@ -527,7 +529,7 @@ Según el estado:
    el commit del bloque) o se borran. Solo cuentan en la prueba final si
    `comandoPrueba` las incluye.
 4. El PR lo revisa un modelo distinto del que implementó y del que verificó,
-   según la regla 4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global.
+   según [referencia/revision-pr.md](referencia/revision-pr.md).
    El encargo le pide mirar en especial los puntos donde se conectan los
    bloques (contratos front/back, tipos compartidos, migraciones), los
    errores que se tragan en silencio en esas uniones y los llamadores sin
