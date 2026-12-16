@@ -26,6 +26,9 @@ veredicto.
     crece frente a la revisión anterior.
   - Señales de avance: llamadas distintas que van cubriendo partes de la
     tarea, un diff que crece, errores nuevos que se van resolviendo.
+  - Ante un bucle del agente, `relanzar` con `mensajeAgente`: qué deja de
+    repetir y qué hace en su lugar. Si `revisionAnterior` ya fue un
+    `relanzar` por la misma causa, relanzar otra vez no sirve: `avisar`.
 - `negacion`: se negó una llamada del agente. Mira qué se negó y por qué.
   Si es un error del orquestador (una ruta o un comando que la configuración
   no permite), `avisar`. Si es un error del agente que se puede corregir
@@ -38,7 +41,7 @@ veredicto.
 
 - Relanzar solo cuando la causa es de infraestructura (memoria, proceso
   caído, red) o un error del agente que se le puede decir con
-  `mensajeAgente`.
+  `mensajeAgente`, y nunca dos veces seguidas por la misma causa.
 - Nunca propongas arreglar el contenido del bloque ni sus criterios: eso es
   `avisar`.
 - Un `cancelar` equivocado es el peor error. Ante la duda entre `cancelar` y
