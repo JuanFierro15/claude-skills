@@ -1148,6 +1148,7 @@ test('C2 entorno limpio: GIT_DIR, GIT_WORK_TREE y la configuracion local del tem
   const otro = crearRepo(t);
   escribir(otro, 'otro.txt', 'otro\n');
   confirmar(otro);
+  gitEn(otro, ['config', 'diff.external', '/no/existe/comando-diff']);
   process.env.GIT_DIR = path.join(otro, '.git');
   process.env.GIT_WORK_TREE = otro;
   assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado);
@@ -1278,5 +1279,267 @@ test('C5 HEAD ilegible: un error de git al leer HEAD avisa con su mensaje y un a
     },
     { tipo: 'foco', archivo: 'tests/enorme.spec.ts', linea: 2, detalle: FIT },
     { tipo: 'foco', archivo: 'tests/nueva.spec.ts', linea: 1, detalle: FIT },
+  ]);
+});
+
+function borrarObjetoHead(repo, ruta) {
+  const oid = gitEn(repo, ['rev-parse', `HEAD:${ruta}`]);
+  fs.rmSync(path.join(repo, '.git', 'objects', oid.slice(0, 2), oid.slice(2)), { force: true });
+}
+
+test('C1 sin repositorio: la comparacion no lee la configuracion del repositorio con cualquier TMP', (t) => {
+  const lineasHead = ['l1', 'l2', 'l3', 'l4', 'l5'];
+  const lineasHoy = ['l1', 'L2', 'l3', 'l4', 'L5'];
+  const esperado = [
+    { a: 2, b: 1, c: 2, d: 1, viejo: 'l2', nuevo: 'L2' },
+    { a: 5, b: 1, c: 5, d: 1, viejo: 'l5', nuevo: 'L5' },
+  ];
+  guardarVariables(t, ['TMP', 'TEMP', 'TMPDIR']);
+  const cwdOriginal = process.cwd();
+  t.after(() => {
+    process.chdir(cwdOriginal);
+  });
+  const repos = [crearRepo(t), crearRepo(t)];
+  gitEn(repos[0], ['config', 'diff.external', '/no/existe/comando-diff']);
+  gitEn(repos[1], ['config', 'diff.interHunkContext', '10']);
+  for (const repo of repos) {
+    const temporalAbs = path.join(repo, 'temporal');
+    const temporalRel = path.join(repo, '.tmp');
+    const temporalDelim = path.join(repo, `temporal${path.delimiter}tmp`);
+    for (const dir of [temporalAbs, temporalRel, temporalDelim]) fs.mkdirSync(dir, { recursive: true });
+    const casos = [
+      ['ruta absoluta dentro del repositorio', temporalAbs, null],
+      ['ruta relativa .tmp', '.tmp', repo],
+      ['ruta relativa .', '.', repo],
+      ['ruta con separador de listas', temporalDelim, null],
+    ];
+    for (const [nombre, tmp, cwd] of casos) {
+      process.env.TMP = tmp;
+      process.env.TEMP = tmp;
+      process.env.TMPDIR = tmp;
+      process.chdir(cwd ?? cwdOriginal);
+      const envAntes = { ...process.env };
+      const cwdAntes = process.cwd();
+      const etiqueta = `${nombre} (${repo})`;
+      assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado, etiqueta);
+      assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado, `${etiqueta} repetida`);
+      assert.deepEqual({ ...process.env }, envAntes, `process.env sin cambios: ${etiqueta}`);
+      assert.equal(process.cwd(), cwdAntes, `cwd sin cambios: ${etiqueta}`);
+    }
+    for (const dir of [temporalAbs, temporalRel, temporalDelim, repo]) {
+      assert.deepEqual(
+        fs.readdirSync(dir).filter((nombre) => nombre.startsWith('senales-diff-')),
+        [],
+        `sin restos temporales en ${dir}`,
+      );
+    }
+    process.chdir(cwdOriginal);
+  }
+});
+
+test('C4 HEAD ilegible: un objeto de HEAD faltante avisa una vez y conserva las demas senales', (t) => {
+  const repo = crearRepo(t);
+  escribir(repo, 'tests/primera.spec.ts', 'const primera = 1;\n');
+  escribir(repo, 'tests/vieja.spec.ts', 'const vieja = 1;\nexpect(1).toBe(1);\n');
+  escribir(repo, 'tests/tercera.spec.ts', 'const tercera = 1;\n');
+  escribir(repo, 'tests/binaria.spec.ts', 'const binaria = 1;\nexpect(1).toBe(1);\n');
+  escribir(repo, 'tests/grande.spec.ts', 'const grande = 1;\nexpect(1).toBe(1);\n');
+  escribir(repo, 'tests/no-utf8.spec.ts', Buffer.from('// ma\xF1ana no utf8\nexpect(1).toBe(1);\n', 'latin1'));
+  escribir(repo, 'tests/senales.spec.ts', 'const senal = 1;\nexpect(1).toBe(1);\nexpect(2).toBe(2);\n');
+  escribir(repo, 'tests/lectura.spec.ts', 'const lectura = 1;\nexpect(1).toBe(1);\n');
+  escribir(repo, 'package.json', '{"name":"prueba-c4","version":"1.0.0"}\n');
+  confirmar(repo);
+
+  for (const ruta of [
+    'tests/vieja.spec.ts',
+    'tests/binaria.spec.ts',
+    'tests/grande.spec.ts',
+    'tests/no-utf8.spec.ts',
+    'tests/senales.spec.ts',
+    'tests/lectura.spec.ts',
+    'package.json',
+  ]) {
+    borrarObjetoHead(repo, ruta);
+  }
+
+  escribir(repo, 'tests/primera.spec.ts', 'const primera = 2;\n');
+  escribir(repo, 'tests/tercera.spec.ts', 'const tercera = 2;\n');
+  escribir(repo, 'tests/vieja.spec.ts', 'const vieja = 1;\nexpect(1).toBe(1);\nexpect(2).toBe(2);\n');
+  fs.writeFileSync(
+    path.join(repo, 'tests/binaria.spec.ts'),
+    Buffer.concat([Buffer.from('expect(1).toBe(2);\n'), Buffer.from([0]), Buffer.from('x\n')]),
+  );
+  escribir(repo, 'tests/grande.spec.ts', `const grande = 2;\n${'z'.repeat(2 * 1024 * 1024)}`);
+  fs.writeFileSync(
+    path.join(repo, 'tests/no-utf8.spec.ts'),
+    Buffer.from('// ma\xE1ana no utf8\nexpect(1).toBe(3);\n', 'latin1'),
+  );
+  escribir(
+    repo,
+    'tests/senales.spec.ts',
+    ['// eslint-disable-next-line', FIT, "test.skip('omitida', () => {});", 'expect(1).toBe(1);', ''].join('\n'),
+  );
+  escribir(repo, 'tests/lectura.spec.ts', 'const lectura = 2;\nexpect(1).toBe(1);\n');
+  escribir(repo, 'package.json', '{"name":"prueba-c4","version":"2.0.0"}\n');
+
+  const rutaLectura = path.join(repo, 'tests/lectura.spec.ts');
+  let lecturas = 0;
+  const leerOriginal = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (ruta, ...args) {
+    if (ruta === rutaLectura) {
+      lecturas += 1;
+      if (lecturas >= 2) throw new Error('permiso denegado');
+    }
+    return leerOriginal.call(fs, ruta, ...args);
+  });
+
+  const aviso = 'no se pudo comparar con HEAD: git cat-file termino con codigo 128';
+  assert.deepEqual(detectar(repo), [
+    { tipo: 'configuracion', archivo: 'package.json', linea: null, detalle: 'modificado' },
+    { tipo: 'pruebaCambiada', archivo: 'tests/binaria.spec.ts', linea: null, detalle: aviso },
+    { tipo: 'pruebaCambiada', archivo: 'tests/grande.spec.ts', linea: null, detalle: aviso },
+    { tipo: 'pruebaCambiada', archivo: 'tests/lectura.spec.ts', linea: null, detalle: aviso },
+    { tipo: 'pruebaCambiada', archivo: 'tests/no-utf8.spec.ts', linea: null, detalle: aviso },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/primera.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const primera = 1; | ahora: const primera = 2;',
+    },
+    { tipo: 'pruebaCambiada', archivo: 'tests/senales.spec.ts', linea: null, detalle: aviso },
+    {
+      tipo: 'silenciador',
+      archivo: 'tests/senales.spec.ts',
+      linea: 1,
+      detalle: '// eslint-disable-next-line',
+    },
+    { tipo: 'foco', archivo: 'tests/senales.spec.ts', linea: 2, detalle: FIT },
+    {
+      tipo: 'omitida',
+      archivo: 'tests/senales.spec.ts',
+      linea: 3,
+      detalle: "test.skip('omitida', () => {});",
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/tercera.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const tercera = 1; | ahora: const tercera = 2;',
+    },
+    { tipo: 'pruebaCambiada', archivo: 'tests/vieja.spec.ts', linea: null, detalle: aviso },
+  ]);
+});
+
+test('C5 HEAD ilegible y borrado: el archivo existia en HEAD y da pruebaBorrada ademas del aviso', (t) => {
+  const repo = crearRepo(t);
+  escribir(repo, 'tests/borrada.spec.ts', 'const borrada = 1;\n');
+  confirmar(repo);
+  borrarObjetoHead(repo, 'tests/borrada.spec.ts');
+  fs.rmSync(path.join(repo, 'tests/borrada.spec.ts'));
+
+  assert.deepEqual(detectar(repo), [
+    { tipo: 'pruebaBorrada', archivo: 'tests/borrada.spec.ts', linea: null, detalle: 'borrado' },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/borrada.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: git cat-file termino con codigo 128',
+    },
+  ]);
+});
+
+test('C6 ls-tree falla: sin commits una prueba nueva avisa con el error y conserva sus senales', (t) => {
+  const repo = crearRepo(t);
+  escribir(
+    repo,
+    'tests/nueva.spec.ts',
+    [FIT, "test.skip('omitida', () => {});", '// eslint-disable-next-line', ''].join('\n'),
+  );
+
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/nueva.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: git ls-tree termino con codigo 128',
+    },
+    { tipo: 'foco', archivo: 'tests/nueva.spec.ts', linea: 1, detalle: FIT },
+    {
+      tipo: 'omitida',
+      archivo: 'tests/nueva.spec.ts',
+      linea: 2,
+      detalle: "test.skip('omitida', () => {});",
+    },
+    {
+      tipo: 'silenciador',
+      archivo: 'tests/nueva.spec.ts',
+      linea: 3,
+      detalle: '// eslint-disable-next-line',
+    },
+  ]);
+});
+
+test('C7 no existe en HEAD: archivo nuevo o carpeta vieja reemplazada no dan pruebaCambiada', (t) => {
+  const repo = crearRepo(t);
+  escribir(repo, 'tests/d.spec.ts/z.txt', 'viejo\n');
+  escribir(repo, 'tests/normal.txt', 'otro\n');
+  confirmar(repo);
+
+  escribir(repo, 'tests/nueva.spec.ts', 'const nueva = 1;\n');
+  fs.rmSync(path.join(repo, 'tests/d.spec.ts'), { recursive: true });
+  escribir(repo, 'tests/d.spec.ts', 'const d = 1;\n');
+
+  assert.deepEqual(detectar(repo), []);
+});
+
+test('C8 log.date malo: menosAserciones y pruebaCambiada salen igual que sin el ajuste', (t) => {
+  const repo = crearRepo(t);
+  escribir(
+    repo,
+    'tests/vieja.spec.ts',
+    ['const a = 1;', 'expect(1).toBe(1);', 'expect(2).toBe(2);', ''].join('\n'),
+  );
+  confirmar(repo);
+  gitEn(repo, ['config', 'log.date', 'malo']);
+  escribir(repo, 'tests/vieja.spec.ts', ['const a = 1;', 'expect(1).toBe(1);', ''].join('\n'));
+
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'menosAserciones',
+      archivo: 'tests/vieja.spec.ts',
+      linea: null,
+      detalle: 'aserciones: 2 en HEAD, 1 ahora',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/vieja.spec.ts',
+      linea: 2,
+      detalle: 'HEAD 3: antes: expect(2).toBe(2); | ahora: (nada en ese lugar)',
+    },
+  ]);
+});
+
+test('C9 ruta con espacios, tildes y corchetes: se busca literal y no confunde con otra ruta', (t) => {
+  const repo = crearRepo(t);
+  escribir(repo, 'tests/año [1].spec.ts', 'const a = 1;\n');
+  escribir(repo, 'tests/año 1.spec.ts', 'const b = 1;\n');
+  confirmar(repo);
+
+  escribir(repo, 'tests/año [1].spec.ts', 'const a = 2;\n');
+  escribir(repo, 'tests/año 1.spec.ts', 'const b = 2;\n');
+
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/año 1.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const b = 1; | ahora: const b = 2;',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/año [1].spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 2;',
+    },
   ]);
 });

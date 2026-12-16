@@ -139,6 +139,9 @@ test('V-C1: la comparacion da lo mismo sin nada y con cada entorno GIT_* sucio',
       if (!(clave in envAntes)) delete process.env[clave];
       else process.env[clave] = envAntes[clave];
     }
+    for (const clave of Object.keys(envAntes)) {
+      if (!(clave in process.env)) process.env[clave] = envAntes[clave];
+    }
   });
   const limpiar = () => {
     for (const clave of Object.keys(process.env)) {
@@ -195,6 +198,9 @@ test('V-C2: GIT_DIR, GIT_WORK_TREE y la configuracion local del temporal no camb
       if (!(clave in envAntes)) delete process.env[clave];
       else process.env[clave] = envAntes[clave];
     }
+    for (const clave of Object.keys(envAntes)) {
+      if (!(clave in process.env)) process.env[clave] = envAntes[clave];
+    }
   });
   for (const clave of ['GIT_DIR', 'GIT_WORK_TREE', 'TMP', 'TEMP', 'TMPDIR']) delete process.env[clave];
 
@@ -203,6 +209,7 @@ test('V-C2: GIT_DIR, GIT_WORK_TREE y la configuracion local del temporal no camb
   const otro = crearRepo(t);
   escribir(otro, 'otro.txt', 'otro\n');
   confirmar(otro);
+  gitEn(otro, ['config', 'diff.external', '/no/existe/comando-diff']);
   process.env.GIT_DIR = path.join(otro, '.git');
   process.env.GIT_WORK_TREE = otro;
   assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado, 'GIT_DIR y GIT_WORK_TREE de otro repo');
@@ -229,6 +236,9 @@ test('V-proteccion: con el entorno sucio el resultado SI cambia, la proteccion n
     for (const clave of Object.keys(process.env)) {
       if (!(clave in envAntes)) delete process.env[clave];
       else process.env[clave] = envAntes[clave];
+    }
+    for (const clave of Object.keys(envAntes)) {
+      if (!(clave in process.env)) process.env[clave] = envAntes[clave];
     }
   });
   for (const clave of Object.keys(process.env)) {

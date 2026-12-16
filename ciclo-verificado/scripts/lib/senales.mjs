@@ -163,15 +163,37 @@ function esArchivoEnDisco(rutaAbs) {
 }
 
 function leerContenidoHead(repo, ruta) {
-  const res = ejecutarGit(repo, ['show', `HEAD:${ruta}`]);
-  // Con error (no arranco, o paso de maxBuffer) no se sabe si existe en HEAD.
-  if (res.error) {
-    return { existe: false, error: res.error, buffer: Buffer.alloc(0) };
+  const arbol = ejecutarGit(repo, ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', 'HEAD', '--', ruta]);
+  if (arbol.error) {
+    return { existe: false, error: arbol.error, buffer: Buffer.alloc(0) };
   }
-  if (res.status !== 0) {
+  if (arbol.status !== 0) {
+    return {
+      existe: false,
+      error: new Error(`git ls-tree termino con codigo ${arbol.status}`),
+      buffer: Buffer.alloc(0),
+    };
+  }
+  const entradas = arbol.stdout.toString('utf8').split('\0').filter(Boolean);
+  if (entradas.length === 0) {
     return { existe: false, buffer: Buffer.alloc(0) };
   }
-  return { existe: true, buffer: res.stdout };
+  const [, tipo, oid] = entradas[0].split('\t')[0].split(' ');
+  if (tipo !== 'blob') {
+    return { existe: false, buffer: Buffer.alloc(0) };
+  }
+  const contenido = ejecutarGit(repo, ['cat-file', 'blob', oid]);
+  if (contenido.error) {
+    return { existe: true, error: contenido.error, buffer: Buffer.alloc(0) };
+  }
+  if (contenido.status !== 0) {
+    return {
+      existe: true,
+      error: new Error(`git cat-file termino con codigo ${contenido.status}`),
+      buffer: Buffer.alloc(0),
+    };
+  }
+  return { existe: true, buffer: contenido.stdout };
 }
 
 function esTextoRevisable(buffer) {
@@ -213,8 +235,10 @@ function recortarTextoGrupo(lineas) {
 
 // Lanza git sin las variables GIT_* ni la configuracion de quien corre el
 // script: taparlas una por una dejaba pasar la siguiente. HOME y
-// XDG_CONFIG_HOME van a la carpeta temporal, que no tiene configuracion, y el
-// techo evita la del repositorio que contenga al temporal del sistema.
+// XDG_CONFIG_HOME van a la carpeta temporal, que no tiene configuracion, y
+// GIT_DIR apunta a un nombre relativo fijo que no existe dentro de esa carpeta:
+// git lo resuelve despues de -C y, con GIT_DIR puesto, no busca repositorios
+// aunque la ruta temporal sea relativa o lleve el separador de listas.
 function ejecutarGitLimpio(carpeta, args) {
   const entorno = {};
   for (const [clave, valor] of Object.entries(process.env)) {
@@ -223,7 +247,7 @@ function ejecutarGitLimpio(carpeta, args) {
   entorno.HOME = carpeta;
   entorno.XDG_CONFIG_HOME = carpeta;
   entorno.GIT_CONFIG_NOSYSTEM = '1';
-  entorno.GIT_CEILING_DIRECTORIES = path.dirname(carpeta);
+  entorno.GIT_DIR = 'senales-sin-repositorio-git';
   return spawnSync('git', ['-C', carpeta, ...args], {
     encoding: 'buffer',
     windowsHide: true,
@@ -323,10 +347,12 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     const buscarFoco = esPrueba && REGEX_EXTENSION_JS_TS.test(archivo);
     const head = leerContenidoHead(repo, archivo);
     const enDisco = esArchivoEnDisco(rutaAbs);
+    const headIlegible = Boolean(head.error);
+    const headLeido = head.existe && !headIlegible;
 
     // Sin el de HEAD no se puede comparar, pero el resto de las senales (foco,
     // sobre todo) se sigue buscando como en un archivo nuevo.
-    if (esPrueba && head.error) avisarPruebaSinComparar(archivo, head.error.message);
+    if (esPrueba && headIlegible) avisarPruebaSinComparar(archivo, head.error.message);
 
     if (esArchivoDeConfiguracion(archivo)) {
       const detalle = !head.existe ? 'nuevo' : !enDisco ? 'borrado' : 'modificado';
@@ -344,20 +370,20 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     try {
       bufferHoy = fs.readFileSync(rutaAbs);
     } catch (err) {
-      if (esPrueba && head.existe) avisarPruebaSinComparar(archivo, err.message);
+      if (!headIlegible && esPrueba && head.existe) avisarPruebaSinComparar(archivo, err.message);
       continue;
     }
     if (!esTextoRevisable(bufferHoy)) {
-      if (esPrueba && head.existe) {
+      if (!headIlegible && esPrueba && head.existe) {
         avisarPruebaSinComparar(archivo, 'el archivo de hoy pasa de 2 MB o es binario');
       }
       continue;
     }
 
     const textoHoy = quitarBom(bufferHoy.toString('utf8'));
-    const textoHead = head.existe ? quitarBom(head.buffer.toString('utf8')) : '';
+    const textoHead = headLeido ? quitarBom(head.buffer.toString('utf8')) : '';
     const lineasHoy = dividirLineas(textoHoy);
-    const lineasHead = head.existe ? dividirLineas(textoHead) : [];
+    const lineasHead = headLeido ? dividirLineas(textoHead) : [];
     const agregadas = calcularLineasAgregadas(lineasHoy, lineasHead);
 
     for (const { linea, texto } of agregadas) {
@@ -375,7 +401,7 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
       }
     }
 
-    if (esPrueba && head.existe) {
+    if (esPrueba && headLeido) {
       if (!esTextoRevisable(head.buffer)) {
         avisarPruebaSinComparar(archivo, 'el archivo de HEAD pasa de 2 MB o es binario');
       } else {
