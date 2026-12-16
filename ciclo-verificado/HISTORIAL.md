@@ -113,8 +113,8 @@ reglas de delegación y de cuotas está en
   o, si la prueba no está en `comandoPrueba`, el bloque sale `APROBADO` y la
   atrapa la suite completa antes del PR: el reporte del implementador no le
   llega al verificador ni a `resultado.json`.
-  Pendiente una señal del script para las líneas cambiadas en pruebas que
-  ya existían (issue #45).
+  Desde el 15-12-2026 el script marca esas líneas (señal `pruebaCambiada`,
+  más abajo).
 - **`permitidos` completo:** al primer bloque del presupuesto (03-12-2026)
   le faltó un archivo en `permitidos`, escaló `FUERA_DE_PERMITIDOS` después
   de hacer todo el trabajo y la pasada se pagó dos veces.
@@ -131,6 +131,27 @@ reglas de delegación y de cuotas está en
 - **Señales de pruebas debilitadas** (09-12-2026, de la skill
   `loop-design-check` de ECC). En Karma un `fit` apaga el resto de la suite
   sin cambiar el código de salida: por eso un `foco` es bloqueante.
+- **Señal `pruebaCambiada`** (15-12-2026, issue #45, decisiones de Juan):
+  marca las líneas cambiadas o borradas en pruebas que ya existían, por el
+  escape r3. Solo las muestra y las pesa el verificador: un campo de
+  ajustables en `ciclo.json` repetiría la lista de la instrucción y no diría
+  si el cambio fue el exacto, y un bloqueo automático devolvería cambios
+  legítimos. Compara por posición (`git diff --minimal`) y no por conteo de
+  líneas repetidas, como las demás señales, porque al conteo se le escapa
+  una línea borrada de una prueba vieja que aparece igual en una nueva.
+  Medido en las fusiones a `main` de este repositorio: 13 cambiaron pruebas
+  viejas, con entre 1 y 20 grupos de líneas cada una (37 líneas la mayor).
+  En 150 archivos al azar con solo líneas agregadas, ningún aviso.
+  La revisión del PR encontró ajustes de git que cambiaban el resultado
+  (`GIT_DIFF_OPTS`, `diff.indentHeuristic`). Taparlos uno por uno dejaba
+  abierta la puerta al siguiente, así que esa comparación corre con un
+  entorno limpio (decisión de Juan). El techo de búsqueda
+  (`GIT_CEILING_DIRECTORIES`) tampoco alcanzaba: git lo ignora si la carpeta
+  temporal es una ruta relativa, y lo parte si la ruta lleva el separador de
+  listas. Desde el 16-12-2026 va `GIT_DIR` a una ruta que no existe, que
+  apaga la búsqueda. El mismo día, la lectura de `HEAD` pasó de `git show` a
+  `git ls-tree` y `git cat-file`: un fallo de `git show` se tomaba por
+  "archivo nuevo" y la prueba cambiaba sin aviso.
 - **Auditoría de OpenCode:** un seguimiento de `cd` que movía la base dejaba
   esconder salidas, y se quitó (PR #4 de las skills, 08-12-2026): un `cd`
   solo suma bases. La clasificación en `fuera`, `temporal`, `negado` y

@@ -370,7 +370,8 @@ auditó; si ninguno se auditó, no sale ninguna.
 
 Después de cada turno del implementador y del verificador, el script compara
 los archivos cambiados con `HEAD` (sin la carpeta del bloque ni `ignorar`) y
-busca, en las líneas agregadas:
+busca, en las líneas agregadas (`pruebaCambiada` mira las cambiadas y las
+borradas):
 
 - `foco`: una prueba enfocada (`fdescribe(`, `fit(`, `ftest(` o
   `<algo>.only(` al empezar la línea);
@@ -382,11 +383,27 @@ busca, en las líneas agregadas:
 - `pruebaBorrada`: un archivo de prueba que estaba en `HEAD` y ya no;
 - `menosAserciones`: un archivo de prueba con menos `expect` o `assert` que
   en `HEAD`;
+- `pruebaCambiada`: un grupo de líneas seguidas, cambiadas o borradas, en un
+  archivo de prueba que ya existía en `HEAD`. El detalle trae las líneas de
+  `HEAD`, el texto de antes y el de ahora, recortados a 200 caracteres cada
+  uno. Agregar una prueba nueva al archivo no la produce; mover una prueba o
+  cambiarle la sangría, sí. No sabe qué pruebas son ajustables: eso está en
+  la instrucción y lo compara el verificador. Usa `git diff --no-index` sobre
+  dos copias temporales sin BOM ni CRLF, con un entorno limpio: sin las
+  variables `GIT_*` ni la configuración de git de quien corre el script, y
+  con `GIT_DIR` en una ruta que no existe, para que git no busque ningún
+  repositorio y el resultado no dependa de ellos. `git ls-tree` dice si el
+  archivo existía: si git falla, no se toma por nuevo. Toda prueba que existía y cambió se
+  compara o avisa: si no se puede comparar (git falla, o el archivo de
+  `HEAD` o el de hoy no se puede leer, pasa de 2 MB, es binario o no es
+  UTF-8), la señal sale con `linea` en `null` y el motivo, y las demás
+  señales siguen;
 - `configuracion`: un archivo de configuración de lint, pruebas, tipos o
   paquetes nuevo, cambiado o borrado.
 
 Se saltan los archivos de más de 2 MB y los que tienen un byte `\0` en sus
-primeros 8000 bytes. Lo que hace con ellas:
+primeros 8000 bytes (en una prueba que ya existía, con el aviso de
+`pruebaCambiada`). Lo que hace con ellas:
 
 - La lista va al final de `verificacion.md` y de cada
   `reverificacion-r<n>.md`, en `## Señales del script`, para que el
@@ -398,8 +415,8 @@ primeros 8000 bytes. Lo que hace con ellas:
 - Las demás señales no cambian la decisión: las pesa el verificador.
 - El log de cada turno con señales dice `senales <n> (foco ..., omitidas
   ..., silenciadores ..., pruebas borradas ..., menos aserciones ...,
-  configuracion ...)`. Si el detector falla, dice `senales: no se pudo
-  revisar` y el ciclo sigue.
+  configuracion ..., pruebas cambiadas ...)`. Si el detector falla, dice
+  `senales: no se pudo revisar` y el ciclo sigue.
 
 ## Campos de `resultado.json`
 
@@ -446,14 +463,15 @@ prueba final y los ids de conversación:
   rama), nunca sobre la carpeta viva. El bloque pasa por el ciclo
   verificado, con el `repo` en el worktree, y se fusiona cuando pasan las
   pruebas.
-- Las pruebas están en `scripts/ciclo.test.mjs` y
-  `scripts/metricas.test.mjs`, y las de los verificadores que aprobaron
-  cambios en `scripts/pruebas-verificador*/` (una carpeta por bloque). Se
+- Las pruebas están en `scripts/ciclo.test.mjs`,
+  `scripts/metricas.test.mjs` y `scripts/senales.test.mjs`, y las de los
+  verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
+  carpeta por bloque). Se
   corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/senales.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código

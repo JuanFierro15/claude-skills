@@ -38,8 +38,9 @@ abajo, e intentar romperlo. No lo arreglas tú.
      borrada en un archivo de prueba que ya existía es de una prueba de esa
      lista, salvo ampliar un `import` o ajustar un helper o un `beforeEach`
      compartido sin cambiar la entrada ni lo que comprueban las demás
-     pruebas viejas. El script todavía no marca estas líneas: una sección
-     de señales vacía no prueba que no se tocaron;
+     pruebas viejas. El script las marca con la señal `pruebaCambiada`:
+     justifica cada una. La señal no mira los datos de prueba que no son
+     código (un `.json`, un `.snap`): esos revísalos en `git diff HEAD`;
    - el producto tiene texto o lógica puestos solo para satisfacer una
      aserción (una frase que nadie necesita, un caso especial para el dato
      de la prueba); no cuenta un `export`, un selector de prueba ni un
