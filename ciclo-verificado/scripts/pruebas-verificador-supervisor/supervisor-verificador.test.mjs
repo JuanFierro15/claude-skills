@@ -114,7 +114,7 @@ test('verif C2: herramienta y detalle faltantes en la ultima de tres llamadas; n
   assert.equal(validarFoto(escribir(path.join(r, 'c'), c)).motivo, 'foto invalida: llamadas[1].negado debe ser booleano');
 });
 
-test('verif C2: revisionAnterior con cada campo faltante y version 1.0 vs "1"', (t) => {
+test('verif C2: revisionAnterior con cada campo faltante y version "1" o 0', (t) => {
   const r = raiz(t);
   for (const campo of ['hora', 'accion', 'causa']) {
     const f = foto();
@@ -125,7 +125,7 @@ test('verif C2: revisionAnterior con cada campo faltante y version 1.0 vs "1"', 
   const s = foto(); s.version = '1';
   assert.equal(validarFoto(escribir(path.join(r, 's'), s)).motivo, 'foto invalida: version debe ser 1');
   const n = foto(); n.version = 0;
-  assert.equal(validarFoto(escribir(path.join(r, 'n'), n)).ok, false);
+  assert.equal(validarFoto(escribir(path.join(r, 'n'), n)).motivo, 'foto invalida: version debe ser 1');
 });
 
 test('verif C1: revision-previa con turno null, llamadas vacias y revisionAnterior completa', (t) => {
@@ -236,9 +236,8 @@ test('verif C8: --timeout 0, -1, 1.5, abc salen con 2 sin llamar al motor', (t) 
   assert.equal(llamadas(esc).length, 1);
 });
 
-// Detalle reportado (no bloqueante): armarPrompt reemplaza {{FOTO}} antes que {{ACCIONES}},
-// asi que un marcador dentro del nombre de la carpeta se reemplaza. Queda como todo.
-test('verif detalle: una carpeta cuyo nombre trae {{ACCIONES}} llega intacta al prompt', { todo: 'detalle reportado al implementador' }, async (t) => {
+// armarPrompt reemplaza en una sola pasada: un marcador dentro del nombre de la carpeta no se vuelve a leer.
+test('verif detalle: una carpeta cuyo nombre trae {{ACCIONES}} llega intacta al prompt', async (t) => {
   const r = raiz(t);
   const dir = escribir(path.join(r, 'x{{ACCIONES}}y'), foto('tiempo'));
   const esc = path.join(r, 'esc.json');
