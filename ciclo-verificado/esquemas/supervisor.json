@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "accion": { "type": "string", "enum": ["continuar", "extender", "cancelar", "relanzar", "avisar"] },
+    "tipoCausa": {
+      "type": "string",
+      "enum": ["infraestructura", "agente", "orquestador", "contenido", "ninguna"]
+    },
+    "causa": { "type": "string", "minLength": 1 },
+    "evidencia": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "mensajeAgente": { "type": "string", "minLength": 1 }
+  },
+  "required": ["accion", "tipoCausa", "causa", "evidencia"],
+  "additionalProperties": false
+}
