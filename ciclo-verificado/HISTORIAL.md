@@ -145,7 +145,13 @@ reglas de delegación y de cuotas está en
   La revisión del PR encontró ajustes de git que cambiaban el resultado
   (`GIT_DIFF_OPTS`, `diff.indentHeuristic`). Taparlos uno por uno dejaba
   abierta la puerta al siguiente, así que esa comparación corre con un
-  entorno limpio (decisión de Juan).
+  entorno limpio (decisión de Juan). El techo de búsqueda
+  (`GIT_CEILING_DIRECTORIES`) tampoco alcanzaba: git lo ignora si la carpeta
+  temporal es una ruta relativa, y lo parte si la ruta lleva el separador de
+  listas. Desde el 16-12-2026 va `GIT_DIR` a una ruta que no existe, que
+  apaga la búsqueda. El mismo día, la lectura de `HEAD` pasó de `git show` a
+  `git ls-tree` y `git cat-file`: un fallo de `git show` se tomaba por
+  "archivo nuevo" y la prueba cambiaba sin aviso.
 - **Auditoría de OpenCode:** un seguimiento de `cd` que movía la base dejaba
   esconder salidas, y se quitó (PR #4 de las skills, 08-12-2026): un `cd`
   solo suma bases. La clasificación en `fuera`, `temporal`, `negado` y

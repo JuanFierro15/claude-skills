@@ -367,8 +367,10 @@ borradas):
   cambiarle la sangría, sí. No sabe qué pruebas son ajustables: eso está en
   la instrucción y lo compara el verificador. Usa `git diff --no-index` sobre
   dos copias temporales sin BOM ni CRLF, con un entorno limpio: sin las
-  variables `GIT_*` ni la configuración de git de quien corre el script, para
-  que el resultado no dependa de ellas. Toda prueba que existía y cambió se
+  variables `GIT_*` ni la configuración de git de quien corre el script, y
+  con `GIT_DIR` en una ruta que no existe, para que git no busque ningún
+  repositorio y el resultado no dependa de ellos. `git ls-tree` dice si el
+  archivo existía: si git falla, no se toma por nuevo. Toda prueba que existía y cambió se
   compara o avisa: si no se puede comparar (git falla, o el archivo de
   `HEAD` o el de hoy no se puede leer, pasa de 2 MB, es binario o no es
   UTF-8), la señal sale con `linea` en `null` y el motivo, y las demás
