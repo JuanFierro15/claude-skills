@@ -390,6 +390,7 @@ export function bootMsDesdeUptime(ahoraMs, textoUptime) {
   if (!/^\d+(\.\d{1,2})?$/.test(primero)) return null;
   const [enteros, decimales = ''] = primero.split('.');
   const centesimas = Number(enteros) * 100 + Number(decimales.padEnd(2, '0'));
+  if (!Number.isSafeInteger(centesimas * 10)) return null;
   return ahoraMs - centesimas * 10;
 }
 

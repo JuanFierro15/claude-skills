@@ -12057,7 +12057,7 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
     }
   });
 
-  test('bootMsDesde e inicioMsDesdeTicks dan los numeros calculados a mano', () => {
+  test('bootMsDesdeUptime e inicioMsDesdeTicks dan los numeros calculados a mano', () => {
     assert.equal(bootMsDesdeUptime(2_000_000_000_000, '12345.67 999.00\n'), 1_999_987_654_330);
     assert.equal(bootMsDesdeUptime(1_800_000_000_000, '1234.56 0\n'), 1_799_998_765_440);
     assert.equal(bootMsDesdeUptime(1_800_000_000_000, '2400.00 0\n'), 1_799_997_600_000);
@@ -12084,6 +12084,12 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
     for (const malo of ['', '   \n', 'abc', '-1.00 2', '1.234 5', '1.ab 0', '3. 1', '1e3 5', null, undefined, 123]) {
       assert.equal(bootMsDesdeUptime(5_000, malo), null, `uptime ${JSON.stringify(malo)}`);
     }
+  });
+
+  test('B5.3 C1: bootMsDesdeUptime respeta el limite de Number.isSafeInteger del uptime en ms', () => {
+    assert.equal(bootMsDesdeUptime(9_007_199_254_740_991, '9007199254740.99 0\n'), 1);
+    assert.equal(bootMsDesdeUptime(9_007_199_254_740_991, '9007199254741.00 0\n'), null);
+    assert.equal(bootMsDesdeUptime(9_007_199_254_740_991, '9'.repeat(310) + ' 0\n'), null);
   });
 
   test('B5.1 C5: limites exactos de Number.isSafeInteger en starttimeDeStat y tickMsDeClkTck', () => {
@@ -12236,6 +12242,7 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
     ['con uptime ilegible', { clkTck: '100', uptime: 'basura 0\n' }],
     ['con uptime negativo', { clkTck: '100', uptime: '-1.00 2\n' }],
     ['con uptime de tres decimales', { clkTck: '100', uptime: '1.234 5\n' }],
+    ['con uptime de 310 digitos', { clkTck: '100', uptime: '9'.repeat(310) + ' 0\n' }],
   ]) {
     test(`B5.1 C4: ${nombre} usa etimes para todos los procesos`, async () => {
       await conEntorno(opciones, async (entorno, lanzar) => {
@@ -12287,14 +12294,14 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
     });
   });
 
-  test('C1: bootMs se calcula una sola vez por observador, aunque self/stat cambie entre pasadas', async () => {
+  test('C1: bootMs se calcula una sola vez por observador, aunque uptime cambie entre pasadas', async () => {
     await conEntorno({ clkTck: '100', ticksPropios: 123456 }, async (entorno, lanzar) => {
       const pid = 9_070_010;
       entorno.stat(pid, statTexto(pid, 'node', 200000));
       entorno.salidaPs(1, [filaPs(pid, 1, 'node', 'node a.js', 5)]);
       const obs = lanzar({ pollMs: 500 });
       await obs.esperarPasadas(1);
-      fs.writeFileSync(path.join(path.dirname(entorno.config), 'proc', 'self', 'stat'), statTexto(1, 'node', 999999));
+      fs.writeFileSync(path.join(path.dirname(entorno.config), 'proc', 'uptime'), '9999.00 0\n');
       await obs.esperarPasadas(2);
       const res = await obs.finalizar();
       assert.deepEqual(resumen(res.pasadas[0]), [[pid, 1, 'node', 'node a.js', 1_800_000_765_450]]);

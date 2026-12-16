@@ -143,25 +143,25 @@ describe('Verificador etimes-unix: funciones puras', () => {
 });
 
 describe('Verificador etimes-unix: script entero', () => {
-  test('bootMs se calcula una vez: cambiar self/stat entre pasadas no mueve inicioMs', async () => {
+  test('bootMs se calcula una vez: cambiar uptime entre pasadas no mueve inicioMs', async () => {
     await con({}, async (e) => {
       e.stat(501, stat(501, 'node', 1500));
       e.ps(1, ['501 1 node node a.js 3']);
       const r = await observar(e, {
         pasadas: 3,
-        entreMedio: () => fs.writeFileSync(path.join(e.proc, 'self', 'stat'), stat(1, 'node', 9000)),
+        entreMedio: () => fs.writeFileSync(path.join(e.proc, 'uptime'), '9999.00 0\n'),
       });
       for (const lista of [...r.pasadas, r.final]) assert.deepEqual(lista.map((p) => p.inicioMs), [2_000_000_005_010]);
     });
   });
 
-  test('si self/stat desaparece despues de arrancar, sigue en modo /proc (no mezcla fuentes)', async () => {
+  test('si uptime desaparece despues de arrancar, sigue en modo /proc (no mezcla fuentes)', async () => {
     await con({}, async (e) => {
       e.stat(501, stat(501, 'node', 1500));
       e.ps(1, ['501 1 node node a.js 3', '502 1 node node b.js 3']);
       const r = await observar(e, {
         pasadas: 3,
-        entreMedio: () => fs.rmSync(path.join(e.proc, 'self'), { recursive: true, force: true }),
+        entreMedio: () => fs.rmSync(path.join(e.proc, 'uptime'), { force: true }),
       });
       for (const lista of [...r.pasadas, r.final]) {
         assert.deepEqual(lista.map((p) => [p.pid, p.inicioMs]), [[501, 2_000_000_005_010]]);
