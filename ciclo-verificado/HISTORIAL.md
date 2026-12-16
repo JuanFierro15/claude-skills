@@ -142,6 +142,10 @@ reglas de delegación y de cuotas está en
   Medido en las fusiones a `main` de este repositorio: 13 cambiaron pruebas
   viejas, con entre 1 y 20 grupos de líneas cada una (37 líneas la mayor).
   En 150 archivos al azar con solo líneas agregadas, ningún aviso.
+  La revisión del PR encontró ajustes de git que cambiaban el resultado
+  (`GIT_DIFF_OPTS`, `diff.indentHeuristic`). Taparlos uno por uno dejaba
+  abierta la puerta al siguiente, así que esa comparación corre con un
+  entorno limpio (decisión de Juan).
 - **Auditoría de OpenCode:** un seguimiento de `cd` que movía la base dejaba
   esconder salidas, y se quitó (PR #4 de las skills, 08-12-2026): un `cd`
   solo suma bases. La clasificación en `fuera`, `temporal`, `negado` y
