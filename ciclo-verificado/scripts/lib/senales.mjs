@@ -3,6 +3,8 @@
 // lineas cambiadas o borradas en pruebas que ya existian, silenciadores del
 // lint o de los tipos y cambios de configuracion.
 
+import { isUtf8 } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -162,7 +164,11 @@ function esArchivoEnDisco(rutaAbs) {
 
 function leerContenidoHead(repo, ruta) {
   const res = ejecutarGit(repo, ['show', `HEAD:${ruta}`]);
-  if (res.error || res.status !== 0) {
+  // Con error (no arranco, o paso de maxBuffer) no se sabe si existe en HEAD.
+  if (res.error) {
+    return { existe: false, error: res.error, buffer: Buffer.alloc(0) };
+  }
+  if (res.status !== 0) {
     return { existe: false, buffer: Buffer.alloc(0) };
   }
   return { existe: true, buffer: res.stdout };
@@ -205,14 +211,36 @@ function recortarTextoGrupo(lineas) {
   return texto;
 }
 
+// Lanza git sin las variables GIT_* ni la configuracion de quien corre el
+// script: taparlas una por una dejaba pasar la siguiente. HOME y
+// XDG_CONFIG_HOME van a la carpeta temporal, que no tiene configuracion, y el
+// techo evita la del repositorio que contenga al temporal del sistema.
+function ejecutarGitLimpio(carpeta, args) {
+  const entorno = {};
+  for (const [clave, valor] of Object.entries(process.env)) {
+    if (!clave.toUpperCase().startsWith('GIT_')) entorno[clave] = valor;
+  }
+  entorno.HOME = carpeta;
+  entorno.XDG_CONFIG_HOME = carpeta;
+  entorno.GIT_CONFIG_NOSYSTEM = '1';
+  entorno.GIT_CEILING_DIRECTORIES = path.dirname(carpeta);
+  return spawnSync('git', ['-C', carpeta, ...args], {
+    encoding: 'buffer',
+    windowsHide: true,
+    maxBuffer: 50 * 1024 * 1024,
+    env: entorno,
+  });
+}
+
 /**
  * Compara dos listas de lineas con git diff --no-index sobre copias temporales
  * sin BOM ni CRLF y devuelve los grupos de lineas cambiadas o borradas.
  * Se compara por posicion y no con calcularLineasAgregadas porque a ese conteo
- * se le escapa una linea borrada que aparece igual en una prueba nueva; las
- * banderas evitan que la configuracion de git de cada quien cambie el resultado.
+ * se le escapa una linea borrada que aparece igual en una prueba nueva; la
+ * comparacion corre con un entorno de git limpio para no depender de la
+ * configuracion ni de las variables GIT_* de quien corre el script.
  */
-export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutarGit) {
+export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutarGitLimpio) {
   const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'senales-diff-'));
   try {
     fs.writeFileSync(path.join(carpeta, 'head.txt'), lineasHead.map((linea) => `${linea}\n`).join(''), 'utf8');
@@ -220,14 +248,9 @@ export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutar
     const res = ejecutar(carpeta, [
       'diff',
       '--no-index',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-color',
       '--text',
-      '--minimal',
-      '--indent-heuristic',
+      '--diff-algorithm=minimal',
       '-U0',
-      '--inter-hunk-context=0',
       '--',
       'head.txt',
       'hoy.txt',
@@ -301,6 +324,10 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     const head = leerContenidoHead(repo, archivo);
     const enDisco = esArchivoEnDisco(rutaAbs);
 
+    // Sin el de HEAD no se puede comparar, pero el resto de las senales (foco,
+    // sobre todo) se sigue buscando como en un archivo nuevo.
+    if (esPrueba && head.error) avisarPruebaSinComparar(archivo, head.error.message);
+
     if (esArchivoDeConfiguracion(archivo)) {
       const detalle = !head.existe ? 'nuevo' : !enDisco ? 'borrado' : 'modificado';
       senales.push({ tipo: 'configuracion', archivo, linea: null, detalle });
@@ -363,22 +390,26 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
           });
         }
 
-        try {
-          const grupos = compararLineasConHead(lineasHead, lineasHoy);
-          for (const grupo of grupos) {
-            if (grupo.b === 0) continue;
-            const rango = grupo.b === 1 ? `${grupo.a}` : `${grupo.a}-${grupo.a + grupo.b - 1}`;
-            const sufijo =
-              grupo.viejo.trim() === grupo.nuevo.trim() ? ' (el recorte no muestra la diferencia)' : '';
-            senales.push({
-              tipo: 'pruebaCambiada',
-              archivo,
-              linea: grupo.c === 0 ? 1 : grupo.c,
-              detalle: `HEAD ${rango}: antes: ${grupo.viejo} | ahora: ${grupo.nuevo}${sufijo}`,
-            });
+        if (!isUtf8(bufferHoy) || !isUtf8(head.buffer)) {
+          avisarPruebaSinComparar(archivo, 'el archivo de HEAD o el de hoy no es UTF-8');
+        } else {
+          try {
+            const grupos = compararLineasConHead(lineasHead, lineasHoy);
+            for (const grupo of grupos) {
+              if (grupo.b === 0) continue;
+              const rango = grupo.b === 1 ? `${grupo.a}` : `${grupo.a}-${grupo.a + grupo.b - 1}`;
+              const sufijo =
+                grupo.viejo.trim() === grupo.nuevo.trim() ? ' (el recorte no muestra la diferencia)' : '';
+              senales.push({
+                tipo: 'pruebaCambiada',
+                archivo,
+                linea: grupo.c === 0 ? 1 : grupo.c,
+                detalle: `HEAD ${rango}: antes: ${grupo.viejo} | ahora: ${grupo.nuevo}${sufijo}`,
+              });
+            }
+          } catch (err) {
+            avisarPruebaSinComparar(archivo, err.message);
           }
-        } catch (err) {
-          avisarPruebaSinComparar(archivo, err.message);
         }
       }
     }

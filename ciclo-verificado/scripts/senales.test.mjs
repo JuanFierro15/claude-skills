@@ -949,3 +949,334 @@ test('C6-correccion: si el recorte iguala antes y ahora el detalle lo aclara', (
     },
   ]);
 });
+
+test('C1 entorno limpio: la configuracion de git y las variables GIT_* no cambian las senales ni la comparacion', (t) => {
+  const repo = crearRepo(t);
+  escribir(
+    repo,
+    'tests/cercanos.spec.ts',
+    [
+      'const a = 1;',
+      'const b = 2;',
+      'const c = 3;',
+      'const d = 4;',
+      'const e = 5;',
+      'const f = 6;',
+      'const g = 7;',
+      '',
+    ].join('\n'),
+  );
+  escribir(
+    repo,
+    'tests/agregada.spec.ts',
+    ['const base = 1;', 'const otro = 2;', ''].join('\n'),
+  );
+  escribir(
+    repo,
+    'tests/beforeeach.spec.ts',
+    [
+      'beforeEach(() => {',
+      '  a();',
+      '});',
+      'beforeEach(() => {',
+      '  a();',
+      '});',
+      '',
+    ].join('\n'),
+  );
+  confirmar(repo);
+
+  escribir(
+    repo,
+    'tests/cercanos.spec.ts',
+    [
+      'const a = 1;',
+      'const b = 20;',
+      'const c = 3;',
+      'const d = 40;',
+      'const e = 5;',
+      'const f = 6;',
+      'const g = 7;',
+      '',
+    ].join('\n'),
+  );
+  escribir(
+    repo,
+    'tests/agregada.spec.ts',
+    ['const base = 10;', 'const otro = 2;', "test('nueva', () => {", '  const x = 1;', '});', ''].join('\n'),
+  );
+  escribir(
+    repo,
+    'tests/beforeeach.spec.ts',
+    ['  a();', 'beforeEach(() => {', '  a();', '});', ''].join('\n'),
+  );
+
+  const esperadas = [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/agregada.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const base = 1; | ahora: const base = 10;',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/beforeeach.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: beforeEach(() => { | ahora: (nada en ese lugar)',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/beforeeach.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 3: antes: }); | ahora: (nada en ese lugar)',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/cercanos.spec.ts',
+      linea: 2,
+      detalle: 'HEAD 2: antes: const b = 2; | ahora: const b = 20;',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/cercanos.spec.ts',
+      linea: 4,
+      detalle: 'HEAD 4: antes: const d = 4; | ahora: const d = 40;',
+    },
+  ];
+  const gruposEsperados = [
+    { a: 1, b: 1, c: 0, d: 0, viejo: 'beforeEach(() => {', nuevo: '(nada en ese lugar)' },
+    { a: 3, b: 1, c: 1, d: 0, viejo: '});', nuevo: '(nada en ese lugar)' },
+  ];
+  const lineasHead = ['beforeEach(() => {', '  a();', '});', 'beforeEach(() => {', '  a();', '});'];
+  const lineasHoy = ['  a();', 'beforeEach(() => {', '  a();', '});'];
+
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'senales-entorno-'));
+  t.after(() => {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  });
+  const ajustes = [
+    ['diff.algorithm', 'histogram'],
+    ['diff.indentHeuristic', 'false'],
+    ['diff.interHunkContext', '10'],
+    ['diff.context', '10'],
+    ['diff.external', '/no/existe/comando-diff'],
+    ['diff.noprefix', 'true'],
+    ['color.ui', 'always'],
+  ];
+  const contenidoConfig = [
+    '[diff]',
+    '  algorithm = histogram',
+    '  indentHeuristic = false',
+    '  interHunkContext = 10',
+    '  context = 10',
+    '  external = /no/existe/comando-diff',
+    '  noprefix = true',
+    '[color]',
+    '  ui = always',
+    '',
+  ].join('\n');
+  const configGlobal = path.join(raiz, 'gitconfig');
+  fs.writeFileSync(configGlobal, contenidoConfig);
+  const homeFalso = path.join(raiz, 'home');
+  fs.mkdirSync(homeFalso);
+  fs.writeFileSync(path.join(homeFalso, '.gitconfig'), contenidoConfig);
+  const xdgFalso = path.join(raiz, 'xdg');
+  fs.mkdirSync(path.join(xdgFalso, 'git'), { recursive: true });
+  fs.writeFileSync(path.join(xdgFalso, 'git', 'config'), contenidoConfig);
+
+  const nombres = [
+    'GIT_CONFIG_GLOBAL',
+    'HOME',
+    'XDG_CONFIG_HOME',
+    'GIT_CONFIG_COUNT',
+    'GIT_DIFF_OPTS',
+    'git_diff_opts',
+    'GIT_EXTERNAL_DIFF',
+    ...ajustes.flatMap((_, i) => [`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`]),
+  ];
+  guardarVariables(t, nombres);
+  const limpiar = () => {
+    for (const nombre of nombres) delete process.env[nombre];
+  };
+
+  const entornos = [
+    ['sin entorno', () => {}],
+    ['GIT_CONFIG_GLOBAL', () => { process.env.GIT_CONFIG_GLOBAL = configGlobal; }],
+    ['HOME con .gitconfig', () => { process.env.HOME = homeFalso; }],
+    ['XDG_CONFIG_HOME con git/config', () => { process.env.XDG_CONFIG_HOME = xdgFalso; }],
+    [
+      'GIT_CONFIG_COUNT',
+      () => {
+        ajustes.forEach(([clave, valor], i) => {
+          process.env[`GIT_CONFIG_KEY_${i}`] = clave;
+          process.env[`GIT_CONFIG_VALUE_${i}`] = valor;
+        });
+        process.env.GIT_CONFIG_COUNT = String(ajustes.length);
+      },
+    ],
+    ['GIT_DIFF_OPTS', () => { process.env.GIT_DIFF_OPTS = '-u3'; }],
+    ['git_diff_opts en minusculas', () => { process.env.git_diff_opts = '-u3'; }],
+    ['GIT_EXTERNAL_DIFF', () => { process.env.GIT_EXTERNAL_DIFF = '/no/existe/comando-diff'; }],
+  ];
+
+  for (const [nombre, aplicar] of entornos) {
+    limpiar();
+    aplicar();
+    const antes = { ...process.env };
+    assert.deepEqual(detectar(repo), esperadas, nombre);
+    assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), gruposEsperados, nombre);
+    assert.deepEqual({ ...process.env }, antes, nombre);
+  }
+  limpiar();
+});
+
+test('C2 entorno limpio: GIT_DIR, GIT_WORK_TREE y la configuracion local del temporal no cambian la comparacion', (t) => {
+  const lineasHead = ['const a = 1;', 'const b = 2;', 'const c = 3;'];
+  const lineasHoy = ['const a = 1;', 'const b = 20;', 'const c = 3;'];
+  const esperado = [{ a: 2, b: 1, c: 2, d: 1, viejo: 'const b = 2;', nuevo: 'const b = 20;' }];
+
+  guardarVariables(t, ['GIT_DIR', 'GIT_WORK_TREE', 'TMP', 'TEMP', 'TMPDIR']);
+  const limpiar = () => {
+    for (const nombre of ['GIT_DIR', 'GIT_WORK_TREE', 'TMP', 'TEMP', 'TMPDIR']) {
+      delete process.env[nombre];
+    }
+  };
+  limpiar();
+
+  assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado);
+
+  const otro = crearRepo(t);
+  escribir(otro, 'otro.txt', 'otro\n');
+  confirmar(otro);
+  process.env.GIT_DIR = path.join(otro, '.git');
+  process.env.GIT_WORK_TREE = otro;
+  assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado);
+  limpiar();
+
+  const repoLocal = crearRepo(t);
+  gitEn(repoLocal, ['config', 'diff.external', '/no/existe/comando-diff']);
+  gitEn(repoLocal, ['config', 'diff.context', '10']);
+  const temporal = path.join(repoLocal, 'temporal');
+  fs.mkdirSync(temporal);
+  process.env.TMP = temporal;
+  process.env.TEMP = temporal;
+  process.env.TMPDIR = temporal;
+  assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado);
+  limpiar();
+});
+
+test('C3 entorno limpio: quita todas las claves GIT_ sin distinguir mayusculas', (t) => {
+  const lineasHead = ['a', 'b', 'c', 'd', 'e'];
+  const lineasHoy = ['a', 'B', 'c', 'd', 'e'];
+  const esperado = [{ a: 2, b: 1, c: 2, d: 1, viejo: 'b', nuevo: 'B' }];
+
+  guardarVariables(t, ['gIt_DiFf_OpTs']);
+  process.env.gIt_DiFf_OpTs = '-u3';
+  assert.deepEqual(compararLineasConHead(lineasHead, lineasHoy), esperado);
+  delete process.env.gIt_DiFf_OpTs;
+});
+
+test('C4 UTF-8: un archivo de prueba no UTF-8 avisa sin comparar lineas y conserva las demas senales', (t) => {
+  const repo = crearRepo(t);
+  const manana1252 = Buffer.from('// ma\xF1ana\nexpect(1).toBe(1);\n', 'latin1');
+  const mananaE1252 = Buffer.from('// ma\xE1ana\nexpect(1).toBe(1);\n', 'latin1');
+  const utf8Valido = '// mañana\nexpect(1).toBe(1);\n';
+
+  escribir(repo, 'tests/cp1252-a-cp1252.spec.ts', manana1252);
+  escribir(repo, 'tests/cp1252-a-utf8.spec.ts', manana1252);
+  escribir(repo, 'tests/utf8-a-cp1252.spec.ts', utf8Valido);
+  escribir(repo, 'tests/utf8-bom.spec.ts', '\uFEFFconst a = 1;\n');
+  escribir(repo, 'tests/utf8-tildes-emoji.spec.ts', "// mañana 😀\nconst valor = 'niño';\n");
+  escribir(
+    repo,
+    'tests/cp1252-con-senales.spec.ts',
+    Buffer.from('// ma\xF1ana\nexpect(1).toBe(1);\nexpect(2).toBe(2);\n', 'latin1'),
+  );
+  escribir(repo, 'src/cp1252.ts', Buffer.from('// ma\xF1ana\nexport const a = 1;\n', 'latin1'));
+  confirmar(repo);
+
+  escribir(repo, 'tests/cp1252-a-cp1252.spec.ts', mananaE1252);
+  escribir(repo, 'tests/cp1252-a-utf8.spec.ts', utf8Valido);
+  escribir(repo, 'tests/utf8-a-cp1252.spec.ts', mananaE1252);
+  escribir(repo, 'tests/utf8-bom.spec.ts', '\uFEFFconst a = 2;\n');
+  escribir(repo, 'tests/utf8-tildes-emoji.spec.ts', "// mañana 😀\nconst valor = 'niña';\n");
+  escribir(
+    repo,
+    'tests/cp1252-con-senales.spec.ts',
+    Buffer.from(`// ma\xF1ana\n${FIT}\nexpect(1).toBe(1);\n`, 'latin1'),
+  );
+  escribir(repo, 'tests/nueva-cp1252.spec.ts', Buffer.from('// ma\xF1ana\nexpect(1).toBe(1);\n', 'latin1'));
+  escribir(repo, 'src/cp1252.ts', Buffer.from('// ma\xF1ana\nexport const a = 2;\n', 'latin1'));
+
+  const aviso = 'no se pudo comparar con HEAD: el archivo de HEAD o el de hoy no es UTF-8';
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/cp1252-a-cp1252.spec.ts',
+      linea: null,
+      detalle: aviso,
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/cp1252-a-utf8.spec.ts',
+      linea: null,
+      detalle: aviso,
+    },
+    {
+      tipo: 'menosAserciones',
+      archivo: 'tests/cp1252-con-senales.spec.ts',
+      linea: null,
+      detalle: 'aserciones: 2 en HEAD, 1 ahora',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/cp1252-con-senales.spec.ts',
+      linea: null,
+      detalle: aviso,
+    },
+    { tipo: 'foco', archivo: 'tests/cp1252-con-senales.spec.ts', linea: 2, detalle: FIT },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/utf8-a-cp1252.spec.ts',
+      linea: null,
+      detalle: aviso,
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/utf8-bom.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 2;',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/utf8-tildes-emoji.spec.ts',
+      linea: 2,
+      detalle: "HEAD 2: antes: const valor = 'niño'; | ahora: const valor = 'niña';",
+    },
+  ]);
+});
+
+test('C5 HEAD ilegible: un error de git al leer HEAD avisa con su mensaje y un archivo nuevo sigue igual', (t) => {
+  const repo = crearRepo(t);
+  const enorme = path.join(repo, 'tests/enorme.spec.ts');
+  fs.mkdirSync(path.dirname(enorme), { recursive: true });
+  fs.writeFileSync(enorme, Buffer.alloc(51 * 1024 * 1024, 120));
+  t.after(() => {
+    fs.rmSync(enorme, { force: true });
+  });
+  confirmar(repo);
+
+  escribir(repo, 'tests/enorme.spec.ts', `const a = 2;\n${FIT}\n`);
+  escribir(repo, 'tests/nueva.spec.ts', `${FIT}\n`);
+
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/enorme.spec.ts',
+      linea: null,
+      detalle: 'no se pudo comparar con HEAD: spawnSync git ENOBUFS',
+    },
+    { tipo: 'foco', archivo: 'tests/enorme.spec.ts', linea: 2, detalle: FIT },
+    { tipo: 'foco', archivo: 'tests/nueva.spec.ts', linea: 1, detalle: FIT },
+  ]);
+});

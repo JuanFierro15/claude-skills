@@ -142,8 +142,6 @@ export function ejecutarGit(repo, args) {
     encoding: 'buffer',
     windowsHide: true,
     maxBuffer: 50 * 1024 * 1024,
-    // Git lee GIT_DIFF_OPTS despues de las banderas y pisa -U0; vacia la ignora.
-    env: { ...process.env, GIT_DIFF_OPTS: '' },
   });
 }
 
