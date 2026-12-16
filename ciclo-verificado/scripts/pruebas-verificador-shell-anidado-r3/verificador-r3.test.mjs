@@ -244,7 +244,8 @@ test('C6: casos exactos de la instruccion', () => {
   esNada('bash -c ls; '.repeat(200));
   assert.ok(Date.now() - inicio < 1000, '200 cadenas iguales tardaron mucho');
   esFuera('bash -c "cat C:/x');
-  for (const command of ['echo "hola', "cat > a.txt <<'EOF'\nit's bash -c fine\nEOF", "ls # don't"]) {
+  esFuera('echo "hola');
+  for (const command of ["cat > a.txt <<'EOF'\nit's bash -c fine\nEOF", "ls # don't"]) {
     assert.deepEqual(clases(command), auditarConMain([evento(command)], ALCANCE).map((a) => a.clase), command);
   }
 });

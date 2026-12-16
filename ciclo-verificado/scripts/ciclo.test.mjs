@@ -8922,7 +8922,8 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     // El lector no puede cerrar la comilla: informa porque nombra una terminal.
     unicoFuera('bash -c "cat C:/x');
     // Sin terminal que analizar, lo mismo que `main`.
-    for (const command of ['echo "hola', "cat > a.txt <<'EOF'\nit's bash -c fine\nEOF", "ls # don't", 'ls # bash -c "cat C:/secreto.txt"']) {
+    unicoFuera('echo "hola');
+    for (const command of ["cat > a.txt <<'EOF'\nit's bash -c fine\nEOF", "ls # don't", 'ls # bash -c "cat C:/secreto.txt"']) {
       assert.deepEqual(
         accesos(command).map((acceso) => acceso.clase),
         auditarConMain([evento(command)], ALCANCE).map((acceso) => acceso.clase),
@@ -12095,6 +12096,134 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
       'bas"h" -c \\\n  "cp --target-directory=C:/otra a.txt"',
       'bash -c {fd}>/dev/null "cp --target-directory=C:/otra a.txt"',
       'bash -c >&1.log "cp --target-directory=C:/otra a.txt"',
+    ];
+    for (const command of comandos) {
+      const lista = auditarAccesosOpencode([evento(command), evento(command)], ALCANCE);
+      assert.deepEqual(lista.map((acceso) => acceso.clase), ['fuera', 'fuera'], command);
+    }
+  });
+
+  test('B5.2 C1: nombre de terminal por valor de cada palabra en POSIX y Windows', () => {
+    for (const command of [
+      '.\\tools\\bas"h" -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'bin\\bas"h" -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      "bas$''h -c \\\n  \"cp --target-directory=C:/otra a.txt\"",
+      'bas$""h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      "'ba''sh' -c \\\n  \"cp --target-directory=C:/otra a.txt\"",
+      '"/usr/bin/ba"sh -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'bin/ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'C:\\tools\\BASH.EXE -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'b\\a\\s\\h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'p"w"sh -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      "ba$'\\s'h -c \\\n  \"cp --target-directory=C:/otra a.txt\"",
+      "bas$'\\\\'h -c \\\n  \"cp --target-directory=C:/otra a.txt\"",
+      'ba$"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      '.\\x\\"bas"h -c \\\n  "cp --target-directory=C:/otra a.txt" x"',
+      'ba"S"H -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'ba"s"h.EXE -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'ba"s"h\\',
+      'x ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x\tba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x\rba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x\nba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x;ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x&ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x|ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x(ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x)ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x<ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'x>ba"s"h -c \\\n  "cp --target-directory=C:/otra a.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+  });
+
+  test('B5.2 C1: palabras que no nombran una terminal no se informan', () => {
+    for (const command of [
+      'bas"h"x -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      '.\\tools\\bashx -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'push -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      '"c\\md" -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      "ba$'s'x -c \\\n  \"cp --target-directory=C:/otra a.txt\"",
+      'bash2 -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'xbas"h" -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'ba"s".exeh -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'ba"s"hxexe -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      '"ba\\xsh" -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      "x\\\\bas'h' -c \\\n  \"cp --target-directory=C:/otra a.txt\"",
+      'echo "x;b"ash -c \\\n  "cp --target-directory=C:/otra a.txt"',
+    ]) {
+      ningunoFuera(command);
+    }
+  });
+
+  test('B5.2 C2: comilla sin cerrar informa; continuacion sin terminal ni comandos legibles cambian', () => {
+    for (const command of [
+      'echo "abc',
+      "ls; echo 'abc",
+      "echo $'abc",
+      'echo $"abc',
+      'echo "abc\\',
+      "echo $'abc\\",
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      'echo abc \\\n  def',
+      'echo abc\\',
+      'echo \\" \\\n  abc',
+      'echo "a\\"b" \\\n  c',
+      'echo "a\\nb" \\\n  c',
+      "echo $'\\'' \\\n  c",
+      'git log',
+      'ls -la',
+    ]) {
+      ningunoFuera(command);
+    }
+  });
+
+  test('B5.2 C3: descriptor {nombre[indice]}> en POSIX', () => {
+    for (const command of [
+      'bash -c {fd[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {FD[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {a_1[i+1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0}>/dev/null "ls"',
+      'bash -c {fd[0',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      'bash -c {fd[0]}>/dev/null "ls"',
+      'bash -c {fd[0]x}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0\n1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0\r1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0],fd[1]} "ls"',
+      'bash -c {1x[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0]} >/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c a{fd[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0]} "ls"',
+    ]) {
+      ningunoFuera(command);
+    }
+  });
+
+  test('B5.2 C4: duplicacion de descriptor seguida de comilla o texto informa', () => {
+    unicoFuera('bash -c >&1"x" "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&2-x "cp --target-directory=C:/otra a.txt"');
+  });
+
+  test('B5.2 C5: con cmd y PowerShell la regla del indice no cambia la lectura', () => {
+    ningunoFuera('cmd //c "echo \' {fd[0}>x \'"');
+    ningunoFuera('powershell -c "Get-ChildItem src {fd[0]}>x"');
+    unicoFuera('powershell -c "cp --target-directory=C:/otra {fd[0]}>x a.txt"');
+    unicoFuera('cmd /c "cp --target-directory=C:/otra {fd[0]}>x a.txt"');
+  });
+
+  test('B5.2 C6: repetir comandos de C1 y C3 en dos eventos informa los dos', () => {
+    const comandos = [
+      '.\\tools\\bas"h" -c \\\n  "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
     ];
     for (const command of comandos) {
       const lista = auditarAccesosOpencode([evento(command), evento(command)], ALCANCE);

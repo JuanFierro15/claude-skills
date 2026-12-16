@@ -305,9 +305,10 @@ Límites:
   (comillas sin cerrar, heredoc sin su delimitador, una `\` con salto de
   línea, una redirección sin destino) informa: una cadena interna informa
   siempre, y el texto del comando informa si nombra una terminal. Por eso hay
-  avisos de más en comandos raros pero legítimos. Ahora también se informan
-  un nombre de terminal partido con comillas o `\` cuando el lector no puede
-  leer el texto (`bas"h" -c \` con salto de línea), `{nombre}>` como
+  avisos de más en comandos raros pero legítimos. Cuando el lector no puede
+  leer el texto, también se informa si alguna palabra (leída como en bash o
+  como en Windows) termina en el nombre de una terminal, o si queda una
+  comilla sin cerrar; `{nombre}>` y `{nombre[indice]}>` cuentan como
   descriptor (`bash -c {fd}>/dev/null "..."`) y `>&archivo` cuando el archivo
   empieza con dígito o `-` (`>&1.log`); en `>&`, solo `-`, dígitos o dígitos
   con `-` son una duplicación (issue #44);
