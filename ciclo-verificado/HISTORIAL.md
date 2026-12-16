@@ -159,6 +159,14 @@ reglas de delegación y de cuotas está en
   vacía falsa: lista blanca de tipos de paso (D1), `manage_task` solo con
   `list`, `status` o `kill` (D2), campo repetido deja el turno sin auditar
   (D3) y un `run_command` negado no cuenta como corrido sin sandbox (D5).
+- **Hora de inicio de `/proc` en Linux** (14-12-2026, issue #40): con
+  `ps -o etimes`, en segundos enteros, la revisión de Juan del PR #36 mostró
+  un hijo ajeno cerrado porque parecía nacido antes de que terminara la
+  raíz, dos instancias del mismo PID fundidas en una y un proceso vivo
+  partido en dos entre pasadas. Se eligió leer `/proc/<pid>/stat` y no un
+  margen en las comparaciones: corrige los tres casos en la fuente y no
+  toca las reglas de enlace que comparte Windows. Un margen tampoco
+  separaba dos instancias del mismo segundo. macOS sigue con `etimes`.
 
 ## agy (`referencia/agy.md`)
 

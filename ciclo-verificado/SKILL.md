@@ -454,9 +454,11 @@ si algo de otra tarea se cayó:
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
   quedar vivo un proceso del turno, pero no se cierra uno de otra tarea. En
-  Unix `inicioMs` sale de `etimes` en segundos, así que un PID reutilizado
-  dentro del mismo segundo todavía podría enlazar un proceso ajeno (límite
-  conocido, issue aparte).
+  Linux `inicioMs` sale de `/proc/<pid>/stat` y la hora de arranque sale de
+  `/proc/uptime`, con hasta 2 ticks de error (unos 20 ms con `CLK_TCK` 100)
+  y siempre en o después del nacimiento real. En macOS, sin `/proc`, sale de
+  `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
+  todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
 
 Según el estado:
 
