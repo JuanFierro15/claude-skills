@@ -586,7 +586,7 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   una ruta), así que puede haber avisos de más. Ante la duda informa: un
   lector que no puede leer el texto, más de 6 niveles de terminales o más de
   64 cadenas distintas dan un aviso. También informa `fuera` la sintaxis que
-  el lector no modela: una `\` seguida de salto de línea, una redirección sin
+  el lector no modela: una redirección sin
   destino o desconocida, o una cadena interna con `\"`, `\'`, comentarios o
   heredocs. Es a propósito: da avisos de más en comandos raros pero legítimos,
   y nunca uno de menos. `cmd /c` se sigue leyendo como la raíz

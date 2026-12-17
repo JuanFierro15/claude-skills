@@ -24,7 +24,7 @@ export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVer
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';
 export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './lib/presupuesto-gemini.mjs';
-export { auditarAccesosOpencode } from './lib/auditoria.mjs';
+export { auditarAccesosOpencode, leerSegmentos } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
 export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy } from './lib/sesion-agy.mjs';
 

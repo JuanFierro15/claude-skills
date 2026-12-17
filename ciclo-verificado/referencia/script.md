@@ -266,9 +266,13 @@ Límites:
   `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`, `&>` y `&>>`; `>&N`, `<&N`, `>&-` y
   `<&-` no llevan destino aparte (tras ellas no se lee ninguna palabra: lo que
   sigue se lee como cualquier otro texto) y el delimitador de `<<` y `<<-` es
-  su destino, no la cadena de `-c`. Una `\` seguida de salto de línea fuera de
-  comillas simples y del cuerpo de un heredoc, y una redirección sin destino,
-  hacen que el lector no pueda leer el texto: ante la duda, se informa. Un `#`
+  su destino, no la cadena de `-c`. Antes de leer, el lector de bash quita cada
+  `\` seguida de salto de línea como bash (también dentro de comillas dobles;
+  no dentro de comillas simples ni de un comentario); con un heredoc, dentro
+  de `$'...'` o con `\` y `\r` el texto no se lee, y una `\` al final es
+  literal. `$'...'` es una comilla (una `\` escapa el carácter siguiente); `<(`
+  y `>(` al principio de una palabra, o como destino de una redirección, abren
+  un comando aparte, como `$(`. Una redirección sin destino tampoco se lee. Un `#`
   abre comentario solo al principio del texto o después de espacio, tabulador,
   salto de línea, `;`, `&`, `|`, `(` o `)`; después de `{` o `}` es parte de la
   palabra. Las cadenas de `cmd` y de PowerShell se leen además como POSIX: un
@@ -302,14 +306,14 @@ Límites:
 - el análisis siempre termina y, ante la duda, informa: guarda lo ya
   analizado y las cadenas ya revisadas en la misma llamada, corta a los 6
   niveles y a las 64 cadenas distintas, y si el lector no puede leer el texto
-  (comillas sin cerrar, heredoc sin su delimitador, una `\` con salto de
-  línea, una redirección sin destino) informa: una cadena interna informa
-  siempre, y el texto del comando informa si nombra una terminal. Por eso hay
-  avisos de más en comandos raros pero legítimos. Cuando el lector no puede
-  leer el texto, también se informa si alguna palabra (leída como en bash o
-  como en Windows) termina en el nombre de una terminal, o si queda una
-  comilla sin cerrar; `{nombre}>` y `{nombre[indice]}>` cuentan como
-  descriptor (`bash -c {fd}>/dev/null "..."`) y `>&archivo` cuando el archivo
+  (comillas sin cerrar, heredoc sin su delimitador, una redirección sin
+  destino) informa siempre, en cualquier nivel, nombre o no una terminal. Por
+  eso hay avisos de más en comandos raros pero legítimos. El nombre de una
+  terminal se busca en el valor de la palabra, en su texto crudo y en la forma
+  de Windows (el crudo sin `"`, `'`, `^` ni prefijo de unidad: `c^md`,
+  `C:ba"s"h.exe`); una palabra con `$'` o `$"` cuenta como terminal POSIX.
+  `{nombre}>` y `{nombre[indice]}>` (un índice con otro `[` no se lee) cuentan
+  como descriptor (`bash -c {fd}>/dev/null "..."`) y `>&archivo` cuando el archivo
   empieza con dígito o `-` (`>&1.log`); en `>&`, solo `-`, dígitos o dígitos
   con `-` son una duplicación (issue #44);
 - `cmd /c` se sigue leyendo como la raíz de la unidad `C:`, igual que en

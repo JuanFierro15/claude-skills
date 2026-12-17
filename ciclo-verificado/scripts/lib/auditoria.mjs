@@ -535,6 +535,9 @@ function finDeDescriptorConNombre(texto, posicion) {
   const cierre = texto.indexOf('}', despuesNombre + 1);
   if (cierre === -1) return -1;
   const dentro = texto.slice(despuesNombre + 1, cierre);
+  // Un indice con otro `[` (`{fd[a[0]]}>x`) no se modela: si la `}` va seguida de
+  // un operador, el texto no se lee.
+  if (dentro.includes('[') && (texto[cierre + 1] === '<' || texto[cierre + 1] === '>')) return -1;
   const finIndice = dentro.indexOf(']');
   if (finIndice === -1) return -1;
   if (finIndice !== dentro.length - 1 || /[\r\n]/.test(dentro)) return posicion;
@@ -619,12 +622,115 @@ function saltarCuerposDeHeredoc(texto, desde, heredocs) {
   return i;
 }
 
+// Pasada previa del lector POSIX: quita cada continuacion de linea (`\` y salto
+// de linea) como lo hace bash, antes de leer. Se quita fuera de comillas
+// simples, tambien dentro de comillas dobles; no se quita dentro de comillas
+// simples ni de un comentario; un par `\x` se copia entero (`\\` y salto no es
+// una continuacion). Si una continuacion cae dentro de `$'...'`, o el texto
+// tiene continuaciones y un heredoc, devuelve null (el texto no se lee). Un
+// texto sin `\` y salto de linea se devuelve igual, sin costo.
+function unirContinuaciones(texto) {
+  if (!texto.includes('\\\n')) return texto;
+  // El `<<` se busca tambien con las continuaciones ya quitadas: una `<\` y salto
+  // seguida de `<` es un `<<` de bash.
+  if (/(?<!<)<<(?!<)/.test(texto) || /(?<!<)<<(?!<)/.test(texto.replaceAll('\\\n', ''))) return null;
+  let salida = '';
+  let i = 0;
+  // El ultimo caracter copiado es de un par `\x`: no abre un comentario.
+  let escapado = false;
+  while (i < texto.length) {
+    const caracter = texto[i];
+    if (caracter === '\\') {
+      if (texto[i + 1] === '\n') {
+        i += 2;
+        continue;
+      }
+      salida += texto.slice(i, i + 2);
+      i += 2;
+      escapado = true;
+      continue;
+    }
+    const veniaEscapado = escapado;
+    escapado = false;
+    if (caracter === "'") {
+      const cierre = texto.indexOf("'", i + 1);
+      const fin = cierre === -1 ? texto.length : cierre + 1;
+      salida += texto.slice(i, fin);
+      i = fin;
+      continue;
+    }
+    if (caracter === '"') {
+      salida += caracter;
+      i += 1;
+      while (i < texto.length) {
+        const c = texto[i];
+        if (c === '\\') {
+          if (texto[i + 1] === '\n') {
+            i += 2;
+            continue;
+          }
+          salida += texto.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        salida += c;
+        i += 1;
+        if (c === '"') break;
+      }
+      continue;
+    }
+    // `$$` es el PID: el segundo `$` no abre un `$'...'`.
+    if (caracter === '$' && texto[i + 1] === '$') {
+      salida += '$$';
+      i += 2;
+      continue;
+    }
+    if (caracter === '$' && texto[i + 1] === "'") {
+      salida += "$'";
+      i += 2;
+      while (i < texto.length) {
+        const c = texto[i];
+        if (c === '\\') {
+          if (texto[i + 1] === '\n') return null;
+          salida += texto.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        salida += c;
+        i += 1;
+        if (c === "'") break;
+      }
+      continue;
+    }
+    if (
+      caracter === '#' &&
+      !veniaEscapado &&
+      (salida === '' || ' \t\r\n;&|()'.includes(salida[salida.length - 1]))
+    ) {
+      const fin = texto.indexOf('\n', i);
+      const hasta = fin === -1 ? texto.length : fin;
+      salida += texto.slice(i, hasta);
+      i = hasta;
+      continue;
+    }
+    salida += caracter;
+    i += 1;
+  }
+  return salida;
+}
+
 // Lector de palabras por dialecto. Devuelve `{ segmentos }` donde cada segmento
 // trae su texto crudo y sus palabras `{ valor, crudo, inicio, fin,
 // esDestinoDeRedireccion }`, o `{ error: true }` si no puede leer el texto
-// (comilla sin cerrar, heredoc sin su delimitador).
-function leerSegmentos(texto, dialecto) {
+// (comilla sin cerrar, heredoc sin su delimitador). Un texto que no se lee
+// siempre se informa.
+export function leerSegmentos(textoOriginal, dialecto) {
   const esPosix = dialecto === DIALECTO_POSIX;
+  let texto = textoOriginal;
+  if (esPosix) {
+    texto = unirContinuaciones(textoOriginal);
+    if (texto === null) return { error: true };
+  }
   const esCmd = dialecto === DIALECTO_CMD;
   const segmentos = [];
   let palabras = [];
@@ -658,6 +764,40 @@ function leerSegmentos(texto, dialecto) {
       const caracter = texto[j];
       if (finDePalabra(caracter, j)) break;
       if (esPosix) {
+        // `$$` es el PID: el segundo `$` no abre un `$'...'`. Con `$$(` se sigue
+        // como siempre (el segundo `$` cierra la palabra).
+        if (caracter === '$' && texto[j + 1] === '$' && texto[j + 2] !== '(') {
+          valor += '$$';
+          j += 2;
+          continue;
+        }
+        // `$'...'` es una comilla: dentro, una `\` escapa el caracter siguiente.
+        // El valor deja `\\` y `\'` como ese caracter y los demas escapes sin
+        // decodificar (el nombre de terminal lo cubre `terminalDePalabra`).
+        if (caracter === '$' && texto[j + 1] === "'") {
+          let k = j + 2;
+          let cerrada = false;
+          while (k < texto.length) {
+            const c = texto[k];
+            if (c === '\\') {
+              const siguiente = texto[k + 1];
+              if (siguiente === undefined) return null;
+              valor += siguiente === '\\' || siguiente === "'" ? siguiente : c + siguiente;
+              k += 2;
+              continue;
+            }
+            if (c === "'") {
+              cerrada = true;
+              k += 1;
+              break;
+            }
+            valor += c;
+            k += 1;
+          }
+          if (!cerrada) return null;
+          j = k;
+          continue;
+        }
         if (caracter === "'") {
           const cierre = texto.indexOf("'", j + 1);
           if (cierre === -1) return null;
@@ -673,8 +813,8 @@ function leerSegmentos(texto, dialecto) {
             if (c === '\\') {
               const siguiente = texto[k + 1];
               if (siguiente === undefined) return null;
-              // Ante la duda, informa: una `\` seguida de salto de linea no se
-              // modela ni dentro de comillas dobles.
+              // Ante la duda, informa: `unirContinuaciones` ya quito las `\` con
+              // salto de linea; una `\` con `\r` no se modela.
               if (siguiente === '\n' || siguiente === '\r') return null;
               if (siguiente === '"' || siguiente === '\\' || siguiente === '$' || siguiente === '\u0060') {
                 valor += siguiente;
@@ -699,9 +839,13 @@ function leerSegmentos(texto, dialecto) {
         }
         if (caracter === '\\') {
           const siguiente = texto[j + 1];
-          if (siguiente === undefined) return null;
-          // Una `\` seguida de salto de linea fuera de comillas simples no se
-          // modela: el lector no puede leer el texto.
+          // Una `\` al final del texto es una `\` literal, como en bash.
+          if (siguiente === undefined) {
+            valor += caracter;
+            j += 1;
+            continue;
+          }
+          // Ante la duda, informa: una `\` con `\r` no se modela.
           if (siguiente === '\n' || siguiente === '\r') return null;
           valor += siguiente;
           j += 2;
@@ -795,6 +939,22 @@ function leerSegmentos(texto, dialecto) {
     return j;
   };
 
+  const empiezaComandoEnDestino = (posicion) =>
+    texto.startsWith('<(', posicion) ||
+    texto.startsWith('>(', posicion) ||
+    texto.startsWith('$(', posicion) ||
+    texto[posicion] === '\u0060';
+
+  // Abre el comando de un `<(` o `>(` en `posicion`: cierra el segmento y sigue
+  // tras el `(`. Devuelve false si despues no hay ninguna `)`.
+  const abrirSustitucionDeProceso = (posicion) => {
+    if (texto.indexOf(')', posicion + 2) === -1) return false;
+    cerrarSegmento(posicion);
+    i = posicion + 2;
+    inicioSegmento = i;
+    return true;
+  };
+
   while (i < texto.length) {
     const caracter = texto[i];
     if (esEspacioDeTexto(caracter)) {
@@ -825,8 +985,17 @@ function leerSegmentos(texto, dialecto) {
         continue;
       }
     }
-    // Una `\` seguida de salto de linea fuera de comillas simples no se modela:
-    // el lector no puede cerrar la palabra y el texto devuelve error.
+    // `<(` y `>(` al principio de una palabra abren un comando aparte, como
+    // `$(`: cierran el segmento. Sin ninguna `)` despues, el texto no se lee.
+    if (
+      esPosix &&
+      (caracter === '<' || caracter === '>') &&
+      texto[i + 1] === '(' &&
+      (i === 0 || ' \t\n;&|('.includes(texto[i - 1]))
+    ) {
+      if (!abrirSustitucionDeProceso(i)) return { error: true };
+      continue;
+    }
     const redireccion = leerRedireccion(texto, i, dialecto);
     if (redireccion !== null) {
       if (redireccion.error) return { error: true };
@@ -837,6 +1006,16 @@ function leerSegmentos(texto, dialecto) {
           objetivo < texto.length && texto[objetivo] !== '\n' && texto[objetivo] !== '\r';
         // Ante la duda, informa: una redireccion sin destino no se modela.
         if (!hayPalabra) return { error: true };
+        // Un destino que empieza con `<(`, `>(`, `$(` o un acento grave no es
+        // una palabra: se sigue desde ahi y se trata como ese comando.
+        if (esPosix && empiezaComandoEnDestino(objetivo)) {
+          if (texto[objetivo] === '<' || texto[objetivo] === '>') {
+            if (!abrirSustitucionDeProceso(objetivo)) return { error: true };
+          } else {
+            i = objetivo;
+          }
+          continue;
+        }
         const palabra = leerPalabra(objetivo);
         if (palabra === null || palabra.fin === objetivo) return { error: true };
         palabra.esDestinoDeRedireccion = true;
@@ -920,132 +1099,6 @@ function leerSegmentos(texto, dialecto) {
   return { segmentos };
 }
 
-// true si `texto` nombra una terminal o deja una comilla sin cerrar. Solo se
-// usa cuando el lector no puede leer: ahi se informa salvo que no haya ninguna
-// terminal que analizar ni comillas abiertas.
-const RE_NOMBRA_TERMINAL = /\b(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?\b/i;
-
-const SEPARADORES_PALABRA_TOLERANTE = ' \t\r\n;&|()<>';
-
-function esNombreDeTerminal(valor, incluirBarraInvertida) {
-  let inicio = valor.lastIndexOf('/');
-  if (incluirBarraInvertida) {
-    inicio = Math.max(inicio, valor.lastIndexOf('\\'));
-  }
-  const tramo = valor.slice(inicio + 1).toLowerCase().replace(/\.exe$/, '');
-  return TERMINALES_ANIDADAS.has(tramo);
-}
-
-function leerSegmentoComillaDoble(texto, desde) {
-  let i = desde;
-  let valor = '';
-  while (i < texto.length) {
-    const c = texto[i];
-    if (c === '\\') {
-      const siguiente = texto[i + 1];
-      valor +=
-        siguiente === '"' || siguiente === '\\' || siguiente === '$' || siguiente === '\u0060'
-          ? siguiente
-          : c + siguiente;
-      i += 2;
-      continue;
-    }
-    if (c === '"') return { fin: i + 1, valor };
-    valor += c;
-    i += 1;
-  }
-  return null;
-}
-
-function leerSegmentoComillaDolarSimple(texto, desde) {
-  let i = desde;
-  let valor = '';
-  while (i < texto.length) {
-    const c = texto[i];
-    if (c === '\\') {
-      const siguiente = texto[i + 1];
-      if (siguiente !== '\\') valor += siguiente;
-      i += 2;
-      continue;
-    }
-    if (c === "'") return { fin: i + 1, valor };
-    valor += c;
-    i += 1;
-  }
-  return null;
-}
-
-function nombraTerminalPosix(limpio) {
-  let i = 0;
-  while (i < limpio.length) {
-    while (i < limpio.length && SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i])) i += 1;
-    let valor = '';
-    while (i < limpio.length && !SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i])) {
-      const caracter = limpio[i];
-      if (caracter === '\\') {
-        if (i + 1 < limpio.length) {
-          valor += limpio[i + 1];
-          i += 2;
-        } else {
-          i += 1;
-        }
-        continue;
-      }
-      if (caracter === '$' && limpio[i + 1] === "'") {
-        const segmento = leerSegmentoComillaDolarSimple(limpio, i + 2);
-        if (segmento === null) return true;
-        valor += segmento.valor;
-        i = segmento.fin;
-        continue;
-      }
-      if (caracter === "'") {
-        const cierre = limpio.indexOf("'", i + 1);
-        if (cierre === -1) return true;
-        valor += limpio.slice(i + 1, cierre);
-        i = cierre + 1;
-        continue;
-      }
-      if (caracter === '"' || (caracter === '$' && limpio[i + 1] === '"')) {
-        const segmento = leerSegmentoComillaDoble(limpio, i + (caracter === '$' ? 2 : 1));
-        if (segmento === null) return true;
-        valor += segmento.valor;
-        i = segmento.fin;
-        continue;
-      }
-      valor += caracter;
-      i += 1;
-    }
-    if (esNombreDeTerminal(valor, false)) return true;
-  }
-  return false;
-}
-
-function nombraTerminalWindows(limpio) {
-  let i = 0;
-  while (i < limpio.length) {
-    while (i < limpio.length && SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i])) i += 1;
-    let valor = '';
-    let enComillas = false;
-    while (i < limpio.length && (enComillas || !SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i]))) {
-      const c = limpio[i];
-      if (c === '"') enComillas = !enComillas;
-      else valor += c;
-      i += 1;
-    }
-    if (esNombreDeTerminal(valor, true)) return true;
-  }
-  return false;
-}
-
-// Parte el texto en palabras de forma tolerante y evalua cada una como POSIX y
-// como Windows. Si queda una comilla sin cerrar o alguna lectura nombra una
-// terminal en su ultimo tramo de ruta, devuelve true.
-function nombraUnaTerminal(texto) {
-  if (RE_NOMBRA_TERMINAL.test(texto)) return true;
-  const limpio = texto.replace(/\\\r?\n/g, '');
-  return nombraTerminalPosix(limpio) || nombraTerminalWindows(limpio);
-}
-
 // Valor de una palabra en la linea de comandos de Windows: los valores vacios
 // o con espacios, tabuladores o comillas van entre `"..."`, con las reglas de
 // barras invertidas de `CommandLineToArgvW`, y se unen con espacios.
@@ -1125,10 +1178,20 @@ function cadenasDeOpcion(palabras, indice, familia) {
   return cadenas;
 }
 
-// Nombre de la terminal de una palabra, si lo es.
+// Nombre de la terminal de una palabra, si lo es. Se busca en el valor, en el
+// texto crudo y, si el crudo trae `"`, `'`, `^` o `:`, en la forma de Windows:
+// el crudo sin esos tres caracteres y sin un prefijo de unidad (`X:`). Una
+// palabra cuyo crudo trae `$'` o `$"` cuenta como terminal POSIX: ante la duda,
+// informa.
 function terminalDePalabra(palabra) {
   for (const forma of [palabra.valor, palabra.crudo]) {
     const nombre = nombreDeTerminalDeTexto(forma);
+    if (TERMINALES_ANIDADAS.has(nombre)) return nombre;
+  }
+  if (palabra.crudo.includes("$'") || palabra.crudo.includes('$"')) return 'bash';
+  if (/["'^:]/.test(palabra.crudo)) {
+    const sinAdornos = palabra.crudo.replace(/["'^]/g, '').replace(/^[A-Za-z]:/, '');
+    const nombre = nombreDeTerminalDeTexto(sinAdornos);
     if (TERMINALES_ANIDADAS.has(nombre)) return nombre;
   }
   return null;
@@ -1278,10 +1341,10 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
   const clave = claveDeAnalisis(dialecto, texto, bases);
   if (estado.memo.has(clave)) return estado.memo.get(clave);
   const leido = leerSegmentos(texto, dialecto);
+  // Un texto que el lector no puede leer siempre se informa, en cualquier nivel.
   if (leido.error) {
-    const resultado = nombraUnaTerminal(texto);
-    estado.memo.set(clave, resultado);
-    return resultado;
+    estado.memo.set(clave, true);
+    return true;
   }
   let basesActuales = bases;
   for (const segmento of leido.segmentos) {

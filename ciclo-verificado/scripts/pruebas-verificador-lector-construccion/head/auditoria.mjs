@@ -8,7 +8,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { esObjetoPlano } from '../lib/comun.mjs';
+import { esObjetoPlano } from './comun.mjs';
 
 function normalizarParaContener(ruta) {
   return String(ruta).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -519,15 +519,25 @@ function finDeDuplicacion(texto, desde, dialecto) {
   return fin;
 }
 
-// Fin de un `{nombre}` pegado a un operador `>` o `<` al principio de una
-// palabra POSIX (`{fd}>/dev/null`). Devuelve `posicion` si no hay tal forma.
-// Quien la llama comprueba que en `posicion` hay una `{` y que lo que sigue al
-// valor devuelto es un `>` o un `<`.
+// Fin de un `{nombre}` o `{nombre[indice]}` pegado a un operador `>` o `<` al
+// principio de una palabra POSIX (`{fd}>/dev/null`, `{fd[0]}>/dev/null`).
+// Devuelve `posicion` si no tiene esa forma, o `-1` si despues del nombre viene
+// `[` y no cierra con `]` antes de la `}` (o no hay `}`). Quien la llama
+// comprueba que en `posicion` hay una `{` y que lo que sigue al valor devuelto
+// es un `>` o un `<`.
 function finDeDescriptorConNombre(texto, posicion) {
   if (posicion > 0 && !' \t\n\r;&|()'.includes(texto[posicion - 1])) return posicion;
-  const cierre = texto.indexOf('}', posicion + 1);
-  if (cierre === -1) return posicion;
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(texto.slice(posicion + 1, cierre))) return posicion;
+  const nombre = /^[A-Za-z_][A-Za-z0-9_]*/.exec(texto.slice(posicion + 1));
+  if (nombre === null) return posicion;
+  const despuesNombre = posicion + 1 + nombre[0].length;
+  if (texto[despuesNombre] === '}') return despuesNombre + 1;
+  if (texto[despuesNombre] !== '[') return posicion;
+  const cierre = texto.indexOf('}', despuesNombre + 1);
+  if (cierre === -1) return -1;
+  const dentro = texto.slice(despuesNombre + 1, cierre);
+  const finIndice = dentro.indexOf(']');
+  if (finIndice === -1) return -1;
+  if (finIndice !== dentro.length - 1 || /[\r\n]/.test(dentro)) return posicion;
   return cierre + 1;
 }
 
@@ -545,7 +555,9 @@ function leerRedireccion(texto, posicion, dialecto) {
   }
   if (dialecto === DIALECTO_POWERSHELL && texto[i] === '*') i += 1;
   if (dialecto === DIALECTO_POSIX && texto[i] === '{') {
-    i = finDeDescriptorConNombre(texto, i);
+    const finDescriptor = finDeDescriptorConNombre(texto, i);
+    if (finDescriptor === -1) return { error: true };
+    i = finDescriptor;
   } else {
     while (i < texto.length && texto[i] >= '0' && texto[i] <= '9') i += 1;
   }
@@ -908,17 +920,130 @@ function leerSegmentos(texto, dialecto) {
   return { segmentos };
 }
 
-// true si `texto` nombra una terminal. Solo se usa cuando el lector no puede
-// leer: ahi se informa salvo que no haya ninguna terminal que analizar.
+// true si `texto` nombra una terminal o deja una comilla sin cerrar. Solo se
+// usa cuando el lector no puede leer: ahi se informa salvo que no haya ninguna
+// terminal que analizar ni comillas abiertas.
 const RE_NOMBRA_TERMINAL = /\b(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?\b/i;
 
-// Tambien cuenta el nombre partido con comillas o `\` (`bas"h"`, `bas\h`,
-// `bas\` + salto de linea + `h`): se prueba sobre una copia sin `\` + salto de
-// linea y sin comillas ni `\` (issue #44).
+const SEPARADORES_PALABRA_TOLERANTE = ' \t\r\n;&|()<>';
+
+function esNombreDeTerminal(valor, incluirBarraInvertida) {
+  let inicio = valor.lastIndexOf('/');
+  if (incluirBarraInvertida) {
+    inicio = Math.max(inicio, valor.lastIndexOf('\\'));
+  }
+  const tramo = valor.slice(inicio + 1).toLowerCase().replace(/\.exe$/, '');
+  return TERMINALES_ANIDADAS.has(tramo);
+}
+
+function leerSegmentoComillaDoble(texto, desde) {
+  let i = desde;
+  let valor = '';
+  while (i < texto.length) {
+    const c = texto[i];
+    if (c === '\\') {
+      const siguiente = texto[i + 1];
+      valor +=
+        siguiente === '"' || siguiente === '\\' || siguiente === '$' || siguiente === '\u0060'
+          ? siguiente
+          : c + siguiente;
+      i += 2;
+      continue;
+    }
+    if (c === '"') return { fin: i + 1, valor };
+    valor += c;
+    i += 1;
+  }
+  return null;
+}
+
+function leerSegmentoComillaDolarSimple(texto, desde) {
+  let i = desde;
+  let valor = '';
+  while (i < texto.length) {
+    const c = texto[i];
+    if (c === '\\') {
+      const siguiente = texto[i + 1];
+      if (siguiente !== '\\') valor += siguiente;
+      i += 2;
+      continue;
+    }
+    if (c === "'") return { fin: i + 1, valor };
+    valor += c;
+    i += 1;
+  }
+  return null;
+}
+
+function nombraTerminalPosix(limpio) {
+  let i = 0;
+  while (i < limpio.length) {
+    while (i < limpio.length && SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i])) i += 1;
+    let valor = '';
+    while (i < limpio.length && !SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i])) {
+      const caracter = limpio[i];
+      if (caracter === '\\') {
+        if (i + 1 < limpio.length) {
+          valor += limpio[i + 1];
+          i += 2;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+      if (caracter === '$' && limpio[i + 1] === "'") {
+        const segmento = leerSegmentoComillaDolarSimple(limpio, i + 2);
+        if (segmento === null) return true;
+        valor += segmento.valor;
+        i = segmento.fin;
+        continue;
+      }
+      if (caracter === "'") {
+        const cierre = limpio.indexOf("'", i + 1);
+        if (cierre === -1) return true;
+        valor += limpio.slice(i + 1, cierre);
+        i = cierre + 1;
+        continue;
+      }
+      if (caracter === '"' || (caracter === '$' && limpio[i + 1] === '"')) {
+        const segmento = leerSegmentoComillaDoble(limpio, i + (caracter === '$' ? 2 : 1));
+        if (segmento === null) return true;
+        valor += segmento.valor;
+        i = segmento.fin;
+        continue;
+      }
+      valor += caracter;
+      i += 1;
+    }
+    if (esNombreDeTerminal(valor, false)) return true;
+  }
+  return false;
+}
+
+function nombraTerminalWindows(limpio) {
+  let i = 0;
+  while (i < limpio.length) {
+    while (i < limpio.length && SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i])) i += 1;
+    let valor = '';
+    let enComillas = false;
+    while (i < limpio.length && (enComillas || !SEPARADORES_PALABRA_TOLERANTE.includes(limpio[i]))) {
+      const c = limpio[i];
+      if (c === '"') enComillas = !enComillas;
+      else valor += c;
+      i += 1;
+    }
+    if (esNombreDeTerminal(valor, true)) return true;
+  }
+  return false;
+}
+
+// Parte el texto en palabras de forma tolerante y evalua cada una como POSIX y
+// como Windows. Si queda una comilla sin cerrar o alguna lectura nombra una
+// terminal en su ultimo tramo de ruta, devuelve true.
 function nombraUnaTerminal(texto) {
   if (RE_NOMBRA_TERMINAL.test(texto)) return true;
-  const normalizado = texto.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '');
-  return RE_NOMBRA_TERMINAL.test(normalizado);
+  const limpio = texto.replace(/\\\r?\n/g, '');
+  return nombraTerminalPosix(limpio) || nombraTerminalWindows(limpio);
 }
 
 // Valor de una palabra en la linea de comandos de Windows: los valores vacios
