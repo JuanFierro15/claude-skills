@@ -25,6 +25,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | `sesion-claude.mjs` | Historial de sesión de Claude Code: lo ubica y traduce sus llamadas para la auditoría |
 | `sesion-agy.mjs` | Conversación de agy (base SQLite): la ubica, cuenta sus pasos y traduce sus llamadas para la auditoría |
 | `metricas.mjs` | `--metricas`: junta los `resultado.json` de una carpeta |
+| `supervisor.mjs` | Supervisor: foto, veredicto, plantilla y `--supervisar` |
 
 Cada módulo importa solo de los anteriores de la tabla, y `ciclo.mjs`
 reexporta los nombres que usan las pruebas.
@@ -80,6 +81,126 @@ Claude.
   `SIN_CUOTA`. Un agente que solo escribe "quota" en su respuesta no corta
   el bloque.
 
+## Supervisor (`--supervisar`)
+
+Un modelo de Claude Code que corre en solo lectura (`--tools Read,Glob,Grep`)
+mira una **foto** de lo que pasa en un bloque y devuelve un veredicto en JSON.
+El script decide qué hacer con el veredicto; el supervisor nunca actúa. Hoy
+solo existe el contrato y el modo a mano: el ciclo normal no lo usa.
+
+```
+node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]
+```
+
+Imprime una vez el resultado de `ejecutarSupervisor` como JSON y sale con 0 si
+`ok` es `true` y con 1 si es `false`. Los argumentos tienen esta forma exacta
+(las opciones van en cualquier orden y la carpeta antes, en medio o al final):
+
+- un solo argumento posicional, la carpeta: texto no vacío que no empieza
+  con `-`;
+- `--modelo <valor>`, obligatorio, una sola vez;
+- `--effort <valor>`, opcional, una sola vez;
+- `--timeout <minutos>`, opcional, una sola vez, un entero > 0 sin ceros a la
+  izquierda; el valor debe dar un entero (`Number.isInteger`), así que uno de
+  309 dígitos o más, que da `Infinity`, se rechaza;
+- el valor de `--modelo` y de `--effort` es texto no vacío ni solo espacios
+  que no empieza con `-` (`--modelo --effort` no toma `--effort` como valor:
+  se rechaza). Un valor con espacios alrededor de texto se acepta sin
+  recortarlo.
+
+Cualquier otra entrada (opción repetida, desconocida o sin valor, carpeta
+vacía o que empieza con `-`, una segunda carpeta) escribe el uso en stderr y
+sale con 2 sin lanzar nada. No lee `ciclo.json`, no toca git y no escribe
+`resultado.json`. El límite de tiempo sale de `ejecutarMotor`, igual que en
+los turnos: `--timeout` (10 por defecto) más 10 minutos, o
+`CICLO_TIMEOUT_AGY_MS`. `CICLO_CLAUDE` elige el ejecutable.
+
+**La foto** es una carpeta. Obligatorio: `foto.json`. Opcionales, a su lado y
+de texto: `instruccion.md`, `criterios.md`, `ciclo.json`, `log-cola.txt`,
+`diff.txt`, `diff-desde-revision.txt` y `salida-turno.txt`.
+
+```json
+{
+  "version": 1,
+  "evento": "tiempo",
+  "bloque": "B4.1-sintaxis-rara",
+  "turno": {
+    "rol": "verificador", "motor": "claude", "modelo": "sonnet",
+    "ronda": 0, "minutosTranscurridos": 80, "timeoutMinutos": 100, "extensiones": 0
+  },
+  "detalleEvento": "el turno llego al 80 % de timeoutMinutos",
+  "llamadas": [
+    { "herramienta": "bash", "detalle": "node --test ..." },
+    { "herramienta": "read", "detalle": "C:/repo/x.mjs", "negado": true }
+  ],
+  "revisionAnterior": null
+}
+```
+
+- `evento`: `revision-previa`, `negacion`, `tiempo` o `veredicto-invalido`.
+- `turno`: obligatorio (`rol` es `implementador` o `verificador`; `ronda`,
+  `minutosTranscurridos`, `timeoutMinutos` y `extensiones` son enteros >= 0),
+  salvo en `revision-previa`, donde es `null` o no está.
+- `llamadas`: arreglo, puede ser vacío; cada una con `herramienta` y `detalle`
+  de texto y, si está, `negado` booleano.
+- `revisionAnterior`: `null`, ausente o `{ hora, accion, causa }` de texto no
+  vacío (se revisan en ese orden; uno vacío da `foto invalida:
+  revisionAnterior.<campo> no puede ser vacio`). Sin `causa` el supervisor no
+  puede saber si un `relanzar` anterior fue por la misma causa.
+- `validarFoto(fotoDir)` da `{ ok: true, foto }` o `{ ok: false, motivo }` con
+  el campo que falló (`foto invalida: turno.ronda debe ser un entero >= 0`);
+  nunca lanza.
+
+**El veredicto** (`esquemas/supervisor.json`, sin campos de más):
+`accion`, `tipoCausa`, `causa` (texto), `evidencia` (arreglo de al menos un
+texto) y `mensajeAgente` (opcional). `validarVeredictoSupervisor(veredicto,
+evento)` aplica además esta tabla y estas reglas:
+
+| `evento` | Acciones permitidas |
+|---|---|
+| `revision-previa` | `continuar`, `avisar` |
+| `tiempo` | `extender`, `cancelar`, `relanzar`, `avisar` |
+| `negacion` | `relanzar`, `cancelar`, `avisar` |
+| `veredicto-invalido` | `relanzar`, `avisar` |
+
+- `continuar` y `extender` exigen `tipoCausa` `ninguna`; `avisar` y
+  `cancelar`, uno distinto de `ninguna`; `relanzar`, `infraestructura` o
+  `agente`.
+- `mensajeAgente` es obligatorio con `relanzar` y `agente`, y está prohibido
+  en cualquier otro caso.
+- Un evento desconocido no es válido.
+
+**La ejecución.** `ejecutarSupervisor({ fotoDir, modelo, effort,
+timeoutMinutos, env })` valida la foto, arma el prompt con
+`plantillas/supervisor.md` (`{{EVENTO}}`, `{{FOTO}}` con la ruta absoluta y
+`{{ACCIONES}}` con las del evento) y lanza `claude -p <prompt> --model
+<modelo> [--effort <effort>] --strict-mcp-config --tools Read,Glob,Grep
+--permission-mode dontAsk --output-format json --json-schema <esquema>
+--append-system-prompt <modo supervisor>` con `cwd` en la carpeta de la foto.
+Con `dontAsk`, claude niega toda lectura fuera de su `cwd`: el supervisor solo
+lee la carpeta de la foto (con `auto` podía leer cualquier archivo de la
+máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
+(`consumo` con la forma de un turno de Claude Code), o `{ ok: false, motivo }`
+(con `consumo` y `segundos` si llegó a lanzar el motor) cuando:
+
+- la foto es inválida (no lanza el motor);
+- la configuración es inválida (no lanza el motor): el motivo empieza con
+  `configuracion: ` y nombra el campo. Se rechazan una llamada sin objeto
+  (`ejecutarSupervisor()`, `null`, un texto), un `modelo` que no es texto, está
+  vacío o solo tiene espacios, un `effort` presente que no es texto, está
+  vacío o solo tiene espacios y un `timeoutMinutos` presente que no es un
+  entero > 0 (`'10'`, `0`, `-1`, `1.5`, `1n`, `NaN`). La foto se valida antes
+  que el modelo; sin `timeoutMinutos` se usa 10;
+- la plantilla tiene un marcador desconocido, un `{{` que queda al quitar los
+  tres marcadores conocidos en una sola pasada (`{{FO{{EVENTO}}TO}}`) o no se
+  puede leer: el motivo empieza con `plantilla:` (no lanza el motor);
+- falla algo inesperado: `error interno: <mensaje>`. `ejecutarSupervisor`
+  nunca lanza;
+- no se pudo lanzar claude, se pasó del tiempo o salió con código distinto
+  de 0;
+- la salida no es JSON, trae `is_error` o no trae el veredicto estructurado;
+- el veredicto no cumple el esquema ni la tabla del evento.
+
 ## Paso a paso
 
 1. Valida la configuración (sin lanzar nada si algo falta).
@@ -108,11 +229,34 @@ Claude.
      nueva de la raíz que no es la del script, el hijo no es de la raíz.
    - Cada cierre queda en `procesosCerrados` y en el log.
 
-   Límite conocido en Unix: `inicioMs` sale de `ps -o etimes`, que cuenta
-   segundos enteros, así que puede quedar hasta casi un segundo antes del
-   nacimiento real. Un PID reutilizado dentro de ese mismo segundo todavía
-   puede enlazar un proceso ajeno; se corrige en un issue aparte cambiando
-   el observador de Unix.
+   Hora de inicio en Unix (issue #40): el observador lista con `ps` y, en
+   Linux, toma la hora de cada proceso del campo 22 de `/proc/<pid>/stat`
+   (`starttime`, en ticks desde el arranque):
+   `inicioMs = bootMs + (starttime + 1) * tickMs`, con
+   `tickMs = 1000 / CLK_TCK` (`getconf CLK_TCK`) y
+   `bootMs = ahoraMs - uptimeMs`, calculado una sola vez por observador
+   leyendo `/proc/uptime` (primer campo, en segundos con dos decimales) y
+   tomando `ahoraMs = Date.now()` después de leer el archivo. El `+ 1` en
+   `inicioMs` y el truncado de `/proc/uptime` dejan la hora con hasta 2
+   ticks de error (unos 20 ms con `CLK_TCK` 100) y siempre en o después del
+   nacimiento real, así que un padre no queda "visto vivo" cuando nació el
+   hijo si no lo estaba, y el mismo proceso tiene el mismo `inicioMs` en
+   todas las pasadas. Si al arrancar falta `/proc/uptime` (o no se puede
+   leer) o `getconf` falla, ese observador usa `ps -o etimes` (segundos
+   enteros) en todas sus pasadas, y si el `stat` de un PID no se puede leer
+   en una pasada, ese proceso no entra en esa lista: un observador nunca
+   mezcla las dos fuentes.
+
+   Límites: en macOS, sin `/proc`, sigue `etimes`, así que un PID
+   reutilizado dentro del mismo segundo todavía puede enlazar un proceso
+   ajeno, y siguen abiertos los casos de la revisión del PR #36 (copiados en
+   la issue #40). En Linux, el `ppid`, el nombre y el comando salen de `ps`
+   y la hora de `/proc`: si un PID muere y se reutiliza entre las dos
+   lecturas (milisegundos), el proceso nuevo podría quedar con el `ppid` del
+   viejo. Linux asigna los PID en orden, así que no se controla. El reloj se
+   calcula una sola vez, así que si el reloj de pared salta durante el turno
+   (NTP, suspensión), las horas de inicio quedan corridas en ese salto
+   respecto de `Date.now()`.
 
    Además audita los turnos de OpenCode (por sus eventos), los de Claude
    Code (por su historial de sesión en
@@ -432,12 +576,17 @@ prueba final y los ids de conversación:
 - Las pruebas están en `scripts/ciclo.test.mjs` y
   `scripts/metricas.test.mjs`, y las de los verificadores que aprobaron
   cambios en `scripts/pruebas-verificador*/` (una carpeta por bloque). Se
-  corren todas desde la raíz del repositorio de skills (unos 8 minutos), con
+  corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
+
+  La salida de siempre sigue en pantalla, y el `.tap` guarda además el código
+  de salida de cada archivo. Si un archivo falla sin ninguna prueba, su
+  `exitCode` dice si al proceso lo cerraron (`1`, sin señal) o si se cayó solo
+  (un código grande, como `3221225477`).
 
 - Usan agentes falsos (`scripts/pruebas/agy-falso.mjs`, `claude-falso.mjs` y
   `opencode-falso.mjs`, elegidos con `CICLO_AGY`, `CICLO_CLAUDE` y
@@ -461,6 +610,12 @@ prueba final y los ids de conversación:
     cada segundo, y una suite entera agota la memoria. Las pruebas del
     cierre de procesos lo piden explícitamente, con un observador falso
     (`CICLO_PROCESOS_CMD` apuntando a un `.mjs`) y `CICLO_POLL_PROCESOS_MS`.
+  - El observador de Unix se prueba en Windows con
+    `CICLO_OBSERVADOR_UNIX_PRUEBA`: la ruta a un JSON con `procRaiz` (un
+    `/proc` falso con `uptime`), `ps` (un `.mjs` que hace de `ps`, como
+    `scripts/pruebas/ps-falso.mjs`), `clkTck` (la salida de `getconf`, o
+    `null` para que falle) y `ahoraMs` (opcional). Sin la variable, el
+    script usa `/proc`, `ps` y `getconf` reales.
 
   El ayudante `ejecutarCiclo` de `ciclo.test.mjs` ya pone los dos; una
   carpeta `pruebas-verificador-*` nueva los pone en su propio lanzamiento.

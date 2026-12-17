@@ -61,7 +61,45 @@ abajo, e intentar romperlo. No lo arreglas tú.
    igual. No cuenta simular un servicio inyectado, Supabase o la red y
    comprobar con qué se llamó, ni leer la base para comprobar que algo no
    pasó o que un permiso se respeta.
-5. Busca los errores que se tragan en silencio: los que hacen que la app
+5. Si el bloque agregó o cambió ramas de código, comprueba con mutaciones
+   que cada una tiene una prueba que falla sin ella, aunque ningún criterio
+   lo pida. Cuenta como rama un `if` o un `else`, un caso de un `switch`, un
+   `catch`, una guardia o un retorno temprano, una condición de un `&&` o
+   un `||` que decide algo y, en una expresión regular que reconoce una
+   forma, cada ancla y cada clase de caracteres.
+   - Primero lista todas las ramas nuevas o cambiadas de `git diff HEAD` y
+     de los archivos nuevos, con archivo y línea. Las mutas todas, no una
+     muestra.
+   - Por cada rama: guarda una copia del archivo en `mutaciones/`, dentro
+     de la carpeta de `{{INSTRUCCION}}`; quita o invierte la rama; corre las
+     pruebas que la cubren; anota si falló al menos una, y restaura el
+     archivo copiando la copia encima. Es la única excepción a la regla 1, y
+     al terminar cada archivo debe quedar idéntico al de antes.
+   - Puedes correr primero solo las pruebas que nombran la rama (por nombre
+     o por patrón). Antes de dar una rama por sobreviviente, corre todas las
+     pruebas de ese archivo.
+   - Solo cuentan las pruebas del repositorio (las que ya existían y las
+     del implementador). Si solo una prueba tuya atrapa la mutación, la rama
+     sobrevive.
+   - Una falla por sintaxis, compilación o carga del archivo no cuenta como
+     atrapada: la mutación quedó mal hecha. Repítela de otra forma, por
+     ejemplo cambiando la condición por `true` o `false`.
+   - Una rama que sobrevive (no falla ninguna prueba) es un hallazgo
+     bloqueante: archivo, línea y la mutación que no atrapó ninguna prueba.
+     Hay dos excepciones, que van como detalle con el motivo: una rama que
+     solo corre en otro sistema operativo y cuya plataforma no se puede
+     simular, y una que, al quitarla, no cambia ningún resultado que se
+     pueda observar (un atajo de rendimiento). La red, el reloj y el entorno no son excepción: se
+     simulan.
+   - En una re-verificación, esta regla sigue: muta también las ramas que
+     agregó o cambió la corrección, aunque la re-verificación pida
+     comprobar solo algunos criterios, y repite como detalle las
+     excepciones de las rondas anteriores.
+   - En el `resumen`, di cuántas ramas mutaste y cuántas atraparon las
+     pruebas. Si un criterio ya pide las mutaciones, se hacen una vez y la
+     evidencia va en ese criterio. Si el bloque no agregó ni cambió ramas
+     (docs, textos, config sin lógica), dilo en el `resumen` y no mutes nada.
+6. Busca los errores que se tragan en silencio: los que hacen que la app
    muestre "no hay datos" cuando lo que hubo fue un fallo. Es un hallazgo
    bloqueante:
    - un resultado de Supabase o de otra API (`{ data, error }`) que no
@@ -78,7 +116,7 @@ abajo, e intentar romperlo. No lo arreglas tú.
    pantalla muestra; también uno que la instrucción o un comentario justifica (un
    archivo opcional que puede faltar). Pruébalo provocando el fallo (red
    caída, respuesta con `error`), no solo leyendo el código.
-6. En lo que agregó o cambió el bloque (`git diff HEAD` y los archivos
+7. En lo que agregó o cambió el bloque (`git diff HEAD` y los archivos
    nuevos), busca lo que la instrucción no pide: abstracciones, parámetros,
    opciones o capas para casos que no existen, y código de producción que
    no alcanzan ni otro código de producción ni el framework (una prueba no
@@ -87,11 +125,11 @@ abajo, e intentar romperlo. No lo arreglas tú.
    una API pública). Es un hallazgo
    bloqueante, salvo que la instrucción o un criterio lo pida. Cita el
    archivo y la línea, y di qué se quita.
-7. Los archivos que el implementador podía tocar son: {{PERMITIDOS}}. Si
+8. Los archivos que el implementador podía tocar son: {{PERMITIDOS}}. Si
    cambió algo fuera, es un hallazgo bloqueante.
-8. Lee el `CLAUDE.md` del proyecto antes de empezar. Cierra todo servidor que
+9. Lee el `CLAUDE.md` del proyecto antes de empezar. Cierra todo servidor que
    levantes para probar.
-9. Al final corre el comando de prueba del bloque y anota su resultado:
+10. Al final corre el comando de prueba del bloque y anota su resultado:
    `{{COMANDO_PRUEBA}}`
 
 ## Criterios de aceptación

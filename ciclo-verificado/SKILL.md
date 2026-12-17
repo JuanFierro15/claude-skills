@@ -24,6 +24,8 @@ Anexos, que se leen solo cuando hacen falta:
   el script.
 - [referencia/agy.md](referencia/agy.md): bloques con agy (el par sin NaN de
   Miguel), el presupuesto de Gemini y los permisos de agy.
+- [referencia/revision-pr.md](referencia/revision-pr.md): quién revisa el PR,
+  el encargo, el comando, las rondas y cuándo se fusiona.
 - [HISTORIAL.md](HISTORIAL.md): de dónde salió cada regla, con fechas y
   mediciones. Se lee al cambiar una regla.
 
@@ -32,7 +34,7 @@ Anexos, que se leen solo cuando hacen falta:
 - Todo bloque delegado que escribe o corrige código, pruebas, docs del
   repositorio o config.
 - No se usa para explorar, para correr pruebas sueltas ni para revisar un PR
-  (eso sigue la regla de revisión del PR del `CLAUDE.md` global).
+  (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
 - Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
   fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
   que sea un cambio trivial de una o dos líneas que hace Opus:
@@ -63,8 +65,10 @@ Anexos, que se leen solo cuando hacen falta:
 | Delicado: alto riesgo o lógica enredada (ver el `CLAUDE.md` global) | igual | Sonnet `high` implementa, Opus `high` verifica |
 
 - Implementador y verificador son siempre modelos distintos; el script
-  rechaza un par con el mismo motor y modelo. En el respaldo son de la misma
-  familia, y el revisor del PR es de otra (sección 6).
+  rechaza un par con el mismo motor y modelo. El revisor del PR es un
+  modelo distinto de los dos (sección 6). Lo que cuenta es el modelo, no la
+  familia (decisión de Juan): el revisor puede ser de la misma familia que
+  quien implementó o verificó, mientras no sea ninguno de esos dos modelos.
 - Implementa DeepSeek y verifica GLM, aunque DeepSeek sea el más capaz de
   los dos (decisión de Juan): lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en proporción a su
   tamaño. Detrás siguen las pruebas sobre la fusión y la revisión del PR.
@@ -215,28 +219,33 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
   existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
   del PR nadie más lo prueba (sección 6).
-- Un bloque que agrega ramas de código (un `if`, un caso de error, una
-  guardia) lleva un criterio de mutación: cada rama nueva tiene una prueba
-  que falla sin ella.
+- Criterio de mutación: cada rama nueva o cambiada (un `if`, un caso de
+  error, una guardia) tiene una prueba que falla sin ella. El verificador
+  lo comprueba en todo bloque, aunque el plan no lo pida (regla 5 de
+  `plantillas/verificador.md`): lista las ramas del diff, las quita o
+  invierte una por una con una copia en `mutaciones/`, dentro de la carpeta
+  del bloque, y restaura cada archivo. `instruccion.md` lo dice, para que
+  el implementador escriba esas pruebas desde la primera pasada: "cada rama
+  nueva o cambiada lleva una prueba que falla sin ella; el verificador las
+  muta todas". El plan solo escribe un criterio de
+  mutación cuando hay que mutar algo que no es una rama del diff (el arreglo
+  de un bug, una guardia que ya existía y el bloque empieza a usar), con su
+  `Cn` y lo que se quita:
 
   ```
-  - Cn: Cada rama nueva del bloque tiene una prueba que falla sin ella.
-    Cómo comprobarlo (lo hace el verificador): por cada rama, guardar una
-    copia del archivo en `mutaciones/`, dentro de la carpeta del bloque (la
-    de `instruccion.md`); quitar o invertir la rama; correr el spec de ese
-    archivo; confirmar que falla al menos una prueba, y restaurar el
-    archivo copiando la copia encima. Es la única excepción a la regla de
-    archivos del verificador, y al terminar el archivo debe quedar
-    idéntico. La evidencia nombra cada mutación (archivo, línea y cambio) y
-    la prueba que falló.
+  - Cn: La prueba de <caso> falla sin <guardia o arreglo>. Cómo
+    comprobarlo (lo hace el verificador): igual que en la regla 5 de su
+    plantilla, quitando
+    <qué, archivo y línea>. La evidencia nombra la mutación y la prueba
+    que falló.
   ```
 
-  La copia va en la carpeta del bloque y no en el temporal del sistema: el
-  `AGENTS.md` de OpenCode no deja salir del repositorio, salvo a la carpeta
-  del bloque. Si el bloque escala durante el turno del verificador
-  (`TIEMPO_AGOTADO`, `SIN_CUOTA`), el script no alcanza a comparar los
-  archivos: revisar el diff antes de relanzar, porque un archivo puede
-  haber quedado mutado.
+  La copia de cada mutación va en la carpeta del bloque y no en el
+  temporal del sistema: el `AGENTS.md` de OpenCode no deja salir del
+  repositorio, salvo a la carpeta del bloque. Si el bloque escala durante
+  el turno del verificador (`TIEMPO_AGOTADO`, `SIN_CUOTA`), el script no
+  alcanza a comparar los archivos: revisar el diff antes de relanzar,
+  porque un archivo puede haber quedado mutado.
 
 - Un bloque que cambia archivos de interfaz (HTML, CSS o SCSS, plantillas de
   componentes) lleva además un criterio con el detector de impeccable
@@ -308,7 +317,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
   "pruebasVerificador": "tests/verificacion/login-back",
   "comandoPrueba": "npm test -- tests/auth tests/verificacion/login-back",
   "maxCorrecciones": 2,
-  "timeoutMinutos": 60
+  "timeoutMinutos": 90
 }
 ```
 
@@ -323,7 +332,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch). En Python, con el intérprete del entorno virtual por ruta absoluta y entre comillas, nunca `pytest` suelto: el script no activa el entorno (`"\"C:/ruta/.venv/Scripts/python.exe\" -m pytest tests"`, o `-m unittest discover -s tests -t .`) |
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
-| `timeoutMinutos` | no (60) | Límite por turno de agente y para `comandoPrueba` |
+| `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en
@@ -339,11 +348,11 @@ script audita cada turno (sección 4). Cómo lo lanza:
 ## 3. Lanzar
 
 ```
-node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 240 --etiqueta "ciclo <id>" --log <carpeta-del-bloque>/salida.log -- node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloque>
+node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 360 --etiqueta "ciclo <id>" --log <carpeta-del-bloque>/salida.log -- node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" <carpeta-del-bloque>
 ```
 
 - En segundo plano, un proceso por bloque, envuelto en `con-limite` (del
-  repo privado `JuanFierro15/procesos`, en `~/.claude/herramientas/procesos`;
+  repo `JuanFierro15/procesos`, en `~/.claude/herramientas/procesos`;
   ver "Procesos colgados" en el `CLAUDE.md` global): si el ciclo se corta,
   cierra su árbol completo. Sin `con-limite`, el ciclo se lanza directo
   (`node ".../ciclo.mjs" <carpeta-del-bloque>`): el script igual cierra lo
@@ -445,9 +454,11 @@ si algo de otra tarea se cayó:
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
   quedar vivo un proceso del turno, pero no se cierra uno de otra tarea. En
-  Unix `inicioMs` sale de `etimes` en segundos, así que un PID reutilizado
-  dentro del mismo segundo todavía podría enlazar un proceso ajeno (límite
-  conocido, issue aparte).
+  Linux `inicioMs` sale de `/proc/<pid>/stat` y la hora de arranque sale de
+  `/proc/uptime`, con hasta 2 ticks de error (unos 20 ms con `CLK_TCK` 100)
+  y siempre en o después del nacimiento real. En macOS, sin `/proc`, sale de
+  `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
+  todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
 
 Según el estado:
 
@@ -510,8 +521,9 @@ Según el estado:
    detalles no bloqueantes y lo que anotó el verificador. El orquestador no
    repite la revisión del bloque: lo que ningún criterio nombra lo intenta
    romper el verificador con los casos de la regla 3 de
-   `plantillas/verificador.md`, lo que la instrucción no pide lo busca con
-   la regla 6, y las uniones entre bloques las cubren el paso 1 y la
+   `plantillas/verificador.md`, las ramas sin prueba las caza con las
+   mutaciones de la regla 5, lo que la instrucción no pide lo busca con
+   la regla 7, y las uniones entre bloques las cubren el paso 1 y la
    revisión del PR (paso 4). El alto riesgo que esos casos no cubren (datos
    persistidos, concurrencia, despliegue) solo se prueba si va en los
    criterios (sección 1).
@@ -519,7 +531,7 @@ Según el estado:
    el commit del bloque) o se borran. Solo cuentan en la prueba final si
    `comandoPrueba` las incluye.
 4. El PR lo revisa un modelo distinto del que implementó y del que verificó,
-   según la regla 4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global.
+   según [referencia/revision-pr.md](referencia/revision-pr.md).
    El encargo le pide mirar en especial los puntos donde se conectan los
    bloques (contratos front/back, tipos compartidos, migraciones), los
    errores que se tragan en silencio en esas uniones y los llamadores sin
