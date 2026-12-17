@@ -93,9 +93,21 @@ node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo>
 ```
 
 Imprime una vez el resultado de `ejecutarSupervisor` como JSON y sale con 0 si
-`ok` es `true` y con 1 si es `false`. Sin carpeta, sin `--modelo` o con un
-`--timeout` que no sea un entero > 0, escribe el uso en stderr y sale con 2
-sin lanzar nada. No lee `ciclo.json`, no toca git y no escribe
+`ok` es `true` y con 1 si es `false`. Los argumentos tienen esta forma exacta
+(las opciones van en cualquier orden y la carpeta antes, en medio o al final):
+
+- un solo argumento posicional, la carpeta: texto no vacío que no empieza
+  con `-`;
+- `--modelo <valor>`, obligatorio, una sola vez;
+- `--effort <valor>`, opcional, una sola vez;
+- `--timeout <minutos>`, opcional, una sola vez, un entero > 0 sin ceros a la
+  izquierda;
+- el valor de `--modelo` y de `--effort` es texto no vacío que no empieza con
+  `-` (`--modelo --effort` no toma `--effort` como valor: se rechaza).
+
+Cualquier otra entrada (opción repetida, desconocida o sin valor, carpeta
+vacía o que empieza con `-`, una segunda carpeta) escribe el uso en stderr y
+sale con 2 sin lanzar nada. No lee `ciclo.json`, no toca git y no escribe
 `resultado.json`. El límite de tiempo sale de `ejecutarMotor`, igual que en
 los turnos: `--timeout` (10 por defecto) más 10 minutos, o
 `CICLO_TIMEOUT_AGY_MS`. `CICLO_CLAUDE` elige el ejecutable.
@@ -128,7 +140,10 @@ de texto: `instruccion.md`, `criterios.md`, `ciclo.json`, `log-cola.txt`,
   salvo en `revision-previa`, donde es `null` o no está.
 - `llamadas`: arreglo, puede ser vacío; cada una con `herramienta` y `detalle`
   de texto y, si está, `negado` booleano.
-- `revisionAnterior`: `null`, ausente o `{ hora, accion, causa }` de texto.
+- `revisionAnterior`: `null`, ausente o `{ hora, accion, causa }` de texto no
+  vacío (se revisan en ese orden; uno vacío da `foto invalida:
+  revisionAnterior.<campo> no puede ser vacio`). Sin `causa` el supervisor no
+  puede saber si un `relanzar` anterior fue por la misma causa.
 - `validarFoto(fotoDir)` da `{ ok: true, foto }` o `{ ok: false, motivo }` con
   el campo que falló (`foto invalida: turno.ronda debe ser un entero >= 0`);
   nunca lanza.
@@ -157,15 +172,27 @@ timeoutMinutos, env })` valida la foto, arma el prompt con
 `plantillas/supervisor.md` (`{{EVENTO}}`, `{{FOTO}}` con la ruta absoluta y
 `{{ACCIONES}}` con las del evento) y lanza `claude -p <prompt> --model
 <modelo> [--effort <effort>] --strict-mcp-config --tools Read,Glob,Grep
---permission-mode auto --output-format json --json-schema <esquema>
+--permission-mode dontAsk --output-format json --json-schema <esquema>
 --append-system-prompt <modo supervisor>` con `cwd` en la carpeta de la foto.
-No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
+Con `dontAsk`, claude niega toda lectura fuera de su `cwd`: el supervisor solo
+lee la carpeta de la foto (con `auto` podía leer cualquier archivo de la
+máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
 (`consumo` con la forma de un turno de Claude Code), o `{ ok: false, motivo }`
 (con `consumo` y `segundos` si llegó a lanzar el motor) cuando:
 
 - la foto es inválida (no lanza el motor);
-- la plantilla tiene un marcador desconocido o no se puede leer: el motivo
-  empieza con `plantilla:` (no lanza el motor);
+- la configuración es inválida (no lanza el motor): el motivo empieza con
+  `configuracion: ` y nombra el campo. Se rechazan una llamada sin objeto
+  (`ejecutarSupervisor()`, `null`, un texto), un `modelo` que no es texto, está
+  vacío o solo tiene espacios, un `effort` presente que no es texto no vacío y
+  un `timeoutMinutos` presente que no es un entero > 0 (`'10'`, `0`, `-1`,
+  `1.5`, `1n`, `NaN`). La foto se valida antes que el modelo; sin
+  `timeoutMinutos` se usa 10;
+- la plantilla tiene un marcador desconocido, un `{{` que queda al quitar los
+  tres marcadores conocidos en una sola pasada (`{{FO{{EVENTO}}TO}}`) o no se
+  puede leer: el motivo empieza con `plantilla:` (no lanza el motor);
+- falla algo inesperado: `error interno: <mensaje>`. `ejecutarSupervisor`
+  nunca lanza;
 - no se pudo lanzar claude, se pasó del tiempo o salió con código distinto
   de 0;
 - la salida no es JSON, trae `is_error` o no trae el veredicto estructurado;
