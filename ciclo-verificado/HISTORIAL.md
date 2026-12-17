@@ -57,6 +57,34 @@ reglas de delegación y de cuotas está en
   100 + 90), y con 240 `con-limite` mataría el ciclo antes del corte por
   turno, sin `resultado.json`.
 
+## Supervisor (issue #60)
+
+- **Por qué existe** (15-12-2026): los escalados operativos obligaban a
+  relanzar a mano. Los 6 reales que se revisaron (bloques de Miguel) y los 3
+  arranques fallidos del primer bloque del supervisor con agy fueron de
+  configuración o de comandos, no del razonamiento del modelo: un modelo que
+  no existe en agy, `CICLO_AGY` que no existe desde el worktree, permisos de
+  agy sin lectura del `repo`, comandos con comillas o pipes.
+- **Sonnet `medium`** (decisión de Miguel, 16-12-2026): 14 fotos congeladas
+  de casos reales e inyectados, 3 repeticiones, Haiku y Sonnet con effort
+  `low` a `xhigh` (336 llamadas, unos USD 8,7). Ninguna configuración dio un
+  `cancelar` falso. Sonnet `medium`, `high` y `xhigh` dieron 95 % de acciones
+  aceptables y 90-93 % de causas correctas; Haiku `low` y `high`, 93 % y
+  83-86 %, con menos consistencia entre repeticiones, a una décima parte del
+  costo. Más effort no mejoró a ninguno de los dos. Sonnet `medium` fue el
+  más barato de Sonnet (unos 4 centavos por llamada) y el más rápido (18 s).
+- **Bucle del agente: `relanzar` una vez** (decisión de Miguel,
+  16-12-2026): en el caso de un verificador que repetía seis veces la misma
+  prueba fallida, casi todos los modelos eligieron `relanzar` con un mensaje
+  ("no la repitas, entrega tu veredicto"), no `cancelar`. Es un error del
+  agente que se le puede decir, así que la plantilla lo acepta la primera
+  vez; si la revisión anterior ya fue un `relanzar` por la misma causa,
+  `avisar`. Con esa plantilla, Sonnet `medium` acertó la acción en 45 de 45
+  llamadas (15 casos x 3, con el bucle después de un relanzamiento).
+- **La foto lleva el prompt del turno:** el script le pasa al agente la ruta
+  de `instruccion.md`, no su contenido; sin ese dato, Haiku creyó que la
+  tarea iba en el prompt.
+
 ## Criterios (sección 1)
 
 - **Criterio de frontera** (09-12-2026, de la skill `loop-design-check` de
@@ -159,8 +187,32 @@ reglas de delegación y de cuotas está en
   vacía falsa: lista blanca de tipos de paso (D1), `manage_task` solo con
   `list`, `status` o `kill` (D2), campo repetido deja el turno sin auditar
   (D3) y un `run_command` negado no cuenta como corrido sin sandbox (D5).
+- **Hora de inicio de `/proc` en Linux** (14-12-2026, issue #40): con
+  `ps -o etimes`, en segundos enteros, la revisión de Juan del PR #36 mostró
+  un hijo ajeno cerrado porque parecía nacido antes de que terminara la
+  raíz, dos instancias del mismo PID fundidas en una y un proceso vivo
+  partido en dos entre pasadas. Se eligió leer `/proc/<pid>/stat` y no un
+  margen en las comparaciones: corrige los tres casos en la fuente y no
+  toca las reglas de enlace que comparte Windows. Un margen tampoco
+  separaba dos instancias del mismo segundo. macOS sigue con `etimes`.
 
 ## agy (`referencia/agy.md`)
+
+- **Neon `medium` revisa los PR** (14-12-2026, decisión de Juan, issue
+  #53): en una medición con 23 bloqueantes de Carbon `high` como
+  referencia, Neon `medium` encontró ~72 % a ~0,75 % de la semanal por
+  ronda (Carbon gasta 5–7 %), y Carbon `high` repetido aprobó una ronda
+  que la primera vez había rechazado. Carbon se suma solo en los PR de
+  contratos o seguridad, y reemplaza a Neon cuando Neon implementó. En el
+  par sin NaN, sin cuota de Gemini, revisa Opus. Detalle en la issue #53.
+- **El procedimiento de revisión vive en la skill** (14-12-2026): el PR #57
+  mandaba a un archivo del `CLAUDE.md` global, que es privado, y Miguel avisó
+  que no tenía ni el procedimiento ni el comando. Ahora la única copia es
+  `referencia/revision-pr.md`. Lección: lo que una skill manda a hacer debe
+  poder hacerse sin archivos de fuera del repositorio.
+- **La re-revisión busca defectos del mismo tipo** (14-12-2026): en el PR #39,
+  una ronda 2 acotada aprobó y después aparecieron cuatro defectos del mismo
+  tipo que el corregido.
 
 - **Revisor de la misma familia** (14-12-2026, aclaración de Juan al tomar
   la issue #53): Carbon puede revisar un PR que implementó Hydrogen o Neon.

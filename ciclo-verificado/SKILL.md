@@ -24,6 +24,8 @@ Anexos, que se leen solo cuando hacen falta:
   el script.
 - [referencia/agy.md](referencia/agy.md): bloques con agy (el par sin NaN de
   Miguel), el presupuesto de Gemini y los permisos de agy.
+- [referencia/revision-pr.md](referencia/revision-pr.md): quién revisa el PR,
+  el encargo, el comando, las rondas y cuándo se fusiona.
 - [HISTORIAL.md](HISTORIAL.md): de dónde salió cada regla, con fechas y
   mediciones. Se lee al cambiar una regla.
 
@@ -32,7 +34,7 @@ Anexos, que se leen solo cuando hacen falta:
 - Todo bloque delegado que escribe o corrige código, pruebas, docs del
   repositorio o config.
 - No se usa para explorar, para correr pruebas sueltas ni para revisar un PR
-  (eso sigue la regla de revisión del PR del `CLAUDE.md` global).
+  (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
 - Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
   fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
   que sea un cambio trivial de una o dos líneas que hace Opus:
@@ -452,9 +454,11 @@ si algo de otra tarea se cayó:
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
   quedar vivo un proceso del turno, pero no se cierra uno de otra tarea. En
-  Unix `inicioMs` sale de `etimes` en segundos, así que un PID reutilizado
-  dentro del mismo segundo todavía podría enlazar un proceso ajeno (límite
-  conocido, issue aparte).
+  Linux `inicioMs` sale de `/proc/<pid>/stat` y la hora de arranque sale de
+  `/proc/uptime`, con hasta 2 ticks de error (unos 20 ms con `CLK_TCK` 100)
+  y siempre en o después del nacimiento real. En macOS, sin `/proc`, sale de
+  `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
+  todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
 
 Según el estado:
 
@@ -527,7 +531,7 @@ Según el estado:
    el commit del bloque) o se borran. Solo cuentan en la prueba final si
    `comandoPrueba` las incluye.
 4. El PR lo revisa un modelo distinto del que implementó y del que verificó,
-   según la regla 4 de "Ramas, pruebas y servidores" del `CLAUDE.md` global.
+   según [referencia/revision-pr.md](referencia/revision-pr.md).
    El encargo le pide mirar en especial los puntos donde se conectan los
    bloques (contratos front/back, tipos compartidos, migraciones), los
    errores que se tragan en silencio en esas uniones y los llamadores sin
