@@ -25,6 +25,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | `sesion-claude.mjs` | Historial de sesión de Claude Code: lo ubica y traduce sus llamadas para la auditoría |
 | `sesion-agy.mjs` | Conversación de agy (base SQLite): la ubica, cuenta sus pasos y traduce sus llamadas para la auditoría |
 | `metricas.mjs` | `--metricas`: junta los `resultado.json` de una carpeta |
+| `supervisor.mjs` | Supervisor: foto, veredicto, plantilla y `--supervisar` |
 
 Cada módulo importa solo de los anteriores de la tabla, y `ciclo.mjs`
 reexporta los nombres que usan las pruebas.
@@ -79,6 +80,126 @@ Claude.
   `quota` o `insufficient balance`, `credits` o `funds`: el bloque escala
   `SIN_CUOTA`. Un agente que solo escribe "quota" en su respuesta no corta
   el bloque.
+
+## Supervisor (`--supervisar`)
+
+Un modelo de Claude Code que corre en solo lectura (`--tools Read,Glob,Grep`)
+mira una **foto** de lo que pasa en un bloque y devuelve un veredicto en JSON.
+El script decide qué hacer con el veredicto; el supervisor nunca actúa. Hoy
+solo existe el contrato y el modo a mano: el ciclo normal no lo usa.
+
+```
+node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]
+```
+
+Imprime una vez el resultado de `ejecutarSupervisor` como JSON y sale con 0 si
+`ok` es `true` y con 1 si es `false`. Los argumentos tienen esta forma exacta
+(las opciones van en cualquier orden y la carpeta antes, en medio o al final):
+
+- un solo argumento posicional, la carpeta: texto no vacío que no empieza
+  con `-`;
+- `--modelo <valor>`, obligatorio, una sola vez;
+- `--effort <valor>`, opcional, una sola vez;
+- `--timeout <minutos>`, opcional, una sola vez, un entero > 0 sin ceros a la
+  izquierda; el valor debe dar un entero (`Number.isInteger`), así que uno de
+  309 dígitos o más, que da `Infinity`, se rechaza;
+- el valor de `--modelo` y de `--effort` es texto no vacío ni solo espacios
+  que no empieza con `-` (`--modelo --effort` no toma `--effort` como valor:
+  se rechaza). Un valor con espacios alrededor de texto se acepta sin
+  recortarlo.
+
+Cualquier otra entrada (opción repetida, desconocida o sin valor, carpeta
+vacía o que empieza con `-`, una segunda carpeta) escribe el uso en stderr y
+sale con 2 sin lanzar nada. No lee `ciclo.json`, no toca git y no escribe
+`resultado.json`. El límite de tiempo sale de `ejecutarMotor`, igual que en
+los turnos: `--timeout` (10 por defecto) más 10 minutos, o
+`CICLO_TIMEOUT_AGY_MS`. `CICLO_CLAUDE` elige el ejecutable.
+
+**La foto** es una carpeta. Obligatorio: `foto.json`. Opcionales, a su lado y
+de texto: `instruccion.md`, `criterios.md`, `ciclo.json`, `log-cola.txt`,
+`diff.txt`, `diff-desde-revision.txt` y `salida-turno.txt`.
+
+```json
+{
+  "version": 1,
+  "evento": "tiempo",
+  "bloque": "B4.1-sintaxis-rara",
+  "turno": {
+    "rol": "verificador", "motor": "claude", "modelo": "sonnet",
+    "ronda": 0, "minutosTranscurridos": 80, "timeoutMinutos": 100, "extensiones": 0
+  },
+  "detalleEvento": "el turno llego al 80 % de timeoutMinutos",
+  "llamadas": [
+    { "herramienta": "bash", "detalle": "node --test ..." },
+    { "herramienta": "read", "detalle": "C:/repo/x.mjs", "negado": true }
+  ],
+  "revisionAnterior": null
+}
+```
+
+- `evento`: `revision-previa`, `negacion`, `tiempo` o `veredicto-invalido`.
+- `turno`: obligatorio (`rol` es `implementador` o `verificador`; `ronda`,
+  `minutosTranscurridos`, `timeoutMinutos` y `extensiones` son enteros >= 0),
+  salvo en `revision-previa`, donde es `null` o no está.
+- `llamadas`: arreglo, puede ser vacío; cada una con `herramienta` y `detalle`
+  de texto y, si está, `negado` booleano.
+- `revisionAnterior`: `null`, ausente o `{ hora, accion, causa }` de texto no
+  vacío (se revisan en ese orden; uno vacío da `foto invalida:
+  revisionAnterior.<campo> no puede ser vacio`). Sin `causa` el supervisor no
+  puede saber si un `relanzar` anterior fue por la misma causa.
+- `validarFoto(fotoDir)` da `{ ok: true, foto }` o `{ ok: false, motivo }` con
+  el campo que falló (`foto invalida: turno.ronda debe ser un entero >= 0`);
+  nunca lanza.
+
+**El veredicto** (`esquemas/supervisor.json`, sin campos de más):
+`accion`, `tipoCausa`, `causa` (texto), `evidencia` (arreglo de al menos un
+texto) y `mensajeAgente` (opcional). `validarVeredictoSupervisor(veredicto,
+evento)` aplica además esta tabla y estas reglas:
+
+| `evento` | Acciones permitidas |
+|---|---|
+| `revision-previa` | `continuar`, `avisar` |
+| `tiempo` | `extender`, `cancelar`, `relanzar`, `avisar` |
+| `negacion` | `relanzar`, `cancelar`, `avisar` |
+| `veredicto-invalido` | `relanzar`, `avisar` |
+
+- `continuar` y `extender` exigen `tipoCausa` `ninguna`; `avisar` y
+  `cancelar`, uno distinto de `ninguna`; `relanzar`, `infraestructura` o
+  `agente`.
+- `mensajeAgente` es obligatorio con `relanzar` y `agente`, y está prohibido
+  en cualquier otro caso.
+- Un evento desconocido no es válido.
+
+**La ejecución.** `ejecutarSupervisor({ fotoDir, modelo, effort,
+timeoutMinutos, env })` valida la foto, arma el prompt con
+`plantillas/supervisor.md` (`{{EVENTO}}`, `{{FOTO}}` con la ruta absoluta y
+`{{ACCIONES}}` con las del evento) y lanza `claude -p <prompt> --model
+<modelo> [--effort <effort>] --strict-mcp-config --tools Read,Glob,Grep
+--permission-mode dontAsk --output-format json --json-schema <esquema>
+--append-system-prompt <modo supervisor>` con `cwd` en la carpeta de la foto.
+Con `dontAsk`, claude niega toda lectura fuera de su `cwd`: el supervisor solo
+lee la carpeta de la foto (con `auto` podía leer cualquier archivo de la
+máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
+(`consumo` con la forma de un turno de Claude Code), o `{ ok: false, motivo }`
+(con `consumo` y `segundos` si llegó a lanzar el motor) cuando:
+
+- la foto es inválida (no lanza el motor);
+- la configuración es inválida (no lanza el motor): el motivo empieza con
+  `configuracion: ` y nombra el campo. Se rechazan una llamada sin objeto
+  (`ejecutarSupervisor()`, `null`, un texto), un `modelo` que no es texto, está
+  vacío o solo tiene espacios, un `effort` presente que no es texto, está
+  vacío o solo tiene espacios y un `timeoutMinutos` presente que no es un
+  entero > 0 (`'10'`, `0`, `-1`, `1.5`, `1n`, `NaN`). La foto se valida antes
+  que el modelo; sin `timeoutMinutos` se usa 10;
+- la plantilla tiene un marcador desconocido, un `{{` que queda al quitar los
+  tres marcadores conocidos en una sola pasada (`{{FO{{EVENTO}}TO}}`) o no se
+  puede leer: el motivo empieza con `plantilla:` (no lanza el motor);
+- falla algo inesperado: `error interno: <mensaje>`. `ejecutarSupervisor`
+  nunca lanza;
+- no se pudo lanzar claude, se pasó del tiempo o salió con código distinto
+  de 0;
+- la salida no es JSON, trae `is_error` o no trae el veredicto estructurado;
+- el veredicto no cumple el esquema ni la tabla del evento.
 
 ## Paso a paso
 
@@ -453,7 +574,7 @@ prueba final y los ids de conversación:
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código

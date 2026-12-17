@@ -57,6 +57,34 @@ reglas de delegación y de cuotas está en
   100 + 90), y con 240 `con-limite` mataría el ciclo antes del corte por
   turno, sin `resultado.json`.
 
+## Supervisor (issue #60)
+
+- **Por qué existe** (15-12-2026): los escalados operativos obligaban a
+  relanzar a mano. Los 6 reales que se revisaron (bloques de Miguel) y los 3
+  arranques fallidos del primer bloque del supervisor con agy fueron de
+  configuración o de comandos, no del razonamiento del modelo: un modelo que
+  no existe en agy, `CICLO_AGY` que no existe desde el worktree, permisos de
+  agy sin lectura del `repo`, comandos con comillas o pipes.
+- **Sonnet `medium`** (decisión de Miguel, 16-12-2026): 14 fotos congeladas
+  de casos reales e inyectados, 3 repeticiones, Haiku y Sonnet con effort
+  `low` a `xhigh` (336 llamadas, unos USD 8,7). Ninguna configuración dio un
+  `cancelar` falso. Sonnet `medium`, `high` y `xhigh` dieron 95 % de acciones
+  aceptables y 90-93 % de causas correctas; Haiku `low` y `high`, 93 % y
+  83-86 %, con menos consistencia entre repeticiones, a una décima parte del
+  costo. Más effort no mejoró a ninguno de los dos. Sonnet `medium` fue el
+  más barato de Sonnet (unos 4 centavos por llamada) y el más rápido (18 s).
+- **Bucle del agente: `relanzar` una vez** (decisión de Miguel,
+  16-12-2026): en el caso de un verificador que repetía seis veces la misma
+  prueba fallida, casi todos los modelos eligieron `relanzar` con un mensaje
+  ("no la repitas, entrega tu veredicto"), no `cancelar`. Es un error del
+  agente que se le puede decir, así que la plantilla lo acepta la primera
+  vez; si la revisión anterior ya fue un `relanzar` por la misma causa,
+  `avisar`. Con esa plantilla, Sonnet `medium` acertó la acción en 45 de 45
+  llamadas (15 casos x 3, con el bucle después de un relanzamiento).
+- **La foto lleva el prompt del turno:** el script le pasa al agente la ruta
+  de `instruccion.md`, no su contenido; sin ese dato, Haiku creyó que la
+  tarea iba en el prompt.
+
 ## Criterios (sección 1)
 
 - **Criterio de frontera** (09-12-2026, de la skill `loop-design-check` de
