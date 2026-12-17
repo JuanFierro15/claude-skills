@@ -101,9 +101,12 @@ Imprime una vez el resultado de `ejecutarSupervisor` como JSON y sale con 0 si
 - `--modelo <valor>`, obligatorio, una sola vez;
 - `--effort <valor>`, opcional, una sola vez;
 - `--timeout <minutos>`, opcional, una sola vez, un entero > 0 sin ceros a la
-  izquierda;
-- el valor de `--modelo` y de `--effort` es texto no vacío que no empieza con
-  `-` (`--modelo --effort` no toma `--effort` como valor: se rechaza).
+  izquierda; el valor debe dar un entero (`Number.isInteger`), así que uno de
+  309 dígitos o más, que da `Infinity`, se rechaza;
+- el valor de `--modelo` y de `--effort` es texto no vacío ni solo espacios
+  que no empieza con `-` (`--modelo --effort` no toma `--effort` como valor:
+  se rechaza). Un valor con espacios alrededor de texto se acepta sin
+  recortarlo.
 
 Cualquier otra entrada (opción repetida, desconocida o sin valor, carpeta
 vacía o que empieza con `-`, una segunda carpeta) escribe el uso en stderr y
@@ -184,10 +187,10 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
 - la configuración es inválida (no lanza el motor): el motivo empieza con
   `configuracion: ` y nombra el campo. Se rechazan una llamada sin objeto
   (`ejecutarSupervisor()`, `null`, un texto), un `modelo` que no es texto, está
-  vacío o solo tiene espacios, un `effort` presente que no es texto no vacío y
-  un `timeoutMinutos` presente que no es un entero > 0 (`'10'`, `0`, `-1`,
-  `1.5`, `1n`, `NaN`). La foto se valida antes que el modelo; sin
-  `timeoutMinutos` se usa 10;
+  vacío o solo tiene espacios, un `effort` presente que no es texto, está
+  vacío o solo tiene espacios y un `timeoutMinutos` presente que no es un
+  entero > 0 (`'10'`, `0`, `-1`, `1.5`, `1n`, `NaN`). La foto se valida antes
+  que el modelo; sin `timeoutMinutos` se usa 10;
 - la plantilla tiene un marcador desconocido, un `{{` que queda al quitar los
   tres marcadores conocidos en una sola pasada (`{{FO{{EVENTO}}TO}}`) o no se
   puede leer: el motivo empieza con `plantilla:` (no lanza el motor);

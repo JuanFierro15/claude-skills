@@ -329,7 +329,8 @@ async function supervisarFoto(opciones) {
 
 // Lee `--modelo`, `--effort` y `--timeout` de `args`; devuelve null si falta
 // algo, sobra algo, una opcion se repite, el valor de `--modelo` o `--effort`
-// esta vacio o empieza con `-`, o el timeout no es un entero > 0.
+// esta vacio (o solo tiene espacios) o empieza con `-`, o el timeout no es un
+// entero > 0 que quepa en un numero.
 export function leerArgumentosSupervisar(args) {
   const opciones = { fotoDir: null, modelo: null, effort: undefined, timeoutMinutos: undefined };
   const vistas = new Set();
@@ -341,9 +342,10 @@ export function leerArgumentosSupervisar(args) {
       const valor = args[i + 1];
       if (arg === '--timeout') {
         if (!esTexto(valor) || !/^[1-9]\d*$/.test(valor)) return null;
+        if (!Number.isInteger(Number(valor))) return null;
         opciones.timeoutMinutos = Number(valor);
       } else {
-        if (!esTextoNoVacio(valor) || valor.startsWith('-')) return null;
+        if (!esTextoNoVacio(valor) || valor.trim().length === 0 || valor.startsWith('-')) return null;
         if (arg === '--modelo') opciones.modelo = valor;
         else opciones.effort = valor;
       }

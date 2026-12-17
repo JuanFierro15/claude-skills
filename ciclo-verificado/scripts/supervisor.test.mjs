@@ -1222,3 +1222,54 @@ test('B6.1b C8: referencia/script.md documenta dontAsk, los argumentos, las entr
   assert.match(seccion, /`configuracion: `/);
   assert.match(seccion, /revisionAnterior\.<campo> no puede ser vacio/);
 });
+
+// ------------------------------------------------ detalles del PR #64 (B6.1c)
+
+test('B6.1c C1: --modelo o --effort hechos solo de espacios se rechazan y con texto se aceptan sin recortar', () => {
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', '   ']), null);
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', '\t']), null);
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', 's', '--effort', '   ']), null);
+  assert.deepEqual(leerArgumentosSupervisar(['foto', '--modelo', ' s ']), {
+    fotoDir: 'foto',
+    modelo: ' s ',
+    effort: undefined,
+    timeoutMinutos: undefined,
+  });
+  assert.deepEqual(leerArgumentosSupervisar(['foto', '--modelo', 's', '--effort', 'low']), {
+    fotoDir: 'foto',
+    modelo: 's',
+    effort: 'low',
+    timeoutMinutos: undefined,
+  });
+});
+
+test('B6.1c C2: --timeout que no cabe en un numero se rechaza y uno de 308 digitos se acepta', () => {
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', 's', '--timeout', '9'.repeat(309)]), null);
+  const opciones = leerArgumentosSupervisar(['foto', '--modelo', 's', '--timeout', '9'.repeat(308)]);
+  assert.notEqual(opciones, null);
+  assert.ok(Number.isInteger(opciones.timeoutMinutos));
+});
+
+for (const [nombre, argumentos] of [
+  ['--modelo hecho de espacios', ['./foto', '--modelo', '   ']],
+  ['--timeout de 309 digitos', ['./foto', '--modelo', 's', '--timeout', '9'.repeat(309)]],
+]) {
+  test(`B6.1c C3: --supervisar con ${nombre} escribe el uso en stderr y sale con 2 sin lanzar el motor`, (t) => {
+    const raiz = crearRaiz(t);
+    const escenario = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+    conFoto(raiz, fotoBase('tiempo'), 'foto');
+    const res = correrSupervisar(argumentos, { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario }, raiz);
+    assert.equal(res.status, 2, res.stdout);
+    assert.match(res.stderr, /^uso: node ciclo-verificado\/scripts\/ciclo\.mjs --supervisar /);
+    assert.equal(res.stdout, '');
+    assert.equal(leerLlamadas(escenario).length, 0);
+  });
+}
+
+test('B6.1c C4: referencia/script.md documenta el effort de solo espacios, los valores no vacios y el timeout entero', () => {
+  const texto = fs.readFileSync(path.join(DIR_SCRIPTS, '..', 'referencia', 'script.md'), 'utf8');
+  const seccion = texto.slice(texto.indexOf('## Supervisor (`--supervisar`)'), texto.indexOf('## Paso a paso'));
+  assert.match(seccion, /un `effort` presente que no es texto, está\s+vacío o solo tiene espacios/);
+  assert.match(seccion, /de `--modelo` y de `--effort` es texto no vacío ni solo espacios/);
+  assert.match(seccion, /el valor debe dar un entero/);
+});
