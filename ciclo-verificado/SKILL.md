@@ -597,8 +597,9 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   `/d`, `/q`...) se leen como la raíz de su unidad, y está bien: en Git Bash
   `cmd /d /c dir` le llega a `cmd.exe` como `D:/ C:/ dir` (issue #42).
   Escritas con `//` (`cmd //d //c dir`) llegan como opciones y no se
-  informan. Solo es un aviso de más con `MSYS_NO_PATHCONV=1` o desde una
-  terminal que no convierte rutas, como PowerShell, y se acepta.
+  informan si son solo letras (`//e:on` sí se informa). Solo es un aviso
+  de más con `MSYS_NO_PATHCONV=1` o desde una terminal que no convierte
+  rutas, como PowerShell, y se acepta.
   Sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
   intérprete (`node -e`, `python -c`) y un script por archivo
   (`bash script.sh`). Ver [referencia/script.md](referencia/script.md).
