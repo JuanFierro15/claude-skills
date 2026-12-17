@@ -152,7 +152,11 @@ function parsearPermisosAgy(valor, bloqueDir) {
 
   // toolPermission va siempre: con always-proceed global la lista no restringiria nada.
   const toolPermission = datos.toolPermission ?? TOOL_PERMISSION_AGY_DEFECTO;
-  return { ok: true, ruta, ajustes: { toolPermission, permissions: { allow: [...allow] } } };
+  // Sin esta regla agy en -p no puede leer la carpeta del bloque cuando esta fuera del repo.
+  // Es de solo lectura, va al final y sin /** al final (con /** no funciona).
+  const carpetaBloque = normalizarRuta(path.resolve(bloqueDir)).replace(/\/+$/, '');
+  const lecturaBloque = `read_file(${carpetaBloque})`;
+  return { ok: true, ruta, ajustes: { toolPermission, permissions: { allow: [...allow, lecturaBloque] } } };
 }
 
 export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {

@@ -19,6 +19,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | `veredicto.mjs` | JSON del veredicto, `verificacion.md`, hallazgos y criterios |
 | `motores.mjs` | Comandos de agy, Claude Code y OpenCode, sus salidas y el consumo |
 | `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
+| `revision-previa.mjs` | Revisión previa por código: rutas de los motores (importa solo de `motores.mjs`) |
 | `cupo-nan.mjs` | Cupo de NaN |
 | `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
 | `auditoria.mjs` | Auditoría de los accesos de OpenCode, Claude Code y agy |
@@ -210,6 +211,16 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    lectura falla. Si el par principal usa agy, elige el par con el
    presupuesto de Gemini ([agy.md](agy.md)). El par elegido no cambia dentro
    del bloque.
+   Con el par ya elegido (después del cupo de NaN y del presupuesto de
+   Gemini) y antes del primer turno hace la revisión previa, sin lanzar
+   ningún proceso ni modelo:
+   - Para cada motor del par resuelve su comando como lo hace al lanzar el
+     turno. Si la ruta de `CICLO_AGY`, `CICLO_CLAUDE` o `CICLO_OPENCODE` no
+     existe, escala `<MOTOR>_NO_DISPONIBLE` con el mismo motivo que daría el
+     turno (`no se pudo ejecutar <motor>: <VARIABLE> apunta a un archivo
+     inexistente: <ruta>`), también si la ruta mala es solo la del
+     verificador. Un motor que no está en el par elegido no se revisa. Un
+     bloque sano arranca igual y su `resultado.json` no cambia.
 3. Lanza al implementador con `instruccion.md` (con agy, antes de cada turno
    revisa la cuota: [agy.md](agy.md)). Con OpenCode y Claude Code no hay
    lectura previa: la cuota agotada se detecta en la salida del turno.
@@ -270,7 +281,12 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
    cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
    eventos de OpenCode) y sin cambios, escala `<MOTOR>_NO_DISPONIBLE` ahí
-   mismo, sin pasar al turno siguiente.
+   mismo, sin pasar al turno siguiente. Un turno de agy (implementador o
+   verificador) que termina con `status` `ERROR` y un `error` que empieza con
+   `invalid model selection` (el modelo no existe: agy termina al instante,
+   sin gastar tokens) escala `AGY_NO_DISPONIBLE` con el motivo `agy no
+   reconoce el modelo <modelo> en el turno del <rol> (r<ronda>)`, sin
+   reintentos ni más turnos. Se mira después del control de cuota.
 6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
    verificador con el esquema `esquemas/veredicto.json`. Con motor `claude`
    usa `claude -p --model <modelo> --effort <effort> --strict-mcp-config

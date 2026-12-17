@@ -9,6 +9,7 @@ import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProce
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 import { etiquetasPar, leerRutaPermisosAgy, validarYLeerConfiguracion } from './lib/config.mjs';
+import { revisarRutasMotores } from './lib/revision-previa.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
@@ -352,6 +353,15 @@ export async function main() {
       }
     } else if (usaAgy && !cfg.respaldo) {
       log('sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini');
+    }
+
+    // Revision previa por codigo, con el par ya elegido y antes del primer turno:
+    // las rutas de los motores.
+    const escaladoPrevio = revisarRutasMotores(cfg);
+    if (escaladoPrevio) {
+      log(`ESCALADO ${escaladoPrevio.codigo}: ${escaladoPrevio.motivo}`);
+      await finalizar('ESCALADO', escaladoPrevio.codigo, escaladoPrevio.motivo, 1);
+      return;
     }
 
     const logsDir = path.join(bloqueDir, 'logs');
@@ -847,6 +857,19 @@ export async function main() {
           ? `cuota de NaN/OpenCode agotada en turno del ${rol} (r${ronda})`
           : `cuota agotada en turno del ${rol} (r${ronda})`;
         return { escalado: { codigo: 'SIN_CUOTA', motivo } };
+      }
+
+      // Con un modelo que no existe agy termina al instante, sin tokens, con
+      // status ERROR: no hay nada que reintentar.
+      if (
+        motorCfg.motor === 'agy' &&
+        status === 'ERROR' &&
+        typeof salidaJson?.error === 'string' &&
+        salidaJson.error.startsWith('invalid model selection')
+      ) {
+        const motivo = `agy no reconoce el modelo ${motorCfg.modelo} en el turno del ${rol} (r${ronda})`;
+        log(`r${ronda} ${rol}: ${motivo}`);
+        return { escalado: { codigo: 'AGY_NO_DISPONIBLE', motivo } };
       }
 
       if (!esVerificador && status !== 'SUCCESS') {

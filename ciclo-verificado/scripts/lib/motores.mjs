@@ -73,13 +73,17 @@ export function contenidoConfigOpencode(bloqueDir) {
   });
 }
 
+// Resuelve el comando de un motor como lo hace al lanzar el turno, sin lanzar nada.
+export function resolverComandoMotor(motor, args) {
+  return motor === 'claude'
+    ? resolverComandoClaude(args)
+    : motor === 'opencode'
+      ? resolverComandoOpencode(args)
+      : resolverComandoAgy(args);
+}
+
 export function ejecutarMotor({ motor, args, cwd, timeoutMinutos, env }) {
-  const resuelto =
-    motor === 'claude'
-      ? resolverComandoClaude(args)
-      : motor === 'opencode'
-        ? resolverComandoOpencode(args)
-        : resolverComandoAgy(args);
+  const resuelto = resolverComandoMotor(motor, args);
   if (!resuelto.ok) {
     return Promise.resolve({
       spawnError: resuelto.motivo,
