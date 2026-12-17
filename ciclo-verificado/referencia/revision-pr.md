@@ -1,0 +1,209 @@
+# Revisión del PR por otro modelo
+
+Anexo de [../SKILL.md](../SKILL.md) (sección 6, paso 4). Se lee antes de
+revisar un PR, lanzar su revisor, atender los hallazgos o fusionar. Es la
+única copia del procedimiento y se basta sola: no hace falta ningún archivo
+de fuera de esta skill. De dónde salió cada regla está en
+[../HISTORIAL.md](../HISTORIAL.md).
+
+"Juan" es quien decide en sus sesiones. En la sesión de un compañero, quien
+decide es el compañero. "Opus" es el orquestador de la sesión de Claude Code.
+
+Todo PR pasa por esta revisión apenas está listo, sin esperar a que nadie lo
+pida:
+
+1. Opus revisa el diff y arregla lo que encuentre.
+2. Elige quién revisa y mira la cuota (secciones 1 y 2).
+3. Escribe el encargo y lanza al revisor (secciones 3 y 4).
+4. Atiende los hallazgos, repite si hace falta y fusiona (secciones 5 y 6).
+
+El revisor es de solo lectura: no edita, no comenta en el PR y no fusiona.
+
+## 1. Quién revisa
+
+1. **Candidatos, en este orden:** Neon `medium`, Carbon `high`, Sonnet `high`
+   y Opus `high`.
+2. **Se tacha:**
+   - todo modelo que implementó o verificó algún bloque del PR (lo que cuenta
+     es el modelo, no la familia: Neon puede revisar lo que implementó
+     Hydrogen);
+   - Opus en los PR de Juan, porque ya revisó el diff primero (en los del par
+     sin NaN de Miguel sí puede: decisión de Juan, issue #53);
+   - Sonnet en los PR de contratos o seguridad;
+   - el que no tenga cuota (sección 2; la de Claude se da por disponible).
+3. **Revisa el primero que queda.** En un PR de contratos o seguridad, los dos
+   primeros, por separado y con el mismo encargo: se juntan sus hallazgos, y
+   el PR se aprueba solo si los dos aprueban. Si faltan revisores:
+   - cuando alguno se tachó solo por la cuota, el PR espera a que se renueve
+     la de Gemini;
+   - si no, revisa el que quede y la fusión espera a Juan;
+   - si no queda ninguno, se le consulta a Juan.
+
+DeepSeek y GLM no están en la lista: escriben y verifican el código en el
+ciclo.
+
+**Contratos o seguridad:**
+
+- Seguridad: RLS y políticas, autenticación, permisos, claves y lo que decide
+  qué datos ve cada usuario.
+- Contratos: el esquema de la base, las migraciones, las funciones RPC, una
+  API, o la firma o el comportamiento de un servicio, una función, un script o
+  una configuración que usan otros módulos o los compañeros. Un PR solo de
+  documentos o reglas no es de contratos. Si hay duda, cuenta como contrato.
+
+**Lo que da en los casos comunes:**
+
+| PR | Normal | De contratos o seguridad | Normal, sin cuota de Gemini |
+|---|---|---|---|
+| De Juan (DeepSeek y GLM) | Neon | Neon y Carbon | Sonnet |
+| Con bloques del respaldo (Sonnet y Opus) | Neon | Neon y Carbon | Espera |
+| Par sin NaN, implementó Hydrogen | Neon | Neon y Carbon | Opus |
+| Par sin NaN, implementó Neon | Carbon | Carbon y Opus | Opus |
+
+Sin cuota de Gemini, los de contratos o seguridad siempre esperan. Si un PR
+mezcla bloques de varias filas, se aplica el procedimiento, no la tabla.
+
+## 2. Cuota de Gemini
+
+Todos los Gemini comparten un límite semanal y uno de 5 h. Se miran con
+`agy usage --output-format json` antes y después de cada corrida, y se anotan
+los dos valores para saber lo que gastó. Una corrida que se corta a medias
+pierde lo gastado, así que antes de lanzar debe quedar al menos:
+
+| Revisor | Límite de 5 h | Semanal |
+|---|---|---|
+| Neon `medium` | 10 % | 3 % |
+| Carbon `high`, revisión completa | 50 % | 12 % |
+| Carbon `high`, encargo acotado | 25 % | 8 % |
+| Carbon `high`, re-revisión | 25 % | 4 % |
+
+## 3. El encargo
+
+Va en un archivo UTF-8 que no se agrega a git. Plantilla, para completar lo
+que está entre `<>`:
+
+```markdown
+[MODO EJECUTOR]
+
+# Revisión del PR #<n> de <dueño/repo> (solo lectura)
+
+Eres revisor de solo lectura: no edites archivos, no comentes en GitHub, no
+hagas commits ni fusiones, no delegues y no te quedes esperando respuestas.
+
+Rama `<rama>`, commit `<sha>`, sobre `main` `<sha>`. Checkout: `<ruta>`.
+Diff de código y pruebas: `<ruta del .patch>`. Lee primero el `CLAUDE.md`
+del proyecto.
+
+Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
+
+## Qué cambia
+
+<qué hace el PR y por qué, en pocas líneas>
+
+## Qué revisar
+
+1. Que el código haga lo que dice el PR.
+2. Casos límite y de error: valores límite, el segundo y el último elemento,
+   repetir la acción, fallos de red, datos de otro usuario y otro rol.
+3. Seguridad: RLS y políticas, claves, datos de otro usuario.
+4. Las pruebas, con esta lista: <copiar el punto 4 de las reglas de
+   verificador.md>
+5. Que no agregue abstracciones, parámetros ni opciones que el plan no pide.
+6. Commits convencionales, sin datos reales ni menciones a IA.
+7. <los puntos de riesgo que Opus encontró en su revisión>
+8. <si junta varios bloques: los puntos donde se conectan (contratos
+   front/back, tipos compartidos, migraciones), los errores que se tragan en
+   silencio en esas uniones y los llamadores sin pruebas que anotó el plan>
+
+## Respuesta
+
+`APROBADO` o `CAMBIOS NECESARIOS` en la primera línea. Después, los hallazgos
+con `archivo:línea` y un caso concreto cada uno, separando bloqueantes de
+detalles.
+```
+
+El punto 4 sale de
+[../plantillas/verificador.md](../plantillas/verificador.md): se copia el texto,
+porque el revisor puede no tener ese archivo.
+
+**Encargo acotado** (gasta cerca de la mitad que la revisión completa):
+
+- Da los commits exactos y el diff de código y pruebas, no el de
+  `planificacion/`.
+- Marca los puntos de riesgo que Opus encontró.
+- Si el CI pasó sobre ese commit, dice que no corra pruebas.
+
+**En una re-revisión**, el encargo lista los puntos de la ronda anterior y pide
+tres cosas: si cada uno quedó resuelto, lo que la corrección toca o puede
+romper, y defectos del mismo tipo en el resto del código del PR.
+
+## 4. Cómo se lanza
+
+Desde el checkout de la rama del PR. El texto de `-p` va sin tildes ni
+comillas internas y solo apunta al archivo del encargo: PowerShell 5.1 parte
+el argumento en las comillas y daña las tildes.
+
+**Neon o Carbon:**
+
+```bash
+agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model gemini-4-neon-medium --mode plan --output-format json > <salida.json>
+```
+
+- Para Carbon cambia el modelo: `--model gemini-4-carbon-high`.
+- `--model` va siempre, porque el modelo por defecto de agy es otro.
+- `--mode plan` lo deja en solo lectura. Nunca
+  `--dangerously-skip-permissions`.
+- El veredicto está en el campo `response` del JSON, y los tokens en `usage`.
+
+**Sonnet u Opus**, con el encargo dentro del checkout:
+
+```bash
+claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model <sonnet|opus> --effort high --strict-mcp-config --permission-mode default --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" --disallowedTools "Edit" "Write" "NotebookEdit" --output-format json > <salida.json>
+```
+
+- No corren pruebas: el encargo les pasa el resultado de las pruebas, el lint
+  y el build que Opus corrió antes del PR, o el del CI.
+- El veredicto está en `result` y el costo en `total_cost_usd`, que se anota.
+
+Si está instalado el repo `procesos`
+(<https://github.com/JuanFierro15/procesos>), los dos comandos se lanzan con
+`con-limite`, que al terminar cierra los procesos que queden vivos. En ese
+caso `--log` reemplaza a `> <salida.json>`, y al archivo se le suma una línea
+final de `con-limite` que no es parte del JSON:
+
+```bash
+node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.json> -- <comando>
+```
+
+## 5. Los hallazgos y las rondas
+
+- **Se verifican en el código** antes de pasarlos. Los que no se reproducen se
+  descartan, con el motivo.
+- **Con bloqueantes,** se corrigen y se pide una re-revisión. Si siguen tras
+  dos rondas, se para y se consulta a Juan.
+- **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
+  quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
+  (aunque ahora haya cuota para uno que va antes en la lista), y se suman los
+  que falten si el PR pasó a ser de contratos o seguridad. Un revisor nuevo
+  recibe los puntos de la ronda anterior y, si es de Claude, el resultado de
+  las pruebas.
+- **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
+  bloqueante con casos nuevos, no se parcha más. Opus busca un diseño que lo
+  cierre por construcción (una propiedad que se pueda comprobar, no una lista
+  de casos) y se lo propone a Juan antes de la tercera ronda.
+- **Hallazgo aplazado a una issue:** el veredicto queda solo en el PC de quien
+  lanzó la revisión. Además del motivo, la issue copia la parte que la sustenta
+  (el hallazgo con sus casos concretos y dónde está hoy el código que cita),
+  sin nombres de modelos ni herramientas. No basta con citar "detalle 2 de la
+  revisión del PR #N": quien la tome puede no tener ese archivo.
+
+## 6. Cuándo se fusiona
+
+Solo con `APROBADO` y sin bloqueantes. Opus arregla los detalles baratos, hace
+push y fusiona a `main` (`gh pr merge --merge`), según quién revisó:
+
+- **Todos los revisores de Gemini** y sin que falte ninguno: la fusión depende
+  de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y
+  le cuenta lo que se fusionó.
+- **Algún revisor de Claude** (Sonnet u Opus), o faltó un revisor: la fusión
+  espera a que Juan la pida.
