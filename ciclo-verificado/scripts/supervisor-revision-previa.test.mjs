@@ -866,6 +866,7 @@ describe('C9. dos corridas seguidas en la misma carpeta del bloque', () => {
       supervisor: {},
     };
     fs.writeFileSync(path.join(env.bloque, 'ciclo.json'), `${JSON.stringify(cfgNuevo, null, 2)}\n`, 'utf8');
+    fs.rmSync(path.join(env.raiz, 'claude.json.n'), { force: true });
 
     const r2 = correr(env, {
       claude: [
@@ -880,6 +881,7 @@ describe('C9. dos corridas seguidas en la misma carpeta del bloque', () => {
     });
     assert.equal(r2.status, 0, r2.stderr);
     assert.equal(r2.resultado.estado, 'APROBADO');
+    assert.deepEqual(r2.resultado.supervisor.fallas, [], r2.stderr);
     assert.equal(r2.opencode.length, 2);
     assert.equal(fs.existsSync(path.join(env.fotoDir, 'archivo-viejo.txt')), false);
     assert.equal(fs.existsSync(path.join(env.fotoDir, 'agy-settings.json')), false);
