@@ -19,6 +19,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | `veredicto.mjs` | JSON del veredicto, `verificacion.md`, hallazgos y criterios |
 | `motores.mjs` | Comandos de agy, Claude Code y OpenCode, sus salidas y el consumo |
 | `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
+| `revision-previa.mjs` | Revisión previa por código: rutas de los motores (importa solo de `motores.mjs`) |
 | `cupo-nan.mjs` | Cupo de NaN |
 | `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
 | `auditoria.mjs` | Auditoría de los accesos de OpenCode, Claude Code y agy |
@@ -85,8 +86,13 @@ Claude.
 
 Un modelo de Claude Code que corre en solo lectura (`--tools Read,Glob,Grep`)
 mira una **foto** de lo que pasa en un bloque y devuelve un veredicto en JSON.
-El script decide qué hacer con el veredicto; el supervisor nunca actúa. Hoy
-solo existe el contrato y el modo a mano: el ciclo normal no lo usa.
+El script decide qué hacer con el veredicto; el supervisor nunca actúa. El
+ciclo normal lo llama en la revisión previa si `ciclo.json` trae el campo
+`supervisor` (`{ modelo, effort }` opcionales, por defecto `"sonnet"` y
+`"medium"`; `{}` equivale a ambos por defecto, y ausente o `null` lo
+desactiva). `effort` acepta los mismos valores que un rol de claude (`low`,
+`medium`, `high`, `xhigh`, `max`) y `modelo` no puede empezar con `-` (sería
+una opción de `claude`); si no, el bloque termina en `ERROR` con código 2. También puede correrse a mano:
 
 ```
 node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]
@@ -116,8 +122,15 @@ los turnos: `--timeout` (10 por defecto) más 10 minutos, o
 `CICLO_TIMEOUT_AGY_MS`. `CICLO_CLAUDE` elige el ejecutable.
 
 **La foto** es una carpeta. Obligatorio: `foto.json`. Opcionales, a su lado y
-de texto: `instruccion.md`, `criterios.md`, `ciclo.json`, `log-cola.txt`,
-`diff.txt`, `diff-desde-revision.txt` y `salida-turno.txt`.
+de texto: `instruccion.md`, `criterios.md`, `ciclo.json`,
+`agy-settings.json`, `log-cola.txt`, `diff.txt`, `diff-desde-revision.txt` y
+`salida-turno.txt`. En `revision-previa`, el script la arma en
+`<carpeta del bloque>/supervisor/revision-previa/` (vaciándola antes si
+existía): `foto.json` (con `evento: "revision-previa"`, `turno: null`,
+`llamadas: []` y `detalleEvento` con el prompt del primer turno del
+implementador y el motor y modelo de los dos roles del par elegido), copias
+de `instruccion.md`, `criterios.md` y `ciclo.json`, y `agy-settings.json`
+solo si algún rol del par elegido es `agy` y hay `permisosAgy`.
 
 ```json
 {
@@ -210,6 +223,31 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    lectura falla. Si el par principal usa agy, elige el par con el
    presupuesto de Gemini ([agy.md](agy.md)). El par elegido no cambia dentro
    del bloque.
+   Con el par ya elegido (después del cupo de NaN y del presupuesto de
+   Gemini) y antes del primer turno hace la revisión previa, sin lanzar
+   ningún proceso ni modelo:
+   - Para cada motor del par resuelve su comando como lo hace al lanzar el
+     turno. Si la ruta de `CICLO_AGY`, `CICLO_CLAUDE` o `CICLO_OPENCODE` no
+     existe, escala `<MOTOR>_NO_DISPONIBLE` con el mismo motivo que daría el
+     turno (`no se pudo ejecutar <motor>: <VARIABLE> apunta a un archivo
+     inexistente: <ruta>`), también si la ruta mala es solo la del
+     verificador. Una ruta que existe pero es una carpeta escala igual, con
+     `<VARIABLE> apunta a una carpeta, no a un archivo: <ruta>`. Un motor que no está en el par elegido no se revisa. Un
+     bloque sano arranca igual y su `resultado.json` no cambia.
+   - Si `ciclo.json` trae `supervisor` (y la revisión de rutas no escaló),
+     arma la foto en `<carpeta del bloque>/supervisor/revision-previa/`
+     (vaciándola primero si existía) y llama a `ejecutarSupervisor` una sola
+     vez con el modelo, el effort y el mismo `env` de los turnos:
+     - `continuar`: el ciclo sigue.
+     - `avisar`: escala `REVISION_PREVIA` con código de salida 1 y motivo
+       `revision previa: <causa del veredicto>`, sin lanzar ningún turno.
+     - Si la foto no se puede armar (por ejemplo `<carpeta del bloque>/supervisor`
+       es un archivo), no se llama al supervisor: se anota en `fallas` (con
+       `segundos` 0 y motivo `no se pudo armar la foto: <error>`) y el ciclo
+       sigue al primer turno.
+     - Si el supervisor falla (`ok: false`), anota `supervisor: fallo en
+       revision-previa: <motivo>` en el log y guarda la falla en
+       `resultado.json`; nunca escala por una falla del supervisor.
 3. Lanza al implementador con `instruccion.md` (con agy, antes de cada turno
    revisa la cuota: [agy.md](agy.md)). Con OpenCode y Claude Code no hay
    lectura previa: la cuota agotada se detecta en la salida del turno.
@@ -270,7 +308,12 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    archivos de `permitidos`, fuera de `pruebasVerificador`. Si un turno de
    cualquier rol termina con código distinto de 0, sin salida (ni JSON ni
    eventos de OpenCode) y sin cambios, escala `<MOTOR>_NO_DISPONIBLE` ahí
-   mismo, sin pasar al turno siguiente.
+   mismo, sin pasar al turno siguiente. Un turno de agy (implementador o
+   verificador) que termina con `status` `ERROR` y un `error` que empieza con
+   `invalid model selection` (el modelo no existe: agy termina al instante,
+   sin gastar tokens) escala `AGY_NO_DISPONIBLE` con el motivo `agy no
+   reconoce el modelo <modelo> en el turno del <rol> (r<ronda>)`, sin
+   reintentos ni más turnos. Se mira después del control de cuota.
 6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
    verificador con el esquema `esquemas/veredicto.json`. Con motor `claude`
    usa `claude -p --model <modelo> --effort <effort> --strict-mcp-config
@@ -569,6 +612,12 @@ prueba final y los ids de conversación:
   cadena se corta y el proceso ajeno no se cierra.
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
+- `supervisor`: presente solo si `ciclo.json` trae `supervisor`. Objeto
+  `{ modelo, effort, llamadas, fallas }`: `llamadas` guarda las llamadas
+  válidas (`evento`, `accion`, `tipoCausa`, `causa`, `evidencia`, `segundos`,
+  `consumo`), y `fallas` guarda solo las llamadas que fallaron (`evento`,
+  `motivo`, `segundos` y `consumo` si lo hubo). El consumo del supervisor no
+  se suma a `consumo`.
 
 ## Cambiar el script
 
@@ -583,7 +632,7 @@ prueba final y los ids de conversación:
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código

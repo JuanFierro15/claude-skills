@@ -9,10 +9,11 @@ import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProce
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 import { etiquetasPar, leerRutaPermisosAgy, validarYLeerConfiguracion } from './lib/config.mjs';
+import { revisarRutasMotores } from './lib/revision-previa.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
-import { mostrarSupervisor } from './lib/supervisor.mjs';
+import { mostrarSupervisor, armarFotoRevisionPrevia, ejecutarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
 import { contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, rutaSesionClaude } from './lib/sesion-claude.mjs';
 import { contarPasosAgy, eventosDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
@@ -28,7 +29,7 @@ export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './l
 export { auditarAccesosOpencode } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
 export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy } from './lib/sesion-agy.mjs';
-export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, ejecutarSupervisor, leerArgumentosSupervisar, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, armarFotoRevisionPrevia, ejecutarSupervisor, leerArgumentosSupervisar, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
 
 // Herramientas que la auditoria traduce (lib/sesion-claude.mjs). Sin Task no hay
 // subagentes, cuyas llamadas no se auditan.
@@ -178,6 +179,7 @@ export async function main() {
     procesosCerrados: [],
     cupoNan: null,
     senalesDebilitamiento: [],
+    supervisor: null,
   };
 
   // true si al menos un turno se audito (OpenCode, o Claude con historial legible).
@@ -217,6 +219,7 @@ export async function main() {
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
     senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
+    ...(estadoCiclo.supervisor ? { supervisor: estadoCiclo.supervisor } : {}),
   });
 
   const fraccionesGemini = (lectura) =>
@@ -278,6 +281,14 @@ export async function main() {
   estadoCiclo.modelos = etiquetasPar(cfg);
   estadoCiclo.parUsado = 'principal';
   estadoCiclo.permisosAgy = cfg.permisosAgy;
+  if (cfg.supervisor) {
+    estadoCiclo.supervisor = {
+      modelo: cfg.supervisor.modelo,
+      effort: cfg.supervisor.effort,
+      llamadas: [],
+      fallas: [],
+    };
+  }
   usaAgy = cfg.implementador.motor === 'agy' || cfg.verificador.motor === 'agy';
 
   const modelosNan = modelosNanDelPar(cfg);
@@ -354,12 +365,77 @@ export async function main() {
       log('sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini');
     }
 
+    // Revision previa por codigo, con el par ya elegido y antes del primer turno:
+    // las rutas de los motores.
+    const escaladoPrevio = revisarRutasMotores(cfg);
+    if (escaladoPrevio) {
+      log(`ESCALADO ${escaladoPrevio.codigo}: ${escaladoPrevio.motivo}`);
+      await finalizar('ESCALADO', escaladoPrevio.codigo, escaladoPrevio.motivo, 1);
+      return;
+    }
+
     const logsDir = path.join(bloqueDir, 'logs');
     const rutaExcluidaBloque = calcularRutaExcluidaBloque(cfg.repo, bloqueDir);
     const rutaInstruccion = path.join(bloqueDir, 'instruccion.md');
     const rutaCriterios = path.join(bloqueDir, 'criterios.md');
     const rutaVerificacion = path.join(bloqueDir, 'verificacion.md');
     const rutaAjustesAgy = path.join(logsDir, 'agy-settings.json');
+
+    if (cfg.supervisor) {
+      // Una foto que no se puede armar es una falla del supervisor: se anota y el ciclo sigue.
+      const promptImplementadorFoto = promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor);
+      let fotoDir = null;
+      let falloFoto = null;
+      try {
+        fotoDir = armarFotoRevisionPrevia({
+          bloqueDir,
+          bloque: bloqueNombre,
+          rutaInstruccion,
+          rutaCriterios,
+          rutaCiclo: path.join(bloqueDir, 'ciclo.json'),
+          promptImplementador: promptImplementadorFoto,
+          implementador: cfg.implementador,
+          verificador: cfg.verificador,
+          ajustesAgy: cfg.ajustesAgy,
+        });
+      } catch (err) {
+        const mensaje = err instanceof Error ? err.message : String(err);
+        falloFoto = { ok: false, motivo: `no se pudo armar la foto: ${mensaje}`, segundos: 0 };
+      }
+      const resSup = falloFoto ?? await ejecutarSupervisor({
+        fotoDir,
+        modelo: cfg.supervisor.modelo,
+        effort: cfg.supervisor.effort,
+        env: process.env,
+      });
+      if (!resSup.ok) {
+        log(`supervisor: fallo en revision-previa: ${resSup.motivo}`);
+        estadoCiclo.supervisor.fallas.push({
+          evento: 'revision-previa',
+          motivo: resSup.motivo,
+          segundos: resSup.segundos ?? 0,
+          ...(resSup.consumo ? { consumo: resSup.consumo } : {}),
+        });
+      } else {
+        const { veredicto } = resSup;
+        estadoCiclo.supervisor.llamadas.push({
+          evento: 'revision-previa',
+          accion: veredicto.accion,
+          tipoCausa: veredicto.tipoCausa,
+          causa: veredicto.causa,
+          evidencia: veredicto.evidencia,
+          segundos: resSup.segundos,
+          consumo: resSup.consumo,
+        });
+        if (veredicto.accion === 'avisar') {
+          const motivo = `revision previa: ${veredicto.causa}`;
+          log(`ESCALADO REVISION_PREVIA: ${motivo}`);
+          await finalizar('ESCALADO', 'REVISION_PREVIA', motivo, 1);
+          return;
+        }
+        log('supervisor: revision-previa -> continuar');
+      }
+    }
 
     // Revisa las senales de pruebas debilitadas contra HEAD y guarda la ultima
     // lista revisada. Un error del detector no corta el ciclo.
@@ -849,6 +925,19 @@ export async function main() {
         return { escalado: { codigo: 'SIN_CUOTA', motivo } };
       }
 
+      // Con un modelo que no existe agy termina al instante, sin tokens, con
+      // status ERROR: no hay nada que reintentar.
+      if (
+        motorCfg.motor === 'agy' &&
+        status === 'ERROR' &&
+        typeof salidaJson?.error === 'string' &&
+        salidaJson.error.startsWith('invalid model selection')
+      ) {
+        const motivo = `agy no reconoce el modelo ${motorCfg.modelo} en el turno del ${rol} (r${ronda})`;
+        log(`r${ronda} ${rol}: ${motivo}`);
+        return { escalado: { codigo: 'AGY_NO_DISPONIBLE', motivo } };
+      }
+
       if (!esVerificador && status !== 'SUCCESS') {
         log(`r${ronda} ${rol}: termino con status=${status ?? 'sin-json'} (codigo ${proc.exitCode}), continuando a controles`);
       }
@@ -930,7 +1019,7 @@ export async function main() {
       let promptImpl;
       let convImpl = null;
       if (k === 0) {
-        promptImpl = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+        promptImpl = promptPrimerTurnoImplementador(rutaInstruccion, null);
       } else {
         if (!estadoCiclo.conversaciones.implementador) {
           const motivo = `no hay conversation_id del implementador para retomar en la ronda ${k}`;

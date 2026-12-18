@@ -3718,6 +3718,8 @@ function escribirPermisos(ruta, contenido = PERMISOS) {
 }
 
 const rutaAjustes = (env) => path.join(env.bloque, 'logs', 'agy-settings.json');
+// Regla de solo lectura que el script agrega solo al final de allow.
+const lecturaBloque = (env) => `read_file(${env.bloque.split(path.sep).join('/')})`;
 const leerAjustes = (env) => JSON.parse(fs.readFileSync(rutaAjustes(env), 'utf8'));
 
 const veredictoFallaC2 = () =>
@@ -3819,7 +3821,7 @@ describe('Permisos de agy por bloque', () => {
     for (const llamada of res.llamadas) {
       assert.deepStrictEqual(JSON.parse(llamada.ajustes), {
         toolPermission: 'request-review',
-        permissions: { allow: ALLOW },
+        permissions: { allow: [...ALLOW, lecturaBloque(env)] },
       });
     }
     assert.equal(res.resultado.permisosAgy, path.join(env.bloque, 'permisos.json'));
@@ -3858,7 +3860,10 @@ describe('Permisos de agy por bloque', () => {
       const res = correrMixto(env);
 
       assert.equal(res.status, 0);
-      assert.deepStrictEqual(leerAjustes(env), { toolPermission: esperado, permissions: { allow } });
+      assert.deepStrictEqual(leerAjustes(env), {
+        toolPermission: esperado,
+        permissions: { allow: [...allow, lecturaBloque(env)] },
+      });
       assert.deepStrictEqual(fs.readFileSync(ruta), antes);
     }
   });
@@ -3887,7 +3892,7 @@ describe('Permisos de agy por bloque', () => {
 
       const res = correrMixto(env, { cwd });
       assert.equal(res.status, 0, res.stderr);
-      assert.deepStrictEqual(leerAjustes(env).permissions.allow, ['la-correcta']);
+      assert.deepStrictEqual(leerAjustes(env).permissions.allow, ['la-correcta', lecturaBloque(env)]);
       assert.equal(res.resultado.permisosAgy, caso.real(env));
     }
   });
@@ -4190,6 +4195,10 @@ describe('Permisos de agy por bloque', () => {
   });
 
   test('A11. agy-settings.json se reescribe antes de cada turno de agy si un agente lo cambia o lo borra', (t) => {
+    const esperadoDe = (env) => ({
+      toolPermission: 'strict',
+      permissions: { allow: [...ALLOW, lecturaBloque(env)] },
+    });
     const esperado = { toolPermission: 'strict', permissions: { allow: ALLOW } };
     const alterado = JSON.stringify({ toolPermission: 'always-proceed', permissions: { allow: ['command(*)'] } });
 
@@ -4212,9 +4221,9 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(resMod.status, 0, resMod.stderr);
     assert.equal(resMod.llamadas.length, 4);
     for (const llamada of resMod.llamadas) {
-      assert.deepStrictEqual(JSON.parse(llamada.ajustes), esperado);
+      assert.deepStrictEqual(JSON.parse(llamada.ajustes), esperadoDe(envMod));
     }
-    assert.deepStrictEqual(leerAjustes(envMod), esperado);
+    assert.deepStrictEqual(leerAjustes(envMod), esperadoDe(envMod));
 
     // Caso 2: el implementador borra agy-settings.json en r0.
     const envDel = crearEntorno(t, {
@@ -4233,9 +4242,9 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(resDel.status, 0, resDel.stderr);
     assert.equal(resDel.llamadas.length, 2);
     for (const llamada of resDel.llamadas) {
-      assert.deepStrictEqual(JSON.parse(llamada.ajustes), esperado);
+      assert.deepStrictEqual(JSON.parse(llamada.ajustes), esperadoDe(envDel));
     }
-    assert.deepStrictEqual(leerAjustes(envDel), esperado);
+    assert.deepStrictEqual(leerAjustes(envDel), esperadoDe(envDel));
   });
 
   test('A12 (C1/C6). implementador en r0 con denied_actions escala PERMISO_NEGADO de inmediato y completa resultado.json y stderr', (t) => {

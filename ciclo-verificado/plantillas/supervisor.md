@@ -9,8 +9,8 @@ conviene mirar. Evento: `{{EVENTO}}`.
 Solo lees. Los archivos están en la carpeta `{{FOTO}}`, que es una foto de lo
 que pasa en el bloque: empieza por `foto.json` y sigue con los archivos de
 texto que lo acompañan, si existen (`instruccion.md`, `criterios.md`,
-`ciclo.json`, `log-cola.txt`, `diff.txt`, `diff-desde-revision.txt`,
-`salida-turno.txt`). No modificas nada, no corres comandos, no delegas y no
+`ciclo.json`, `agy-settings.json`, `log-cola.txt`, `diff.txt`,
+`diff-desde-revision.txt`, `salida-turno.txt`). No modificas nada, no corres comandos, no delegas y no
 preguntas: nadie te contesta. Tú juzgas y el script decide qué hacer con tu
 veredicto.
 
@@ -19,7 +19,16 @@ veredicto.
 - `revision-previa`: antes de lanzar el turno, mira si la instrucción
   contradice los criterios o `ciclo.json`, si pide comandos o lecturas que el
   agente no podrá hacer con sus permisos, y si los comandos que pide sirven
-  para lo que dicen. Si todo está bien, `continuar`; si no, `avisar`.
+  para lo que dicen. Además:
+  - Si `ciclo.json` trae `pruebasVerificador`, `comandoPrueba` debe correr
+    las pruebas de esa carpeta: que la nombre (con `/` o con `\`) o que la
+    cubra con un patrón, como `pruebas-verificador-*/**/*.test.mjs`.
+  - Si el verificador es agy y la foto trae `agy-settings.json`,
+    `comandoPrueba` debe pasar alguna regla `command(...)` de su
+    `permissions.allow`: `command(<texto>)` es exactamente ese texto y
+    `command(regex:<expresion>)` debe cubrir el comando entero.
+  Si alguno de esos dos chequeos falla, `avisar`, con `tipoCausa`
+  `orquestador`. Si todo está bien, `continuar`; si no, `avisar`.
 - `tiempo`: el turno lleva mucho rato. Decide si avanza o da vueltas.
   - Señales de bucle: el mismo error o la misma prueba fallando una y otra
     vez, la misma llamada repetida, cambios que se deshacen, un diff que no

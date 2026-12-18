@@ -152,7 +152,47 @@ function parsearPermisosAgy(valor, bloqueDir) {
 
   // toolPermission va siempre: con always-proceed global la lista no restringiria nada.
   const toolPermission = datos.toolPermission ?? TOOL_PERMISSION_AGY_DEFECTO;
-  return { ok: true, ruta, ajustes: { toolPermission, permissions: { allow: [...allow] } } };
+  // Sin esta regla agy en -p no puede leer la carpeta del bloque cuando esta fuera del repo.
+  // Es de solo lectura, va al final y sin /** al final (con /** no funciona).
+  const carpetaBloque = normalizarRuta(path.resolve(bloqueDir)).replace(/\/+$/, '');
+  const lecturaBloque = `read_file(${carpetaBloque})`;
+  return { ok: true, ruta, ajustes: { toolPermission, permissions: { allow: [...allow, lecturaBloque] } } };
+}
+
+/**
+ * Valida el campo opcional `supervisor` de ciclo.json: null/ausente o un objeto
+ * con `modelo` y `effort` opcionales (por defecto sonnet y medium).
+ */
+function parsearSupervisor(valor) {
+  if (valor === undefined || valor === null) return { ok: true, supervisor: null };
+  if (!esObjetoPlano(valor)) {
+    return { ok: false, motivo: 'configuracion: supervisor debe ser un objeto o null' };
+  }
+  const clavesExtra = Object.keys(valor).filter((clave) => clave !== 'modelo' && clave !== 'effort');
+  if (clavesExtra.length > 0) {
+    return { ok: false, motivo: `configuracion: supervisor no acepta la clave ${clavesExtra[0]}` };
+  }
+  let modelo = 'sonnet';
+  if (valor.modelo !== undefined) {
+    if (typeof valor.modelo !== 'string' || valor.modelo.trim().length === 0) {
+      return { ok: false, motivo: 'configuracion: supervisor.modelo debe ser texto no vacio' };
+    }
+    if (valor.modelo.startsWith('-')) {
+      return { ok: false, motivo: 'configuracion: supervisor.modelo no puede empezar con -' };
+    }
+    modelo = valor.modelo;
+  }
+  let effort = 'medium';
+  if (valor.effort !== undefined) {
+    if (typeof valor.effort !== 'string' || valor.effort.trim().length === 0) {
+      return { ok: false, motivo: 'configuracion: supervisor.effort debe ser texto no vacio' };
+    }
+    if (!EFFORTS_CLAUDE.includes(valor.effort)) {
+      return { ok: false, motivo: `configuracion: supervisor.effort debe ser uno de ${EFFORTS_CLAUDE.join(', ')}` };
+    }
+    effort = valor.effort;
+  }
+  return { ok: true, supervisor: { modelo, effort } };
 }
 
 export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
@@ -286,6 +326,10 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
     ajustesAgy = parseado.ajustes;
   }
 
+  const sup = parsearSupervisor(cfg.supervisor);
+  if (!sup.ok) return { ok: false, motivo: sup.motivo };
+  const supervisor = sup.supervisor;
+
   const instruccionCruda = fs.readFileSync(path.join(bloqueDir, 'instruccion.md'), 'utf8');
   if (!quitarBom(instruccionCruda).trimStart().startsWith('[MODO EJECUTOR]')) {
     return { ok: false, motivo: 'configuracion: instruccion.md no empieza con [MODO EJECUTOR]' };
@@ -349,6 +393,7 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
       comandoPrueba: cfg.comandoPrueba,
       maxCorrecciones,
       timeoutMinutos,
+      supervisor,
       criteriosIds: ids,
       criteriosTextos: extraerTextoCriterios(criteriosContenido),
       verificacionMd,
