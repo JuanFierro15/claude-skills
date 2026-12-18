@@ -90,7 +90,9 @@ El script decide qué hacer con el veredicto; el supervisor nunca actúa. El
 ciclo normal lo llama en la revisión previa si `ciclo.json` trae el campo
 `supervisor` (`{ modelo, effort }` opcionales, por defecto `"sonnet"` y
 `"medium"`; `{}` equivale a ambos por defecto, y ausente o `null` lo
-desactiva). También puede correrse a mano:
+desactiva). `effort` acepta los mismos valores que un rol de claude (`low`,
+`medium`, `high`, `xhigh`, `max`) y `modelo` no puede empezar con `-` (sería
+una opción de `claude`); si no, el bloque termina en `ERROR` con código 2. También puede correrse a mano:
 
 ```
 node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]
@@ -229,7 +231,8 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
      existe, escala `<MOTOR>_NO_DISPONIBLE` con el mismo motivo que daría el
      turno (`no se pudo ejecutar <motor>: <VARIABLE> apunta a un archivo
      inexistente: <ruta>`), también si la ruta mala es solo la del
-     verificador. Un motor que no está en el par elegido no se revisa. Un
+     verificador. Una ruta que existe pero es una carpeta escala igual, con
+     `<VARIABLE> apunta a una carpeta, no a un archivo: <ruta>`. Un motor que no está en el par elegido no se revisa. Un
      bloque sano arranca igual y su `resultado.json` no cambia.
    - Si `ciclo.json` trae `supervisor` (y la revisión de rutas no escaló),
      arma la foto en `<carpeta del bloque>/supervisor/revision-previa/`
@@ -238,6 +241,10 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
      - `continuar`: el ciclo sigue.
      - `avisar`: escala `REVISION_PREVIA` con código de salida 1 y motivo
        `revision previa: <causa del veredicto>`, sin lanzar ningún turno.
+     - Si la foto no se puede armar (por ejemplo `<carpeta del bloque>/supervisor`
+       es un archivo), no se llama al supervisor: se anota en `fallas` (con
+       `segundos` 0 y motivo `no se pudo armar la foto: <error>`) y el ciclo
+       sigue al primer turno.
      - Si el supervisor falla (`ok: false`), anota `supervisor: fallo en
        revision-previa: <motivo>` en el log y guarda la falla en
        `resultado.json`; nunca escala por una falla del supervisor.
@@ -625,7 +632,7 @@ prueba final y los ids de conversación:
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código

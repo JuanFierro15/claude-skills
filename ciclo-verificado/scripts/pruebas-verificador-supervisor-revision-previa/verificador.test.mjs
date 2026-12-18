@@ -157,7 +157,7 @@ describe('V: ruta mala escala antes del supervisor', () => {
 });
 
 describe('V: log y resultado', () => {
-  test('continuar anota el log y avisar con causa de varias lineas queda exacta en el motivo', (t) => {
+  test('avisar con causa de varias lineas queda exacta en el motivo', (t) => {
     const env = entorno(t, { supervisor: {} });
     const r = correr(env, { claude: [sup({ accion: 'avisar', tipoCausa: 'orquestador', causa: 'linea uno\nlinea dos: "x"' })], agy: [agyImpl, agyVerif] });
     assert.equal(r.status, 1, r.stderr);

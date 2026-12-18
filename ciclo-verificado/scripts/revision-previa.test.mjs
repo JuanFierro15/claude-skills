@@ -265,6 +265,48 @@ describe('rutas de los motores antes del primer turno', () => {
     assert.equal(r.llamadas.length, 0);
   });
 
+  test('C3. CICLO_AGY, CICLO_CLAUDE y CICLO_OPENCODE apuntando a una carpeta escalan sin lanzar turnos', (t) => {
+    const casos = [
+      { motor: 'agy', variable: 'CICLO_AGY', codigo: 'AGY_NO_DISPONIBLE', ciclo: {}, nombre: 'carpeta-agy' },
+      {
+        motor: 'claude',
+        variable: 'CICLO_CLAUDE',
+        codigo: 'CLAUDE_NO_DISPONIBLE',
+        ciclo: { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } },
+        nombre: 'carpeta-claude',
+      },
+      {
+        motor: 'opencode',
+        variable: 'CICLO_OPENCODE',
+        codigo: 'OPENCODE_NO_DISPONIBLE',
+        ciclo: { verificador: { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' } },
+        nombre: 'carpeta-opencode',
+      },
+      { motor: 'agy', variable: 'CICLO_AGY', codigo: 'AGY_NO_DISPONIBLE', ciclo: {}, nombre: 'carpeta-script.mjs' },
+    ];
+    for (const caso of casos) {
+      const env = entorno(t, caso.ciclo);
+      const carpeta = path.join(env.raiz, caso.nombre);
+      fs.mkdirSync(carpeta);
+      const r = correr(env, {
+        agy: [implAgy(), verifAgy()],
+        claude: [verifClaude()],
+        extraEnv: { [caso.variable]: carpeta },
+      });
+      assert.equal(r.status, 1, `${caso.nombre}: ${r.stderr}`);
+      assert.equal(r.resultado.estado, 'ESCALADO', caso.nombre);
+      assert.equal(r.resultado.codigo, caso.codigo, caso.nombre);
+      assert.equal(
+        r.resultado.motivo,
+        `no se pudo ejecutar ${caso.motor}: ${caso.variable} apunta a una carpeta, no a un archivo: ${carpeta}`,
+        caso.nombre,
+      );
+      assert.equal(r.llamadas.length, 0, caso.nombre);
+      assert.equal(r.claude.length, 0, caso.nombre);
+      assert.equal(r.resultado.consumo.length, 0, caso.nombre);
+    }
+  });
+
   test('C3. con las dos rutas malas escala primero la del implementador', (t) => {
     const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
     const r = correr(env, {

@@ -382,18 +382,27 @@ export async function main() {
     const rutaAjustesAgy = path.join(logsDir, 'agy-settings.json');
 
     if (cfg.supervisor) {
-      const fotoDir = armarFotoRevisionPrevia({
-        bloqueDir,
-        bloque: bloqueNombre,
-        rutaInstruccion,
-        rutaCriterios,
-        rutaCiclo: path.join(bloqueDir, 'ciclo.json'),
-        promptImplementador: promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor),
-        implementador: cfg.implementador,
-        verificador: cfg.verificador,
-        ajustesAgy: cfg.ajustesAgy,
-      });
-      const resSup = await ejecutarSupervisor({
+      // Una foto que no se puede armar es una falla del supervisor: se anota y el ciclo sigue.
+      const promptImplementadorFoto = promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor);
+      let fotoDir = null;
+      let falloFoto = null;
+      try {
+        fotoDir = armarFotoRevisionPrevia({
+          bloqueDir,
+          bloque: bloqueNombre,
+          rutaInstruccion,
+          rutaCriterios,
+          rutaCiclo: path.join(bloqueDir, 'ciclo.json'),
+          promptImplementador: promptImplementadorFoto,
+          implementador: cfg.implementador,
+          verificador: cfg.verificador,
+          ajustesAgy: cfg.ajustesAgy,
+        });
+      } catch (err) {
+        const mensaje = err instanceof Error ? err.message : String(err);
+        falloFoto = { ok: false, motivo: `no se pudo armar la foto: ${mensaje}`, segundos: 0 };
+      }
+      const resSup = falloFoto ?? await ejecutarSupervisor({
         fotoDir,
         modelo: cfg.supervisor.modelo,
         effort: cfg.supervisor.effort,
@@ -404,7 +413,7 @@ export async function main() {
         estadoCiclo.supervisor.fallas.push({
           evento: 'revision-previa',
           motivo: resSup.motivo,
-          segundos: resSup.segundos,
+          segundos: resSup.segundos ?? 0,
           ...(resSup.consumo ? { consumo: resSup.consumo } : {}),
         });
       } else {

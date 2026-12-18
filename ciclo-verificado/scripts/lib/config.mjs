@@ -177,12 +177,18 @@ function parsearSupervisor(valor) {
     if (typeof valor.modelo !== 'string' || valor.modelo.trim().length === 0) {
       return { ok: false, motivo: 'configuracion: supervisor.modelo debe ser texto no vacio' };
     }
+    if (valor.modelo.startsWith('-')) {
+      return { ok: false, motivo: 'configuracion: supervisor.modelo no puede empezar con -' };
+    }
     modelo = valor.modelo;
   }
   let effort = 'medium';
   if (valor.effort !== undefined) {
     if (typeof valor.effort !== 'string' || valor.effort.trim().length === 0) {
       return { ok: false, motivo: 'configuracion: supervisor.effort debe ser texto no vacio' };
+    }
+    if (!EFFORTS_CLAUDE.includes(valor.effort)) {
+      return { ok: false, motivo: `configuracion: supervisor.effort debe ser uno de ${EFFORTS_CLAUDE.join(', ')}` };
     }
     effort = valor.effort;
   }

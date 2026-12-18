@@ -299,6 +299,56 @@ describe('C3. validacion de supervisor en ciclo.json', () => {
       assert.equal(Object.hasOwn(r.resultado, 'supervisor'), false, nombre);
     }
   });
+
+  test('effort fuera de los de claude y modelo que empieza con - terminan en ERROR con motivo exacto sin lanzar nada', (t) => {
+    const invalidos = [
+      ['effort medio', { effort: 'medio' }, 'configuracion: supervisor.effort debe ser uno de low, medium, high, xhigh, max'],
+      ['effort HIGH', { effort: 'HIGH' }, 'configuracion: supervisor.effort debe ser uno de low, medium, high, xhigh, max'],
+      ['effort alto', { modelo: 'sonnet', effort: 'alto' }, 'configuracion: supervisor.effort debe ser uno de low, medium, high, xhigh, max'],
+      ['modelo -x', { modelo: '-x' }, 'configuracion: supervisor.modelo no puede empezar con -'],
+      ['modelo --opcion', { modelo: '--opcion', effort: 'low' }, 'configuracion: supervisor.modelo no puede empezar con -'],
+    ];
+    for (const [nombre, valor, motivo] of invalidos) {
+      const env = entorno(t, { supervisor: valor });
+      const r = correr(env, {
+        claude: [pasoSupervisor({ accion: 'continuar', tipoCausa: 'ninguna', causa: 'ok', evidencia: ['a'] })],
+        agy: [implAgy(), verifAgy()],
+      });
+      assert.equal(r.status, 2, `${nombre}: ${r.stderr}`);
+      assert.equal(r.resultado.estado, 'ERROR', nombre);
+      assert.equal(r.resultado.codigo, 'CONFIGURACION', nombre);
+      assert.equal(r.resultado.motivo, motivo, nombre);
+      assert.equal(r.claude.length, 0, nombre);
+      assert.equal(r.agy.length, 0, nombre);
+      assert.equal(Object.hasOwn(r.resultado, 'supervisor'), false, nombre);
+    }
+  });
+
+  test('los cinco effort de claude y un modelo con - en el medio se aceptan y llegan a claude', (t) => {
+    const validos = [
+      { modelo: 'sonnet', effort: 'low' },
+      { modelo: 'sonnet', effort: 'medium' },
+      { modelo: 'sonnet', effort: 'high' },
+      { modelo: 'sonnet', effort: 'xhigh' },
+      { modelo: 'claude-sonnet', effort: 'max' },
+    ];
+    for (const valor of validos) {
+      const nombre = `${valor.modelo} ${valor.effort}`;
+      const env = entorno(t, { supervisor: valor });
+      const r = correr(env, {
+        claude: [
+          pasoSupervisor({ accion: 'avisar', tipoCausa: 'contenido', causa: 'x', evidencia: ['criterios.md'] }),
+        ],
+      });
+      assert.equal(r.status, 1, `${nombre}: ${r.stderr}`);
+      assert.equal(r.resultado.codigo, 'REVISION_PREVIA', nombre);
+      assert.equal(r.claude.length, 1, nombre);
+      assert.equal(valorDe(r.claude[0].argv, '--model'), valor.modelo, nombre);
+      assert.equal(valorDe(r.claude[0].argv, '--effort'), valor.effort, nombre);
+      assert.equal(r.resultado.supervisor.modelo, valor.modelo, nombre);
+      assert.equal(r.resultado.supervisor.effort, valor.effort, nombre);
+    }
+  });
 });
 
 describe('C4. armado de la foto de revision-previa', () => {
@@ -567,6 +617,17 @@ describe('C5. veredicto continuar', () => {
     assert.equal(llamada.consumo.tokensCache, 30);
     assert.equal(llamada.consumo.tokensSalida, 15);
   });
+
+  test('con continuar el log trae la linea supervisor: revision-previa -> continuar', (t) => {
+    const env = entorno(t, { supervisor: {} });
+    const r = correr(env, {
+      claude: [pasoSupervisor({ accion: 'continuar', tipoCausa: 'ninguna', causa: 'todo bien', evidencia: ['ciclo.json'] })],
+      agy: [implAgy(), verifAgy()],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.resultado.estado, 'APROBADO');
+    assert.match(r.stderr, /supervisor: revision-previa -> continuar/);
+  });
 });
 
 describe('C6. veredicto avisar', () => {
@@ -685,6 +746,73 @@ describe('C7. fallas del supervisor no detienen ni escalan el ciclo', () => {
       }
       assert.match(r.stderr, /supervisor: fallo en revision-previa:/, caso.nombre);
     }
+  });
+
+  test('una foto que no se puede armar se anota en fallas con segundos 0 y el ciclo sigue sin llamar al supervisor', (t) => {
+    const env = entorno(t, { supervisor: {} });
+    // <bloque>/supervisor es un archivo: armar la foto lanza.
+    fs.writeFileSync(path.join(env.bloque, 'supervisor'), 'no soy una carpeta\n');
+    const r = correr(env, {
+      claude: [pasoSupervisor({ accion: 'continuar', tipoCausa: 'ninguna', causa: 'x', evidencia: ['a'] })],
+      agy: [implAgy(), verifAgy()],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.resultado.estado, 'APROBADO');
+    assert.equal(r.resultado.codigo, 'OK');
+    assert.equal(r.agy.length, 2);
+    assert.equal(r.claude.length, 0);
+    assert.deepEqual(r.resultado.supervisor.llamadas, []);
+    assert.equal(r.resultado.supervisor.fallas.length, 1);
+    const falla = r.resultado.supervisor.fallas[0];
+    assert.equal(falla.evento, 'revision-previa');
+    assert.equal(falla.segundos, 0);
+    assert.match(falla.motivo, /^no se pudo armar la foto: E[A-Z]+: /, falla.motivo);
+    assert.equal(Object.hasOwn(falla, 'consumo'), false);
+    assert.match(r.stderr, /supervisor: fallo en revision-previa: no se pudo armar la foto: E[A-Z]+: /);
+  });
+
+  test('una falla de ejecutarSupervisor sin segundos (plantilla con marcador desconocido) queda con segundos 0', (t) => {
+    const env = entorno(t, { supervisor: {} });
+    // Copia del script con la plantilla rota: no se toca plantillas/ del repo.
+    const copia = path.join(env.raiz, 'copia-skill');
+    for (const carpeta of ['plantillas', 'esquemas']) {
+      fs.cpSync(path.join(RAIZ_SKILL, carpeta), path.join(copia, carpeta), { recursive: true });
+    }
+    fs.mkdirSync(path.join(copia, 'scripts'), { recursive: true });
+    fs.copyFileSync(RUTA_CICLO, path.join(copia, 'scripts', 'ciclo.mjs'));
+    fs.cpSync(path.join(DIR, 'lib'), path.join(copia, 'scripts', 'lib'), { recursive: true });
+    fs.appendFileSync(path.join(copia, 'plantillas', 'supervisor.md'), '\n{{DESCONOCIDO}}\n');
+
+    const escAgy = path.join(env.raiz, 'agy.json');
+    const escClaude = path.join(env.raiz, 'claude.json');
+    fs.writeFileSync(escAgy, JSON.stringify([implAgy(), verifAgy()]));
+    fs.writeFileSync(escClaude, JSON.stringify([]));
+    const proc = spawnSync(process.execPath, [path.join(copia, 'scripts', 'ciclo.mjs'), env.bloque], {
+      cwd: env.raiz,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        CICLO_AGY: AGY_FALSO,
+        AGY_FALSO_ESCENARIO: escAgy,
+        CICLO_CLAUDE: CLAUDE_FALSO,
+        CLAUDE_FALSO_ESCENARIO: escClaude,
+        CICLO_ESTADO_CUOTA: path.join(env.raiz, 'estado', 'cuota.json'),
+        CICLO_PROCESOS_CMD: 'ninguno',
+        CICLO_CUPO_NAN: path.join(env.raiz, 'sin-cupo-nan.json'),
+        CLAUDE_CONFIG_DIR: path.join(env.raiz, 'claude-config'),
+        CICLO_AGY_CONVERSACIONES: path.join(env.raiz, 'agy-conversaciones'),
+      },
+    });
+    assert.equal(proc.status, 0, proc.stderr);
+    const resultado = JSON.parse(fs.readFileSync(path.join(env.bloque, 'resultado.json'), 'utf8'));
+    assert.equal(resultado.estado, 'APROBADO');
+    assert.equal(resultado.supervisor.fallas.length, 1);
+    const falla = resultado.supervisor.fallas[0];
+    assert.equal(falla.evento, 'revision-previa');
+    assert.match(falla.motivo, /^plantilla: marcador sin reemplazar \{\{DESCONOCIDO\}\}/);
+    assert.equal(falla.segundos, 0);
+    assert.equal(jsonl(`${escClaude}.llamadas.jsonl`).length, 0);
   });
 });
 

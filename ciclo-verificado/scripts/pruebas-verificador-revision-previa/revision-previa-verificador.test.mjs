@@ -213,12 +213,14 @@ describe('V-C2 modelo invalido en rondas posteriores', () => {
   });
 
   test('claude con un result que empieza con invalid model selection no escala AGY_NO_DISPONIBLE', (t) => {
-    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
-    const verif = verifClaude();
-    verif.salida.error = 'invalid model selection (x)';
-    verif.salida.status = 'ERROR';
-    const r = correr(env, { agy: [implAgy()], claude: [verif] });
-    assert.notEqual(r.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    const env = entorno(t, { implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
+    const impl = claudeOk({ is_error: true, subtype: 'error', result: 'invalid model selection (x)' });
+    const r = correr(env, { agy: [verifAgy()], claude: [impl] });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.resultado.estado, 'APROBADO');
+    assert.equal(r.resultado.codigo, 'OK');
+    assert.equal(r.claude.length, 1);
+    assert.equal(r.llamadas.length, 1);
   });
 });
 
@@ -351,18 +353,20 @@ describe('V-C8 un bloque sano termina igual que en HEAD', () => {
   }
 
   const casos = [
-    { nombre: 'agy sin permisosAgy', ciclo: {}, permisos: false, pasos: () => ({ agy: [implAgy(), verifAgy()] }) },
-    { nombre: 'agy con permisosAgy', ciclo: { permisosAgy: 'permisos.json' }, permisos: true, pasos: () => ({ agy: [implAgy(), verifAgy()] }) },
+    { nombre: 'agy sin permisosAgy', ciclo: {}, permisos: false, esperado: { agy: 2, claude: 0 }, pasos: () => ({ agy: [implAgy(), verifAgy()] }) },
+    { nombre: 'agy con permisosAgy', ciclo: { permisosAgy: 'permisos.json' }, permisos: true, esperado: { agy: 2, claude: 0 }, pasos: () => ({ agy: [implAgy(), verifAgy()] }) },
     {
       nombre: 'verificador claude',
       ciclo: { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } },
       permisos: false,
+      esperado: { agy: 1, claude: 1 },
       pasos: () => ({ agy: [implAgy()], claude: [verifClaude()] }),
     },
     {
       nombre: 'agy con una correccion',
       ciclo: {},
       permisos: false,
+      esperado: { agy: 4, claude: 0 },
       pasos: () => ({ agy: [implAgy(), verifAgy('CAMBIOS', false), implAgy('v1'), verifAgy()] }),
     },
   ];
@@ -377,6 +381,11 @@ describe('V-C8 un bloque sano termina igual que en HEAD', () => {
         salidas.push(correr(env, { ...caso.pasos(), ciclo }));
       }
       const [antes, ahora] = salidas;
+      assert.equal(ahora.status, 0, ahora.stderr);
+      assert.equal(ahora.resultado.estado, 'APROBADO');
+      assert.equal(ahora.resultado.codigo, 'OK');
+      assert.equal(ahora.llamadas.length, caso.esperado.agy);
+      assert.equal(ahora.claude.length, caso.esperado.claude);
       assert.equal(ahora.status, antes.status, ahora.stderr);
       assert.equal(ahora.resultado.estado, antes.resultado.estado);
       assert.equal(ahora.resultado.codigo, antes.resultado.codigo);
@@ -457,7 +466,9 @@ describe('V-C2 otros bordes del modelo invalido', () => {
     const r = correr(env, {
       agy: [implAgy(), { salida: { conversation_id: 'cv', status: 'ERROR', error: 'otra cosa' } }, verifAgy()],
     });
-    assert.notEqual(r.resultado.codigo, 'AGY_NO_DISPONIBLE');
+    assert.equal(r.resultado.codigo, 'OK', r.stderr);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.llamadas.length, 3);
   });
 
   test('el texto distingue mayusculas', (t) => {

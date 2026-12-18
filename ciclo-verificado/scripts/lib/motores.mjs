@@ -21,6 +21,9 @@ export function resolverComando(nombreEnv, comandoDefecto, args) {
     if (!fs.existsSync(ruta)) {
       return { ok: false, motivo: `${nombreEnv} apunta a un archivo inexistente: ${ruta}` };
     }
+    if (fs.statSync(ruta).isDirectory()) {
+      return { ok: false, motivo: `${nombreEnv} apunta a una carpeta, no a un archivo: ${ruta}` };
+    }
     if (esScript) return { ok: true, cmd: process.execPath, args: [ruta, ...args] };
     return { ok: true, cmd: ruta, args };
   }
