@@ -86,8 +86,11 @@ Claude.
 
 Un modelo de Claude Code que corre en solo lectura (`--tools Read,Glob,Grep`)
 mira una **foto** de lo que pasa en un bloque y devuelve un veredicto en JSON.
-El script decide qué hacer con el veredicto; el supervisor nunca actúa. Hoy
-solo existe el contrato y el modo a mano: el ciclo normal no lo usa.
+El script decide qué hacer con el veredicto; el supervisor nunca actúa. El
+ciclo normal lo llama en la revisión previa si `ciclo.json` trae el campo
+`supervisor` (`{ modelo, effort }` opcionales, por defecto `"sonnet"` y
+`"medium"`; `{}` equivale a ambos por defecto, y ausente o `null` lo
+desactiva). También puede correrse a mano:
 
 ```
 node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]
@@ -117,8 +120,15 @@ los turnos: `--timeout` (10 por defecto) más 10 minutos, o
 `CICLO_TIMEOUT_AGY_MS`. `CICLO_CLAUDE` elige el ejecutable.
 
 **La foto** es una carpeta. Obligatorio: `foto.json`. Opcionales, a su lado y
-de texto: `instruccion.md`, `criterios.md`, `ciclo.json`, `log-cola.txt`,
-`diff.txt`, `diff-desde-revision.txt` y `salida-turno.txt`.
+de texto: `instruccion.md`, `criterios.md`, `ciclo.json`,
+`agy-settings.json`, `log-cola.txt`, `diff.txt`, `diff-desde-revision.txt` y
+`salida-turno.txt`. En `revision-previa`, el script la arma en
+`<carpeta del bloque>/supervisor/revision-previa/` (vaciándola antes si
+existía): `foto.json` (con `evento: "revision-previa"`, `turno: null`,
+`llamadas: []` y `detalleEvento` con el prompt del primer turno del
+implementador y el motor y modelo de los dos roles del par elegido), copias
+de `instruccion.md`, `criterios.md` y `ciclo.json`, y `agy-settings.json`
+solo si algún rol del par elegido es `agy` y hay `permisosAgy`.
 
 ```json
 {
@@ -221,6 +231,16 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
      inexistente: <ruta>`), también si la ruta mala es solo la del
      verificador. Un motor que no está en el par elegido no se revisa. Un
      bloque sano arranca igual y su `resultado.json` no cambia.
+   - Si `ciclo.json` trae `supervisor` (y la revisión de rutas no escaló),
+     arma la foto en `<carpeta del bloque>/supervisor/revision-previa/`
+     (vaciándola primero si existía) y llama a `ejecutarSupervisor` una sola
+     vez con el modelo, el effort y el mismo `env` de los turnos:
+     - `continuar`: el ciclo sigue.
+     - `avisar`: escala `REVISION_PREVIA` con código de salida 1 y motivo
+       `revision previa: <causa del veredicto>`, sin lanzar ningún turno.
+     - Si el supervisor falla (`ok: false`), anota `supervisor: fallo en
+       revision-previa: <motivo>` en el log y guarda la falla en
+       `resultado.json`; nunca escala por una falla del supervisor.
 3. Lanza al implementador con `instruccion.md` (con agy, antes de cada turno
    revisa la cuota: [agy.md](agy.md)). Con OpenCode y Claude Code no hay
    lectura previa: la cuota agotada se detecta en la salida del turno.
@@ -576,6 +596,12 @@ prueba final y los ids de conversación:
   cadena se corta y el proceso ajeno no se cierra.
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
+- `supervisor`: presente solo si `ciclo.json` trae `supervisor`. Objeto
+  `{ modelo, effort, llamadas, fallas }`: `llamadas` guarda las llamadas
+  válidas (`evento`, `accion`, `tipoCausa`, `causa`, `evidencia`, `segundos`,
+  `consumo`), y `fallas` guarda solo las llamadas que fallaron (`evento`,
+  `motivo`, `segundos` y `consumo` si lo hubo). El consumo del supervisor no
+  se suma a `consumo`.
 
 ## Cambiar el script
 

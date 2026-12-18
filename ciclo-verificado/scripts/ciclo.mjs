@@ -13,7 +13,7 @@ import { revisarRutasMotores } from './lib/revision-previa.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
-import { mostrarSupervisor } from './lib/supervisor.mjs';
+import { mostrarSupervisor, armarFotoRevisionPrevia, ejecutarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
 import { contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, rutaSesionClaude } from './lib/sesion-claude.mjs';
 import { contarPasosAgy, eventosDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
@@ -29,7 +29,7 @@ export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './l
 export { auditarAccesosOpencode } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
 export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy } from './lib/sesion-agy.mjs';
-export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, ejecutarSupervisor, leerArgumentosSupervisar, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, armarFotoRevisionPrevia, ejecutarSupervisor, leerArgumentosSupervisar, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
 
 // Herramientas que la auditoria traduce (lib/sesion-claude.mjs). Sin Task no hay
 // subagentes, cuyas llamadas no se auditan.
@@ -179,6 +179,7 @@ export async function main() {
     procesosCerrados: [],
     cupoNan: null,
     senalesDebilitamiento: [],
+    supervisor: null,
   };
 
   // true si al menos un turno se audito (OpenCode, o Claude con historial legible).
@@ -218,6 +219,7 @@ export async function main() {
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
     senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
+    ...(estadoCiclo.supervisor ? { supervisor: estadoCiclo.supervisor } : {}),
   });
 
   const fraccionesGemini = (lectura) =>
@@ -279,6 +281,14 @@ export async function main() {
   estadoCiclo.modelos = etiquetasPar(cfg);
   estadoCiclo.parUsado = 'principal';
   estadoCiclo.permisosAgy = cfg.permisosAgy;
+  if (cfg.supervisor) {
+    estadoCiclo.supervisor = {
+      modelo: cfg.supervisor.modelo,
+      effort: cfg.supervisor.effort,
+      llamadas: [],
+      fallas: [],
+    };
+  }
   usaAgy = cfg.implementador.motor === 'agy' || cfg.verificador.motor === 'agy';
 
   const modelosNan = modelosNanDelPar(cfg);
@@ -370,6 +380,53 @@ export async function main() {
     const rutaCriterios = path.join(bloqueDir, 'criterios.md');
     const rutaVerificacion = path.join(bloqueDir, 'verificacion.md');
     const rutaAjustesAgy = path.join(logsDir, 'agy-settings.json');
+
+    if (cfg.supervisor) {
+      const fotoDir = armarFotoRevisionPrevia({
+        bloqueDir,
+        bloque: bloqueNombre,
+        rutaInstruccion,
+        rutaCriterios,
+        rutaCiclo: path.join(bloqueDir, 'ciclo.json'),
+        promptImplementador: promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor),
+        implementador: cfg.implementador,
+        verificador: cfg.verificador,
+        ajustesAgy: cfg.ajustesAgy,
+      });
+      const resSup = await ejecutarSupervisor({
+        fotoDir,
+        modelo: cfg.supervisor.modelo,
+        effort: cfg.supervisor.effort,
+        env: process.env,
+      });
+      if (!resSup.ok) {
+        log(`supervisor: fallo en revision-previa: ${resSup.motivo}`);
+        estadoCiclo.supervisor.fallas.push({
+          evento: 'revision-previa',
+          motivo: resSup.motivo,
+          segundos: resSup.segundos,
+          ...(resSup.consumo ? { consumo: resSup.consumo } : {}),
+        });
+      } else {
+        const { veredicto } = resSup;
+        estadoCiclo.supervisor.llamadas.push({
+          evento: 'revision-previa',
+          accion: veredicto.accion,
+          tipoCausa: veredicto.tipoCausa,
+          causa: veredicto.causa,
+          evidencia: veredicto.evidencia,
+          segundos: resSup.segundos,
+          consumo: resSup.consumo,
+        });
+        if (veredicto.accion === 'avisar') {
+          const motivo = `revision previa: ${veredicto.causa}`;
+          log(`ESCALADO REVISION_PREVIA: ${motivo}`);
+          await finalizar('ESCALADO', 'REVISION_PREVIA', motivo, 1);
+          return;
+        }
+        log('supervisor: revision-previa -> continuar');
+      }
+    }
 
     // Revisa las senales de pruebas debilitadas contra HEAD y guarda la ultima
     // lista revisada. Un error del detector no corta el ciclo.
@@ -953,7 +1010,7 @@ export async function main() {
       let promptImpl;
       let convImpl = null;
       if (k === 0) {
-        promptImpl = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+        promptImpl = promptPrimerTurnoImplementador(rutaInstruccion, null);
       } else {
         if (!estadoCiclo.conversaciones.implementador) {
           const motivo = `no hay conversation_id del implementador para retomar en la ronda ${k}`;

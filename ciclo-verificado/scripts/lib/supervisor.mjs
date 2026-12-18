@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { esObjetoPlano, quitarBom } from './comun.mjs';
+import { TEXTO_TERMINAL_OPENCODE, esObjetoPlano, quitarBom } from './comun.mjs';
 import { ejecutarMotor, extraerConsumo, normalizarSalidaClaude } from './motores.mjs';
 import { parsearSalidaAgy } from './veredicto.mjs';
 
@@ -225,6 +225,63 @@ function armarPrompt(plantilla, { evento, fotoDir, acciones }) {
 
 function segundosDesde(inicioMs) {
   return Math.round((Date.now() - inicioMs) / 100) / 10;
+}
+
+function etiquetaRol(rol) {
+  return rol.motor === 'claude'
+    ? `claude:${rol.modelo}${rol.effort ? `@${rol.effort}` : ''}`
+    : `${rol.motor}:${rol.modelo}`;
+}
+
+export function promptPrimerTurnoImplementador(rutaInstruccion, motor) {
+  const base = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+  return motor === 'opencode' ? `${base}\n\n${TEXTO_TERMINAL_OPENCODE}` : base;
+}
+
+/**
+ * Arma la foto de revision-previa en `<bloqueDir>/supervisor/revision-previa`,
+ * vaciandola primero si existia.
+ */
+export function armarFotoRevisionPrevia({
+  bloqueDir,
+  bloque,
+  rutaInstruccion,
+  rutaCriterios,
+  rutaCiclo,
+  promptImplementador,
+  implementador,
+  verificador,
+  ajustesAgy,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', 'revision-previa');
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  const detalleEvento = [
+    `Par elegido: implementador ${etiquetaRol(implementador)}, verificador ${etiquetaRol(verificador)}.`,
+    '',
+    'Prompt del primer turno del implementador:',
+    promptImplementador,
+  ].join('\n');
+
+  const foto = {
+    version: 1,
+    evento: 'revision-previa',
+    bloque,
+    turno: null,
+    llamadas: [],
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  fs.copyFileSync(rutaInstruccion, path.join(fotoDir, 'instruccion.md'));
+  fs.copyFileSync(rutaCriterios, path.join(fotoDir, 'criterios.md'));
+  fs.copyFileSync(rutaCiclo, path.join(fotoDir, 'ciclo.json'));
+
+  const parUsaAgy = implementador.motor === 'agy' || verificador.motor === 'agy';
+  if (parUsaAgy && ajustesAgy) {
+    fs.writeFileSync(path.join(fotoDir, 'agy-settings.json'), `${JSON.stringify(ajustesAgy, null, 2)}\n`, 'utf8');
+  }
+  return fotoDir;
 }
 
 /**

@@ -159,6 +159,36 @@ function parsearPermisosAgy(valor, bloqueDir) {
   return { ok: true, ruta, ajustes: { toolPermission, permissions: { allow: [...allow, lecturaBloque] } } };
 }
 
+/**
+ * Valida el campo opcional `supervisor` de ciclo.json: null/ausente o un objeto
+ * con `modelo` y `effort` opcionales (por defecto sonnet y medium).
+ */
+function parsearSupervisor(valor) {
+  if (valor === undefined || valor === null) return { ok: true, supervisor: null };
+  if (!esObjetoPlano(valor)) {
+    return { ok: false, motivo: 'configuracion: supervisor debe ser un objeto o null' };
+  }
+  const clavesExtra = Object.keys(valor).filter((clave) => clave !== 'modelo' && clave !== 'effort');
+  if (clavesExtra.length > 0) {
+    return { ok: false, motivo: `configuracion: supervisor no acepta la clave ${clavesExtra[0]}` };
+  }
+  let modelo = 'sonnet';
+  if (valor.modelo !== undefined) {
+    if (typeof valor.modelo !== 'string' || valor.modelo.trim().length === 0) {
+      return { ok: false, motivo: 'configuracion: supervisor.modelo debe ser texto no vacio' };
+    }
+    modelo = valor.modelo;
+  }
+  let effort = 'medium';
+  if (valor.effort !== undefined) {
+    if (typeof valor.effort !== 'string' || valor.effort.trim().length === 0) {
+      return { ok: false, motivo: 'configuracion: supervisor.effort debe ser texto no vacio' };
+    }
+    effort = valor.effort;
+  }
+  return { ok: true, supervisor: { modelo, effort } };
+}
+
 export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
   const archivos = ['ciclo.json', 'instruccion.md', 'criterios.md'];
   for (const nombre of archivos) {
@@ -290,6 +320,10 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
     ajustesAgy = parseado.ajustes;
   }
 
+  const sup = parsearSupervisor(cfg.supervisor);
+  if (!sup.ok) return { ok: false, motivo: sup.motivo };
+  const supervisor = sup.supervisor;
+
   const instruccionCruda = fs.readFileSync(path.join(bloqueDir, 'instruccion.md'), 'utf8');
   if (!quitarBom(instruccionCruda).trimStart().startsWith('[MODO EJECUTOR]')) {
     return { ok: false, motivo: 'configuracion: instruccion.md no empieza con [MODO EJECUTOR]' };
@@ -353,6 +387,7 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
       comandoPrueba: cfg.comandoPrueba,
       maxCorrecciones,
       timeoutMinutos,
+      supervisor,
       criteriosIds: ids,
       criteriosTextos: extraerTextoCriterios(criteriosContenido),
       verificacionMd,

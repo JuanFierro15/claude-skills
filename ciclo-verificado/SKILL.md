@@ -333,6 +333,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
 | `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
+| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en
@@ -484,6 +485,10 @@ Según el estado:
     El escalón siguiente al de NaN ya es de Claude Code, así que no pasa por
     el cupo: en `ciclo.json` va como par principal, sin `respaldo`. Los
     escalones con agy están en [referencia/agy.md](referencia/agy.md).
+  - `REVISION_PREVIA`: el supervisor encontró un error de armado del bloque
+    antes del primer turno. Leer la causa en el `motivo`, corregir
+    `ciclo.json`, `instruccion.md` o la lista de permisos (`permisosAgy`), y
+    relanzar.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
     avisar a Juan.

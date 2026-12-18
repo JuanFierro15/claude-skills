@@ -150,8 +150,8 @@ function permisos(env, allow = ALLOW) {
 
 
 describe('V-C4 el script no revisa que comandoPrueba incluya pruebasVerificador', () => {
-  test('no queda codigo de los chequeos de comandoPrueba ni REVISION_PREVIA en lib/ ni en ciclo.mjs', () => {
-    const prohibido = /REVISION_PREVIA|comandoIncluyeCarpeta|carpetaNormalizada|comandoPermitidoAgy|reglaCubreComando|problemasRevisionPrevia|escaladoRevisionPrevia/;
+  test('no queda codigo de los chequeos de comandoPrueba en lib/ ni en ciclo.mjs', () => {
+    const prohibido = /comandoIncluyeCarpeta|carpetaNormalizada|comandoPermitidoAgy|reglaCubreComando|problemasRevisionPrevia|escaladoRevisionPrevia/;
     const archivos = [path.join(SCRIPTS, 'ciclo.mjs')];
     for (const n of fs.readdirSync(path.join(SCRIPTS, 'lib'))) archivos.push(path.join(SCRIPTS, 'lib', n));
     for (const a of archivos) assert.equal(prohibido.test(fs.readFileSync(a, 'utf8')), false, a);
@@ -159,12 +159,12 @@ describe('V-C4 el script no revisa que comandoPrueba incluya pruebasVerificador'
     assert.equal(/pruebasVerificador|comandoPrueba|permisosAgy/.test(lib), false);
   });
 
-  test('ningun documento de la skill menciona REVISION_PREVIA ni los chequeos', () => {
+  test('ningun documento de la skill menciona los chequeos', () => {
     const raizSkill = path.resolve(SCRIPTS, '..');
     const docs = [path.join(raizSkill, 'SKILL.md')];
     for (const n of fs.readdirSync(path.join(raizSkill, 'referencia'))) docs.push(path.join(raizSkill, 'referencia', n));
     for (const d of docs) {
-      assert.equal(/REVISION_PREVIA|comandoPermitidoAgy|problemasRevisionPrevia|escaladoRevisionPrevia|comandoIncluyeCarpeta/.test(fs.readFileSync(d, 'utf8')), false, d);
+      assert.equal(/comandoPermitidoAgy|problemasRevisionPrevia|escaladoRevisionPrevia|comandoIncluyeCarpeta/.test(fs.readFileSync(d, 'utf8')), false, d);
     }
   });
 
