@@ -598,12 +598,16 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   el lector no modela: una `\` seguida de salto de línea, una redirección sin
   destino o desconocida, o una cadena interna con `\"`, `\'`, comentarios o
   heredocs. Es a propósito: da avisos de más en comandos raros pero legítimos,
-  y nunca uno de menos. `cmd /c` se sigue leyendo como la raíz
-  de `C:` igual que en `main` (issue #42), así que `cmd /c dir` da `fuera`.
+  y nunca uno de menos. Las opciones de `cmd` con una barra (`/c`, `/k`,
+  `/d`, `/q`...) se leen como la raíz de su unidad, y está bien: en Git Bash
+  `cmd /d /c dir` le llega a `cmd.exe` como `D:/ C:/ dir` (issue #42).
+  Escritas con `//` (`cmd //d //c dir`) llegan como opciones y no se
+  informan si son solo letras (`//e:on` sí se informa). Solo es un aviso
+  de más con `MSYS_NO_PATHCONV=1` o desde una terminal que no convierte
+  rutas, como PowerShell, y se acepta.
   Sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
-  intérprete (`node -e`, `python -c`), un script por archivo
-  (`bash script.sh`) y las opciones de `cmd` distintas de `/c` y `/k`
-  (issue #42). Ver [referencia/script.md](referencia/script.md).
+  intérprete (`node -e`, `python -c`) y un script por archivo
+  (`bash script.sh`). Ver [referencia/script.md](referencia/script.md).
 - Las skills propias están en un repositorio git en `~/.claude/skills`
   (`JuanFierro15/claude-skills`), que ignora las demás. Los cambios de texto
   de las skills los hace Opus directo, en una rama, con un commit por cambio.

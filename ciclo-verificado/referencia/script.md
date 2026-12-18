@@ -486,15 +486,24 @@ Límites:
   línea, una redirección sin destino) informa: una cadena interna informa
   siempre, y el texto del comando informa si nombra una terminal. Por eso hay
   avisos de más en comandos raros pero legítimos;
-- `cmd /c` se sigue leyendo como la raíz de la unidad `C:`, igual que en
-  `main`: no hay exención que lo tape, así que `cmd /c dir` da `fuera`.
-  Arreglar eso queda para la issue #42;
+- las opciones de `cmd` con una barra y una sola letra (`/c`, `/k`, `/d`,
+  `/q`...) se leen como la raíz de su unidad, igual que en `main`, sin
+  exención que lo tape; las que llevan más (`/e:on`) se leen como una ruta en
+  la raíz de la unidad actual y también salen `fuera`. Es correcto en Git
+  Bash, que convierte esas palabras en rutas antes de lanzar `cmd.exe`
+  (medido en la issue #42, Git Bash 5.3 con MSYS 3.6):
+  `cmd /d /c dir` le llega como `D:/ C:/ dir` (`cmd` no ve el `/c` y abre
+  una consola interactiva) y `cmd /e:on /c dir` como `e:on C:/ dir`. Escritas
+  con `//` (`cmd //d //c dir`) llegan como `/d /c dir` y no se informan si
+  son solo letras: `//e:on` sí se informa. Con
+  `MSYS_NO_PATHCONV=1`, o desde una terminal que no convierte rutas (como
+  PowerShell), `/d` llega como opción y el aviso sobra: se acepta como aviso
+  de más, porque eximirlo pediría saber qué terminal corrió el comando;
 - lo que la versión anterior no veía, tampoco lo ve esta, salvo las
   variables y las cadenas internas de esas terminales;
 - sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
-  intérprete (`node -e`, `python -c`), un script por archivo
-  (`bash script.sh`) y las opciones de `cmd` distintas de `/c` y `/k`
-  (issue #42);
+  intérprete (`node -e`, `python -c`) y un script por archivo
+  (`bash script.sh`);
 - es de mejor esfuerzo: un agente que corre código (`node script.js`,
   `$(...)`) puede leer cualquier cosa sin que se vea. La auditoría no es un
   aislamiento, es un aviso para revisar.
