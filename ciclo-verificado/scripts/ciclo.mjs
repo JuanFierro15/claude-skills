@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje } from './lib/comun.mjs';
 import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
 import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
-import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
+import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverAvisoTiempoMs, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 import { etiquetasPar, leerRutaPermisosAgy, validarYLeerConfiguracion } from './lib/config.mjs';
@@ -13,23 +13,49 @@ import { revisarRutasMotores } from './lib/revision-previa.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
-import { mostrarSupervisor, armarFotoRevisionPrevia, ejecutarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
+import { agregarAvisoMd, armarFotoRevisionPrevia, armarFotoTiempo, ejecutarSupervisor, llamadasDesdeEventos, mostrarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
-import { contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, rutaSesionClaude } from './lib/sesion-claude.mjs';
-import { contarPasosAgy, eventosDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
+import { buscarSesionClaudeNueva, carpetaRepoClaude, contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, leerLlamadasTurnoClaude, llamadasDesdeSesionClaude, rutaSesionClaude } from './lib/sesion-claude.mjs';
+import { buscarConversacionAgyNueva, contarPasosAgy, eventosDesdeConversacionAgy, leerLlamadasTurnoAgy, llamadasDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
 
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
 export { parsearPorcelain, coincideGlob, coincideAlgunGlob, estaEnCarpeta, diferenciaInstantaneas } from './lib/archivos.mjs';
 export { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
-export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos, starttimeDeStat, tickMsDeClkTck, bootMsDesdeUptime, inicioMsDesdeTicks, scriptObservadorUnix } from './lib/procesos.mjs';
+export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos, starttimeDeStat, tickMsDeClkTck, bootMsDesdeUptime, inicioMsDesdeTicks, scriptObservadorUnix, msAvisoTiempo, resolverAvisoTiempoMs } from './lib/procesos.mjs';
 export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVeredicto, generarHallazgosMd, generarVerificacionMd, extraerIdsCriterios, extraerTextoCriterios, generarReverificacionMd } from './lib/veredicto.mjs';
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';
 export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './lib/presupuesto-gemini.mjs';
 export { auditarAccesosOpencode } from './lib/auditoria.mjs';
-export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
-export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy } from './lib/sesion-agy.mjs';
-export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, armarFotoRevisionPrevia, ejecutarSupervisor, leerArgumentosSupervisar, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude, carpetaRepoClaude, buscarSesionClaudeNueva, llamadasDesdeSesionClaude, leerLlamadasTurnoClaude } from './lib/sesion-claude.mjs';
+export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy, buscarConversacionAgyNueva, llamadasDesdeConversacionAgy, leerLlamadasTurnoAgy } from './lib/sesion-agy.mjs';
+export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoRevisionPrevia, armarFotoTiempo, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+
+export function leerLlamadasTurno({
+  motor,
+  repo,
+  conversacionId = null,
+  pasosAntes = 0,
+  lineasAntes = 0,
+  inicioTurnoMs = 0,
+  stdoutParcial = '',
+  raizAgy,
+  raizClaude,
+}) {
+  if (motor === 'opencode') {
+    const eventos = parsearEventosOpencode(stdoutParcial);
+    const resumen = resumirEventosOpencode(eventos);
+    return {
+      disponible: true,
+      llamadas: llamadasDesdeEventos(eventos),
+      conversacionId: resumen.sessionID ?? conversacionId ?? null,
+    };
+  }
+  if (motor === 'agy') {
+    return leerLlamadasTurnoAgy({ conversacionId, pasosAntes, inicioTurnoMs, raiz: raizAgy });
+  }
+  return leerLlamadasTurnoClaude({ repo, conversacionId, lineasAntes, inicioTurnoMs, raiz: raizClaude });
+}
 
 // Herramientas que la auditoria traduce (lib/sesion-claude.mjs). Sin Task no hay
 // subagentes, cuyas llamadas no se auditan.
@@ -664,7 +690,7 @@ export async function main() {
       }
     };
 
-    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
+    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase, estadoLogico }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
       const esOpencode = motorCfg.motor === 'opencode';
@@ -759,7 +785,7 @@ export async function main() {
           '--output-format',
           'json',
           '--print-timeout',
-          `${cfg.timeoutMinutos}m`,
+          cfg.supervisor ? '0s' : `${cfg.timeoutMinutos}m`,
         ];
         if (conversacionId) args.push('--conversation', conversacionId);
         if (esVerificador) args.push('--json-schema', RUTA_ESQUEMA_VEREDICTO);
@@ -781,6 +807,165 @@ export async function main() {
         : undefined;
 
       const inicioTurno = Date.now();
+      let decisionCorte = null;
+      let turnoTerminado = false;
+      const vigia = cfg.supervisor
+        ? {
+            avisoMs: resolverAvisoTiempoMs(cfg.timeoutMinutos),
+            alAviso: async ({ stdout, combinada }) => {
+              estadoLogico.revisiones += 1;
+              const n = estadoLogico.revisiones;
+              const minutosTranscurridos = Math.max(0, Math.floor((Date.now() - estadoLogico.inicioMs) / 60000));
+              const registrarFallaTiempo = (motivo, segundos = 0, consumo = null) => {
+                log(`supervisor: fallo en tiempo r${ronda} ${rol}: ${motivo}`);
+                estadoCiclo.supervisor.fallas.push({
+                  evento: 'tiempo',
+                  turno: `r${ronda}-${rol}`,
+                  motivo,
+                  segundos,
+                  ...(consumo ? { consumo } : {}),
+                });
+              };
+
+              let lecturaLlamadas;
+              let fotoRes;
+              try {
+                lecturaLlamadas = leerLlamadasTurno({
+                  motor: motorCfg.motor,
+                  repo: cfg.repo,
+                  conversacionId: conversacionId ?? null,
+                  pasosAntes,
+                  lineasAntes,
+                  inicioTurnoMs: inicioTurno,
+                  stdoutParcial: stdout,
+                });
+                fotoRes = armarFotoTiempo({
+                  bloqueDir,
+                  bloque: bloqueNombre,
+                  repo: cfg.repo,
+                  rol,
+                  motor: motorCfg.motor,
+                  modelo: motorCfg.modelo,
+                  ronda,
+                  revision: n,
+                  minutosTranscurridos,
+                  timeoutMinutos: cfg.timeoutMinutos,
+                  extensiones: estadoLogico.extensiones,
+                  prompt: promptTurno,
+                  salidaParcial: combinada,
+                  revisionAnterior: estadoLogico.revisionAnterior,
+                  statAnterior: estadoLogico.statAnterior,
+                  lecturaLlamadas,
+                });
+              } catch (err) {
+                const mensaje = err instanceof Error ? err.message : String(err);
+                registrarFallaTiempo(`no se pudo armar la foto: ${mensaje}`);
+                return 'seguir';
+              }
+
+              const resSup = await ejecutarSupervisor({
+                fotoDir: fotoRes.fotoDir,
+                modelo: cfg.supervisor.modelo,
+                effort: cfg.supervisor.effort,
+                env: process.env,
+              });
+
+              if (turnoTerminado) return 'seguir';
+
+              if (!resSup.ok) {
+                registrarFallaTiempo(resSup.motivo, resSup.segundos ?? 0, resSup.consumo);
+                return 'seguir';
+              }
+
+              const { veredicto } = resSup;
+              const hora = new Date().toISOString();
+              let accionAplicada = veredicto.accion;
+              let nota = null;
+              if (veredicto.accion === 'relanzar' && estadoLogico.relanzoUnaVez) {
+                accionAplicada = 'avisar';
+                nota = 'relanzar convertido en avisar: ya se relanzo una vez';
+              }
+
+              const extensionesAviso =
+                accionAplicada === 'extender' ? estadoLogico.extensiones + 1 : estadoLogico.extensiones;
+              const dejaAviso =
+                (accionAplicada === 'extender' && extensionesAviso >= 2) ||
+                accionAplicada === 'avisar' ||
+                accionAplicada === 'cancelar';
+              if (dejaAviso) {
+                try {
+                  agregarAvisoMd({
+                    bloqueDir,
+                    hora,
+                    evento: 'tiempo',
+                    accionAplicada,
+                    ronda,
+                    rol,
+                    motor: motorCfg.motor,
+                    modelo: motorCfg.modelo,
+                    minutosTranscurridos,
+                    extensiones: extensionesAviso,
+                    tipoCausa: veredicto.tipoCausa,
+                    causa: veredicto.causa,
+                    evidencia: veredicto.evidencia,
+                    nota,
+                  });
+                } catch (err) {
+                  const mensaje = err instanceof Error ? err.message : String(err);
+                  registrarFallaTiempo(
+                    `no se pudo escribir avisos.md: ${mensaje}`,
+                    resSup.segundos ?? 0,
+                    resSup.consumo,
+                  );
+                  return 'seguir';
+                }
+                process.stderr.write(`AVISO supervisor: tiempo r${ronda} ${rol} (${accionAplicada}): ${veredicto.causa}\n`);
+              }
+
+              estadoCiclo.supervisor.llamadas.push({
+                evento: 'tiempo',
+                turno: `r${ronda}-${rol}`,
+                accion: veredicto.accion,
+                ...(accionAplicada !== veredicto.accion ? { accionAplicada } : {}),
+                tipoCausa: veredicto.tipoCausa,
+                causa: veredicto.causa,
+                evidencia: veredicto.evidencia,
+                segundos: resSup.segundos,
+                consumo: resSup.consumo,
+              });
+
+              estadoLogico.revisionAnterior = { hora, accion: accionAplicada, causa: veredicto.causa };
+              estadoLogico.statAnterior = fotoRes.statActual;
+
+              if (accionAplicada === 'extender') {
+                estadoLogico.extensiones = extensionesAviso;
+                if (extensionesAviso < 2) {
+                  log(`supervisor: tiempo r${ronda} ${rol} -> extender (${veredicto.causa})`);
+                }
+                return 'extender';
+              }
+
+              if (accionAplicada === 'avisar') {
+                return 'seguir';
+              }
+
+              if (accionAplicada === 'cancelar') {
+                decisionCorte = { tipo: 'cancelar', causa: veredicto.causa };
+                return 'cortar';
+              }
+
+              estadoLogico.relanzoUnaVez = true;
+              decisionCorte = {
+                tipo: 'relanzar',
+                causa: veredicto.causa,
+                mensajeAgente: veredicto.mensajeAgente ?? null,
+                conversacionDescubierta: lecturaLlamadas.conversacionId ?? null,
+              };
+              return 'cortar';
+            },
+          }
+        : undefined;
+
       const observador = iniciarObservadorProcesos(resolverPollProcesosMs());
       let proc;
       try {
@@ -790,8 +975,10 @@ export async function main() {
           cwd: cfg.repo,
           timeoutMinutos: cfg.timeoutMinutos,
           env: envTurno,
+          vigia,
         });
       } finally {
+        turnoTerminado = true;
         // La raiz ya termino: a partir de aqui su PID puede reutilizarse y no
         // debe enlazar procesos que nazcan despues. `finMs` es la hora del
         // evento `exit`; `close` puede llegar mucho mas tarde.
@@ -938,7 +1125,7 @@ export async function main() {
         return { escalado: { codigo: 'AGY_NO_DISPONIBLE', motivo } };
       }
 
-      if (!esVerificador && status !== 'SUCCESS') {
+      if (!esVerificador && !proc.cortado && status !== 'SUCCESS') {
         log(`r${ronda} ${rol}: termino con status=${status ?? 'sin-json'} (codigo ${proc.exitCode}), continuando a controles`);
       }
 
@@ -989,11 +1176,11 @@ export async function main() {
 
       // Un turno que se cae sin salida y sin tocar el arbol es un motor que no
       // arranco de verdad; escalar aqui evita seguir al siguiente turno con la
-      // causa perdida.
+      // causa perdida. Si fue cortado por el supervisor, sigue a la decision de corte.
       const sinSalidaTurno = esOpencode
         ? eventosOpencode.length === 0
         : salidaCrudo === null;
-      if (proc.exitCode !== 0 && sinSalidaTurno && cambios.length === 0) {
+      if (!proc.cortado && proc.exitCode !== 0 && sinSalidaTurno && cambios.length === 0) {
         const codigoNoDisponible = esClaude
           ? 'CLAUDE_NO_DISPONIBLE'
           : esOpencode
@@ -1006,8 +1193,73 @@ export async function main() {
         return { escalado: { codigo: codigoNoDisponible, motivo } };
       }
 
+      if (proc.cortado) {
+        if (decisionCorte.tipo === 'cancelar') {
+          const motivo = `supervisor: ${decisionCorte.causa}`;
+          log(`ESCALADO SUPERVISOR: ${motivo}`);
+          return { escalado: { codigo: 'SUPERVISOR', motivo } };
+        }
+        const convRelanzar =
+          (typeof salidaJson?.conversation_id === 'string' && salidaJson.conversation_id.length > 0
+            ? salidaJson.conversation_id
+            : null) ?? decisionCorte.conversacionDescubierta;
+        if (convRelanzar) {
+          estadoCiclo.conversaciones[rol] = convRelanzar;
+        }
+        return {
+          relanzar: {
+            causa: decisionCorte.causa,
+            mensajeAgente: decisionCorte.mensajeAgente,
+            conversacionId: convRelanzar,
+          },
+          cambios,
+        };
+      }
+
       log(`r${ronda} ${rol}: fin (${cambios.length} archivos cambiados)`);
       return { escalado: null, salidaJson, cambios };
+    };
+
+    const correrTurnoLogico = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
+      const estadoLogico = {
+        inicioMs: Date.now(),
+        revisiones: 0,
+        extensiones: 0,
+        relanzoUnaVez: false,
+        revisionAnterior: null,
+        statAnterior: null,
+      };
+      const res1 = await correrTurno({
+        rol,
+        ronda,
+        prompt,
+        conversacionId,
+        esVerificador,
+        logBase,
+        estadoLogico,
+      });
+      if (!res1.relanzar) return res1;
+
+      const partes = [
+        `[MODO EJECUTOR] El supervisor corto tu turno anterior y lo relanza: ${res1.relanzar.causa}.`,
+      ];
+      if (res1.relanzar.mensajeAgente) partes.push(res1.relanzar.mensajeAgente);
+      partes.push(prompt);
+      const promptRelanzado = partes.join('\n\n');
+
+      log(`r${ronda} ${rol}: relanzando turno (${res1.relanzar.causa})`);
+      const res2 = await correrTurno({
+        rol,
+        ronda,
+        prompt: promptRelanzado,
+        conversacionId: res1.relanzar.conversacionId,
+        esVerificador,
+        logBase: `${logBase}-relanzado`,
+        estadoLogico,
+      });
+      if (res2.escalado) return res2;
+      const cambiosUnidos = [...new Set([...(res1.cambios ?? []), ...(res2.cambios ?? [])])].sort();
+      return { ...res2, cambios: cambiosUnidos };
     };
 
     let verificacionEscrita = false;
@@ -1031,7 +1283,7 @@ export async function main() {
         promptImpl = `[MODO EJECUTOR] El verificador encontro fallas en tu entrega. Lee el archivo ${rutaHallazgosActual} (UTF-8) y corrige solo lo que dice. Termina con tu reporte corto.`;
       }
 
-      const resImpl = await correrTurno({
+      const resImpl = await correrTurnoLogico({
         rol: 'implementador',
         ronda: k,
         prompt: promptImpl,
@@ -1096,7 +1348,7 @@ export async function main() {
           ? validarVeredicto(salida, cfg.criteriosIds)
           : validarVeredictoParcial(salida, idsARevisar, cfg.criteriosIds);
 
-      const resVerif = await correrTurno({
+      const resVerif = await correrTurnoLogico({
         rol: 'verificador',
         ronda: k,
         prompt: promptVerif,
@@ -1121,7 +1373,7 @@ export async function main() {
           ? `[MODO EJECUTOR] Tu respuesta anterior no tiene un veredicto valido: ${validacionVer.motivo}. Responde de nuevo con el formato pedido, ${pedido}.`
           : promptVerif;
 
-        const resReintento = await correrTurno({
+        const resReintento = await correrTurnoLogico({
           rol: 'verificador',
           ronda: k,
           prompt: promptReintento,

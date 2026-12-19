@@ -390,7 +390,9 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
 1. Valida la configuración, sin lanzar nada si algo falta.
 2. Elige el par: con NaN, según el cupo; con agy, según el presupuesto de
    Gemini. El par no cambia dentro del bloque.
-3. Lanza al implementador con `instruccion.md`.
+3. Lanza al implementador con `instruccion.md`. Con `supervisor`
+   configurado, cada turno del par se revisa al 80 % de `timeoutMinutos`
+   (y puede extenderse, avisar, relanzarse una vez o cancelarse).
 4. Al terminar cada turno, y la prueba final, cierra los procesos que dejó
    el turno (`procesosCerrados`). Con OpenCode, Claude Code y agy, además audita
    los accesos del turno: la web, rutas fuera del repositorio y de la
@@ -461,7 +463,8 @@ si algo de otra tarea se cayó:
   `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
   todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
 
-Según el estado:
+Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
+las líneas `AVISO supervisor:` con `Monitor`):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones).
   Los `detalles` baratos se arreglan en la misma entrega.
@@ -489,6 +492,9 @@ Según el estado:
     antes del primer turno. Leer la causa en el `motivo`, corregir
     `ciclo.json`, `instruccion.md` o la lista de permisos (`permisosAgy`), y
     relanzar.
+  - `SUPERVISOR`: el supervisor canceló el turno. Leer la causa y la evidencia
+    en `avisos.md` y en la foto, y decidir si se corrige el bloque y se
+    relanza.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
     avisar a Juan.

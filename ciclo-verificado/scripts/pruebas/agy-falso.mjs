@@ -269,6 +269,13 @@ async function main() {
 
   await lanzarProcesoDelPaso(paso);
 
+  if (typeof paso.stderrParcial === 'string' && paso.stderrParcial.length > 0) {
+    process.stderr.write(paso.stderrParcial);
+  }
+  if (typeof paso.stdoutParcial === 'string' && paso.stdoutParcial.length > 0) {
+    process.stdout.write(paso.stdoutParcial);
+  }
+
   if (typeof paso.avisarArchivo === 'string' && paso.avisarArchivo.length > 0) {
     fs.mkdirSync(path.dirname(paso.avisarArchivo), { recursive: true });
     fs.writeFileSync(paso.avisarArchivo, 'listo', 'utf8');
@@ -278,6 +285,20 @@ async function main() {
     const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
     const llego = await esperarArchivo(paso.esperarArchivo, timeoutMs);
     if (!llego) process.stderr.write(`agy-falso: no llego el archivo ${paso.esperarArchivo}\n`);
+  }
+
+  if (paso.escribirDespues && typeof paso.escribirDespues === 'object') {
+    for (const [rutaRel, contenido] of Object.entries(paso.escribirDespues)) {
+      const dest = path.resolve(process.cwd(), rutaRel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, contenido, 'utf8');
+    }
+  }
+
+  if (typeof paso.esperarArchivo2 === 'string' && paso.esperarArchivo2.length > 0) {
+    const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
+    const llego = await esperarArchivo(paso.esperarArchivo2, timeoutMs);
+    if (!llego) process.stderr.write(`agy-falso: no llego el archivo ${paso.esperarArchivo2}\n`);
   }
 
   if (typeof paso.stderr === 'string' && paso.stderr.length > 0) {

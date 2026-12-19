@@ -190,6 +190,7 @@ timeoutMinutos, env })` valida la foto, arma el prompt con
 <modelo> [--effort <effort>] --strict-mcp-config --tools Read,Glob,Grep
 --permission-mode dontAsk --output-format json --json-schema <esquema>
 --append-system-prompt <modo supervisor>` con `cwd` en la carpeta de la foto.
+El supervisor nunca corre con `vigia`.
 Con `dontAsk`, claude niega toda lectura fuera de su `cwd`: el supervisor solo
 lee la carpeta de la foto (con `auto` podía leer cualquier archivo de la
 máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
@@ -213,6 +214,83 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
   de 0;
 - la salida no es JSON, trae `is_error` o no trae el veredicto estructurado;
 - el veredicto no cumple el esquema ni la tabla del evento.
+
+### Vigía del tiempo (`tiempo` al 80 %)
+
+Cuando `ciclo.json` trae `supervisor`, cada turno del par (implementador y
+verificador, incluidos los reintentos y los turnos relanzados) corre con la
+opción `vigia: { avisoMs, alAviso }` de `ejecutarProcesoConLimite` (en
+`lib/procesos.mjs`, reenviada por `ejecutarMotor`). Sin `vigia`, el resultado
+de `ejecutarProcesoConLimite` no cambia ni trae `cortado`. Con `vigia`:
+
+- `avisoMs` sale de `msAvisoTiempo(timeoutMinutos)` (`Math.floor(timeoutMinutos
+  * 60000 * 0.8)`), reemplazada por `CICLO_AVISO_TIEMPO_MS` solo si trae un
+  número finito mayor que `0`. Además, agy recibe `--print-timeout 0s` en vez
+  de `<timeoutMinutos>m` para que el reloj lo maneje solo el script.
+- A los `avisoMs`, si el proceso sigue vivo, se llama a `alAviso({ stdout,
+  stderr, combinada, transcurridoMs })`, nunca dos veces a la vez. Si el
+  proceso termina o vence el límite duro mientras `alAviso` está pendiente, su
+  decisión se ignora; si `alAviso` lanza o se rechaza, cuenta como `seguir`.
+- `extender` reinicia el límite duro y programa el próximo aviso `avisoMs`
+  después; `cortar` mata el árbol del proceso y devuelve `cortado: true` y
+  `timedOut: false`; `seguir` deja correr el turno hasta su límite duro sin
+  más avisos.
+
+**Foto del evento `tiempo`.** En cada aviso, `armarFotoTiempo` arma la foto en
+`<carpeta del bloque>/supervisor/tiempo-r<ronda>-<rol>-<n>/` (vaciándola antes
+si existía, con `<n>` empezando en `1` por turno lógico, incluido el turno
+relanzado):
+
+- `foto.json`: `version: 1`, `evento: "tiempo"`, `bloque`, `turno` (`rol`,
+  `motor`, `modelo`, `ronda`, `minutosTranscurridos` desde que arrancó el turno
+  lógico, `timeoutMinutos` y `extensiones` de ese turno lógico), `llamadas`
+  (las últimas 30 llamadas `{ herramienta, detalle, negado? }`, con `detalle`
+  de hasta 600 caracteres y `negado: true` solo en las negadas, tolerando que la
+  última no tenga resultado), `revisionAnterior` (`null` en la primera revisión
+  y `{ hora, accion, causa }` con la acción aplicada en las siguientes) y
+  `detalleEvento` (el prompt del turno; si las llamadas no se pudieron leer,
+  agrega `Llamadas no disponibles: <motivo>`). Las llamadas se leen según el
+  motor: en agy desde `pasosAntes` si continúa una conversación o del único
+  `.db` nuevo en `CICLO_AGY_CONVERSACIONES`; en Claude Code desde `lineasAntes`
+  si continúa una sesión o del único `.jsonl` nuevo en
+  `<CLAUDE_CONFIG_DIR>/projects/<carpeta del repo>/` (ruta absoluta con todo
+  carácter distinto de letra o dígito cambiado por `-`); en OpenCode de
+  `parsearEventosOpencode` sobre la salida parcial.
+- `diff.txt`: `git status --short` y `git diff HEAD` (cortado a los 200.000
+  caracteres con una última línea `[diff cortado]`).
+- `diff-desde-revision.txt` (solo desde la segunda revisión del turno lógico):
+  `git diff HEAD --stat` bajo los títulos `## Revision anterior` y `## Ahora`.
+- `log-cola.txt`: las últimas 200 líneas de la salida parcial combinada.
+
+**Acciones, `avisos.md`, fallas y código `SUPERVISOR`.**
+
+- `extender`: reinicia el reloj. Desde la segunda extensión del turno lógico,
+  deja una entrada en `<carpeta del bloque>/avisos.md` y una línea `AVISO
+  supervisor:` en el log.
+- `avisar`: deja entrada en `avisos.md` y línea `AVISO supervisor:`, y deja
+  seguir el turno hasta su límite duro sin otro aviso.
+- `cancelar`: deja entrada en `avisos.md` y línea `AVISO supervisor:`, y corta
+  el turno (`cortar`). El turno pasa por todos los controles (logs, auditoría,
+  consumo, `HEAD`, `permitidos`, carpeta del verificador y negaciones de agy);
+  si ninguno escala antes, el bloque termina `ESCALADO` con código `SUPERVISOR`,
+  motivo `supervisor: <causa>` y código de salida `1`, sin correr
+  `comandoPrueba` ni más turnos y sin escalar `TIEMPO_AGOTADO`.
+- `relanzar`: la primera vez en ese turno lógico corta el turno (`cortar`), pasa
+  los controles y relanza el mismo turno con log `<logBase>-relanzado`,
+  continuando la conversación conocida (por su salida o por el lector de
+  llamadas) o iniciando una nueva, y con el prompt empezando por `[MODO
+  EJECUTOR] El supervisor corto tu turno anterior y lo relanza: <causa>.`,
+  seguido de `mensajeAgente` (si lo hay) y el prompt original. Un segundo
+  `relanzar` en el mismo turno lógico se aplica como `avisar` con la nota
+  `relanzar convertido en avisar: ya se relanzo una vez` en `avisos.md`.
+- **Fallas del supervisor:** si la foto no se pudo armar, `ejecutarSupervisor`
+  devuelve `ok: false` o lanza, el turno sigue (`seguir`), se registra `supervisor:
+  fallo en tiempo r<k> <rol>: <motivo>` en el log y se guarda la falla en
+  `supervisor.fallas` sin escalar.
+- **`avisos.md`:** se crea con el primer aviso con encabezados `## <hora ISO
+  8601> · tiempo · <accion aplicada>`, líneas `- Turno: ...`, `- Causa
+  (<tipoCausa>): <causa>`, `- Evidencia: <elementos separados por " | ">` y,
+  si hubo conversión, `- Nota: relanzar convertido en avisar: ya se relanzo una vez`.
 
 ## Paso a paso
 
@@ -615,8 +693,10 @@ prueba final y los ids de conversación:
 - `supervisor`: presente solo si `ciclo.json` trae `supervisor`. Objeto
   `{ modelo, effort, llamadas, fallas }`: `llamadas` guarda las llamadas
   válidas (`evento`, `accion`, `tipoCausa`, `causa`, `evidencia`, `segundos`,
-  `consumo`), y `fallas` guarda solo las llamadas que fallaron (`evento`,
-  `motivo`, `segundos` y `consumo` si lo hubo). El consumo del supervisor no
+  `consumo`; en el evento `tiempo` agrega `turno` como `r<k>-<rol>` y, si
+  difirió de `accion`, `accionAplicada`), y `fallas` guarda solo las llamadas
+  que fallaron (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en el
+  evento `tiempo`, `turno` como `r<k>-<rol>`). El consumo del supervisor no
   se suma a `consumo`.
 
 ## Cambiar el script

@@ -85,7 +85,7 @@ export function resolverComandoMotor(motor, args) {
       : resolverComandoAgy(args);
 }
 
-export function ejecutarMotor({ motor, args, cwd, timeoutMinutos, env }) {
+export function ejecutarMotor({ motor, args, cwd, timeoutMinutos, env, vigia }) {
   const resuelto = resolverComandoMotor(motor, args);
   if (!resuelto.ok) {
     return Promise.resolve({
@@ -103,6 +103,7 @@ export function ejecutarMotor({ motor, args, cwd, timeoutMinutos, env }) {
     cwd,
     env,
     limiteMs: resolverLimiteMs('CICLO_TIMEOUT_AGY_MS', timeoutMinutos + 10),
+    vigia,
   });
 }
 

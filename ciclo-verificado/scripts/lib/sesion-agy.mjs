@@ -331,3 +331,187 @@ export function eventosDesdeConversacionAgy(ruta, { repo, desde = 0, cargarSqlit
     return noDisponible(`error al leer la conversacion de agy: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
+
+/**
+ * Busca el unico `.db` creado desde `inicioMs` en la carpeta de conversaciones de agy.
+ */
+export function buscarConversacionAgyNueva(inicioMs, { raiz } = {}) {
+  const base = path.resolve(typeof raiz === 'string' && raiz.length > 0 ? raiz : raizAgyPorDefecto());
+  let entradas;
+  try {
+    entradas = fs.readdirSync(base, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: false, motivo: 'no se encontro la carpeta de conversaciones de agy' };
+    return { ok: false, motivo: `no se pudo leer la carpeta de conversaciones de agy: ${err.message}` };
+  }
+  const encontradas = [];
+  for (const entrada of entradas) {
+    if (!entrada.isFile() || !entrada.name.endsWith('.db')) continue;
+    const ruta = path.join(base, entrada.name);
+    let st;
+    try {
+      st = fs.statSync(ruta);
+    } catch {
+      continue;
+    }
+    const creadoMs = st.birthtimeMs > 0 ? st.birthtimeMs : st.ctimeMs;
+    if (creadoMs >= inicioMs) encontradas.push(ruta);
+  }
+  if (encontradas.length === 0) return { ok: false, motivo: 'no se encontro ninguna conversacion nueva de agy' };
+  if (encontradas.length > 1) return { ok: false, motivo: `hay ${encontradas.length} conversaciones nuevas de agy` };
+  return { ok: true, ruta: encontradas[0], conversationId: path.basename(encontradas[0], '.db') };
+}
+
+function detallePasoAgy(entrada) {
+  const valor =
+    entrada.command ??
+    entrada.CommandLine ??
+    entrada.filePath ??
+    entrada.file_path ??
+    entrada.path ??
+    entrada.Path ??
+    entrada.pattern ??
+    entrada.url ??
+    entrada.query;
+  if (valor !== undefined && valor !== null) return String(valor).slice(0, 600);
+  const texto = JSON.stringify(entrada);
+  return texto.slice(0, 400);
+}
+
+function traducirLlamadaPasoAgy(fila) {
+  let llamada;
+  try {
+    llamada = leerLlamada(fila.step_payload);
+  } catch (err) {
+    return { motivo: motivoDeLectura(err, fila.idx) };
+  }
+  if (llamada === null) return { motivo: `paso ${fila.idx}: la llamada no esta completa` };
+
+  let argumentos;
+  try {
+    argumentos = JSON.parse(llamada.argumentos);
+  } catch {
+    return { motivo: `paso ${fila.idx}: los argumentos de ${llamada.nombre} no son JSON` };
+  }
+  if (!esObjetoPlano(argumentos)) {
+    return { motivo: `paso ${fila.idx}: los argumentos de ${llamada.nombre} no son un objeto JSON` };
+  }
+
+  const { nombre } = llamada;
+  if (HERRAMIENTAS_INTERNAS.has(nombre)) return { omitir: true };
+  if (nombre === 'manage_task' && ACCIONES_MANAGE_TASK_OMITIDAS.has(argumentos.Action)) {
+    return { omitir: true };
+  }
+  if (nombre === 'call_mcp_tool' && argumentos.ServerName === SERVIDOR_MCP_PERMITIDO) {
+    return { omitir: true };
+  }
+
+  let herramienta;
+  if (Object.hasOwn(HERRAMIENTAS_ARCHIVO, nombre)) herramienta = HERRAMIENTAS_ARCHIVO[nombre];
+  else if (nombre === 'run_command') herramienta = 'bash';
+  else if (nombre === 'search_web') herramienta = 'websearch';
+  else herramienta = nombre;
+
+  const salida = {
+    herramienta,
+    detalle: detallePasoAgy(argumentos),
+  };
+  if (Number(fila.status) === ESTADO_NEGADA) salida.negado = true;
+  return { llamada: salida };
+}
+
+/**
+ * Lee las llamadas `{ herramienta, detalle, negado? }` de una conversacion de agy
+ * desde el paso `desde`, tolerando que la ultima llamada aun no tenga resultado.
+ */
+export function llamadasDesdeConversacionAgy(ruta, { desde = 0, cargarSqlite } = {}) {
+  try {
+    if (typeof ruta !== 'string' || !fs.existsSync(ruta)) {
+      return noDisponible('no se encontro la conversacion de agy');
+    }
+    let DatabaseSync;
+    try {
+      DatabaseSync = cargarDatabaseSync(cargarSqlite);
+    } catch {
+      return noDisponible('node:sqlite no disponible');
+    }
+    let base;
+    try {
+      base = new DatabaseSync(ruta, { readOnly: true });
+    } catch (err) {
+      return noDisponible(`no se pudo leer la conversacion de agy: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    let filas;
+    try {
+      filas = base
+        .prepare('SELECT idx, step_type, status, step_payload FROM steps WHERE idx >= ? ORDER BY idx')
+        .all(Number.isInteger(desde) && desde > 0 ? desde : 0);
+    } catch (err) {
+      return noDisponible(`no se pudo leer la tabla steps: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      base.close();
+    }
+
+    const llamadas = [];
+    for (const fila of filas) {
+      const tipo = Number(fila.step_type);
+      if (tipo === TIPO_PASO_LLAMADA) {
+        const res = traducirLlamadaPasoAgy(fila);
+        if (res.motivo !== undefined) return noDisponible(res.motivo);
+        if (res.omitir) continue;
+        llamadas.push(res.llamada);
+      } else if (TIPOS_PASO_SIN_LLAMADA.has(tipo)) {
+        const res = revisarPasoSinLlamada(fila, tipo);
+        if (res.motivo !== undefined) return noDisponible(res.motivo);
+      } else {
+        return noDisponible(`paso ${fila.idx}: tipo de paso desconocido ${tipo}`);
+      }
+    }
+    return { disponible: true, llamadas };
+  } catch (err) {
+    return noDisponible(`error al leer la conversacion de agy: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Lee las llamadas de un turno de agy (continuado desde `pasosAntes` o el unico `.db`
+ * creado desde `inicioTurnoMs`). Nunca lanza.
+ */
+export function leerLlamadasTurnoAgy({
+  conversacionId = null,
+  pasosAntes = 0,
+  inicioTurnoMs = 0,
+  raiz,
+} = {}) {
+  let ruta;
+  let idHallado = conversacionId ?? null;
+  let desde = 0;
+  if (conversacionId) {
+    ruta = rutaConversacionAgy(conversacionId, { raiz });
+    desde = pasosAntes;
+    if (!ruta) {
+      return {
+        disponible: false,
+        motivo: 'no se encontro la conversacion de agy',
+        llamadas: [],
+        conversacionId: idHallado,
+      };
+    }
+  } else {
+    const busqueda = buscarConversacionAgyNueva(inicioTurnoMs, { raiz });
+    if (!busqueda.ok) {
+      return { disponible: false, motivo: busqueda.motivo, llamadas: [], conversacionId: null };
+    }
+    ruta = busqueda.ruta;
+    idHallado = busqueda.conversationId;
+  }
+  const res = llamadasDesdeConversacionAgy(ruta, { desde });
+  if (!res.disponible) {
+    return { disponible: false, motivo: res.motivo, llamadas: [], conversacionId: idHallado };
+  }
+  return {
+    disponible: true,
+    llamadas: res.llamadas,
+    conversacionId: idHallado,
+  };
+}
