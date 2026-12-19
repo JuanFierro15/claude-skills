@@ -149,6 +149,13 @@ reglas de delegación y de cuotas está en
 
 ## Preparar y lanzar (secciones 2 y 3)
 
+- **Lo que no va como bloque se decide por costo** (19-12-2026, decisión de
+  Juan): Opus hace directamente el cambio que cuesta menos que preparar el
+  encargo, sin el tope de "una o dos líneas" que había. Medición: los cuatro
+  detalles de la revisión del PR #8 de `procesos` sumaban unas 10 líneas en
+  3 archivos. Opus los arregló directamente y dos mutaciones hicieron fallar
+  las pruebas.
+
 - **El implementador corre solo las pruebas de sus archivos** (08-12-2026):
   en la etapa 40 de Convite, dos de los tres cortes por memoria cayeron en
   una suite completa del implementador, y la retoma de ese bloque, sin ella
