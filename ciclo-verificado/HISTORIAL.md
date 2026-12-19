@@ -6,6 +6,15 @@ una regla, anotar aquí la fecha, el motivo y la medición. El historial de las
 reglas de delegación y de cuotas está en
 `~/.claude/referencias/delegacion-y-cuotas.md` (fuera del repositorio).
 
+## Cuándo se usa
+
+- **Lo que no va como bloque se decide por costo** (19-12-2026, decisión de
+  Juan): Opus hace directamente el cambio cuando cuesta menos que preparar el
+  encargo y lanzar el ciclo, sin el tope de "una o dos líneas" que había.
+  Medición: los cuatro detalles de la revisión del PR #8 de `procesos`
+  sumaban unas 10 líneas en 3 archivos. Opus los arregló directamente y dos
+  mutaciones hicieron fallar las pruebas.
+
 ## Modelos del par
 
 - **Desde el 07-12-2026** (OpenCode 2.4 y Claude Code 2.1): DeepSeek
@@ -148,13 +157,6 @@ reglas de delegación y de cuotas está en
   de hacer todo el trabajo y la pasada se pagó dos veces.
 
 ## Preparar y lanzar (secciones 2 y 3)
-
-- **Lo que no va como bloque se decide por costo** (19-12-2026, decisión de
-  Juan): Opus hace directamente el cambio que cuesta menos que preparar el
-  encargo, sin el tope de "una o dos líneas" que había. Medición: los cuatro
-  detalles de la revisión del PR #8 de `procesos` sumaban unas 10 líneas en
-  3 archivos. Opus los arregló directamente y dos mutaciones hicieron fallar
-  las pruebas.
 
 - **El implementador corre solo las pruebas de sus archivos** (08-12-2026):
   en la etapa 40 de Convite, dos de los tres cortes por memoria cayeron en
