@@ -1,0 +1,435 @@
+// Supervisor: foto, veredicto, plantilla y `--supervisar`.
+// Un modelo de Claude Code, solo con lectura, mira una foto de lo que pasa en un
+// bloque y devuelve un veredicto en JSON. El supervisor nunca actua: el script
+// decide que hacer con el veredicto.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { TEXTO_TERMINAL_OPENCODE, esObjetoPlano, quitarBom } from './comun.mjs';
+import { ejecutarMotor, extraerConsumo, normalizarSalidaClaude } from './motores.mjs';
+import { parsearSalidaAgy } from './veredicto.mjs';
+
+const RAIZ_SKILL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export const RUTA_PLANTILLA_SUPERVISOR = path.join(RAIZ_SKILL, 'plantillas', 'supervisor.md');
+
+export const RUTA_ESQUEMA_SUPERVISOR = path.join(RAIZ_SKILL, 'esquemas', 'supervisor.json');
+
+export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido'];
+
+export const ACCIONES_SUPERVISOR = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar'];
+
+export const TIPOS_CAUSA_SUPERVISOR = ['infraestructura', 'agente', 'orquestador', 'contenido', 'ninguna'];
+
+export const ACCIONES_POR_EVENTO = {
+  'revision-previa': ['continuar', 'avisar'],
+  tiempo: ['extender', 'cancelar', 'relanzar', 'avisar'],
+  negacion: ['relanzar', 'cancelar', 'avisar'],
+  'veredicto-invalido': ['relanzar', 'avisar'],
+};
+
+export const HERRAMIENTAS_SUPERVISOR = 'Read,Glob,Grep';
+
+export const TEXTO_MODO_SUPERVISOR =
+  'Modo supervisor: solo lees la carpeta de la foto (foto.json y los archivos de texto que lo acompanan) con Read, Glob y Grep. No modificas nada, no corres comandos, no preguntas ni esperas respuesta y no delegas: no lances subagentes, agy ni otras sesiones. Respondes solo con el JSON del esquema.';
+
+const ROLES_TURNO = ['implementador', 'verificador'];
+
+const CAMPOS_TURNO_TEXTO = ['motor', 'modelo'];
+
+const CAMPOS_TURNO_ENTERO = ['ronda', 'minutosTranscurridos', 'timeoutMinutos', 'extensiones'];
+
+const CAMPOS_VEREDICTO = ['accion', 'tipoCausa', 'causa', 'evidencia', 'mensajeAgente'];
+
+const MARCADORES_PLANTILLA = ['{{EVENTO}}', '{{FOTO}}', '{{ACCIONES}}'];
+
+const USO_SUPERVISAR =
+  'uso: node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]';
+
+function fotoInvalida(campo, requisito) {
+  return { ok: false, motivo: `foto invalida: ${campo} ${requisito}` };
+}
+
+function esTexto(valor) {
+  return typeof valor === 'string';
+}
+
+function esEnteroNoNegativo(valor) {
+  return Number.isInteger(valor) && valor >= 0;
+}
+
+function validarTurno(turno) {
+  if (!esObjetoPlano(turno)) return fotoInvalida('turno', 'debe ser un objeto');
+  if (!ROLES_TURNO.includes(turno.rol)) {
+    return fotoInvalida('turno.rol', 'debe ser implementador o verificador');
+  }
+  for (const campo of CAMPOS_TURNO_TEXTO) {
+    if (!esTexto(turno[campo])) return fotoInvalida(`turno.${campo}`, 'debe ser texto');
+  }
+  for (const campo of CAMPOS_TURNO_ENTERO) {
+    if (!esEnteroNoNegativo(turno[campo])) {
+      return fotoInvalida(`turno.${campo}`, 'debe ser un entero >= 0');
+    }
+  }
+  return null;
+}
+
+function validarLlamadas(llamadas) {
+  if (!Array.isArray(llamadas)) return fotoInvalida('llamadas', 'debe ser un arreglo');
+  for (let i = 0; i < llamadas.length; i += 1) {
+    const llamada = llamadas[i];
+    if (!esObjetoPlano(llamada)) return fotoInvalida(`llamadas[${i}]`, 'debe ser un objeto');
+    if (!esTexto(llamada.herramienta)) return fotoInvalida(`llamadas[${i}].herramienta`, 'debe ser texto');
+    if (!esTexto(llamada.detalle)) return fotoInvalida(`llamadas[${i}].detalle`, 'debe ser texto');
+    if (Object.hasOwn(llamada, 'negado') && typeof llamada.negado !== 'boolean') {
+      return fotoInvalida(`llamadas[${i}].negado`, 'debe ser booleano');
+    }
+  }
+  return null;
+}
+
+function validarRevisionAnterior(revision) {
+  if (!esObjetoPlano(revision)) return fotoInvalida('revisionAnterior', 'debe ser null o un objeto');
+  for (const campo of ['hora', 'accion', 'causa']) {
+    if (!esTexto(revision[campo])) return fotoInvalida(`revisionAnterior.${campo}`, 'debe ser texto');
+    if (revision[campo].length === 0) return fotoInvalida(`revisionAnterior.${campo}`, 'no puede ser vacio');
+  }
+  return null;
+}
+
+/**
+ * Lee y valida `foto.json` de una carpeta. Devuelve `{ ok: true, foto }` o
+ * `{ ok: false, motivo }`; nunca lanza.
+ */
+export function validarFoto(fotoDir) {
+  if (!esTexto(fotoDir) || fotoDir.length === 0) {
+    return { ok: false, motivo: 'foto invalida: fotoDir debe ser texto no vacio' };
+  }
+  const rutaFoto = path.join(fotoDir, 'foto.json');
+  let contenido;
+  try {
+    contenido = fs.readFileSync(rutaFoto, 'utf8');
+  } catch (err) {
+    return { ok: false, motivo: `foto invalida: no se pudo leer foto.json (${err.code ?? err.message})` };
+  }
+  let foto;
+  try {
+    foto = JSON.parse(quitarBom(contenido));
+  } catch {
+    return { ok: false, motivo: 'foto invalida: foto.json no es JSON' };
+  }
+  if (!esObjetoPlano(foto)) return fotoInvalida('foto.json', 'debe ser un objeto');
+  if (foto.version !== 1) return fotoInvalida('version', 'debe ser 1');
+  if (!EVENTOS_SUPERVISOR.includes(foto.evento)) {
+    return fotoInvalida('evento', `debe ser uno de ${EVENTOS_SUPERVISOR.join(', ')}`);
+  }
+  if (!esTexto(foto.bloque)) return fotoInvalida('bloque', 'debe ser texto');
+  if (!esTexto(foto.detalleEvento)) return fotoInvalida('detalleEvento', 'debe ser texto');
+
+  const turnoOpcional = foto.evento === 'revision-previa' && (foto.turno === undefined || foto.turno === null);
+  if (!turnoOpcional) {
+    const falla = validarTurno(foto.turno);
+    if (falla) return falla;
+  }
+  const fallaLlamadas = validarLlamadas(foto.llamadas);
+  if (fallaLlamadas) return fallaLlamadas;
+  if (foto.revisionAnterior !== undefined && foto.revisionAnterior !== null) {
+    const falla = validarRevisionAnterior(foto.revisionAnterior);
+    if (falla) return falla;
+  }
+  return { ok: true, foto };
+}
+
+function veredictoInvalido(motivo) {
+  return { valido: false, motivo: `veredicto invalido: ${motivo}` };
+}
+
+function esTextoNoVacio(valor) {
+  return typeof valor === 'string' && valor.length > 0;
+}
+
+/**
+ * Valida el veredicto del supervisor contra el esquema y contra la tabla de
+ * acciones del evento. Devuelve `{ valido: true, veredicto }` o
+ * `{ valido: false, motivo }`.
+ */
+export function validarVeredictoSupervisor(veredicto, evento) {
+  if (!Object.hasOwn(ACCIONES_POR_EVENTO, evento)) {
+    return veredictoInvalido(`evento desconocido: ${String(evento)}`);
+  }
+  if (!esObjetoPlano(veredicto)) return veredictoInvalido('debe ser un objeto');
+  for (const campo of Object.keys(veredicto)) {
+    if (!CAMPOS_VEREDICTO.includes(campo)) return veredictoInvalido(`campo no permitido: ${campo}`);
+  }
+  if (!ACCIONES_SUPERVISOR.includes(veredicto.accion)) {
+    return veredictoInvalido(`accion debe ser una de ${ACCIONES_SUPERVISOR.join(', ')}`);
+  }
+  if (!TIPOS_CAUSA_SUPERVISOR.includes(veredicto.tipoCausa)) {
+    return veredictoInvalido(`tipoCausa debe ser uno de ${TIPOS_CAUSA_SUPERVISOR.join(', ')}`);
+  }
+  if (!esTextoNoVacio(veredicto.causa)) return veredictoInvalido('causa debe ser texto no vacio');
+  if (!Array.isArray(veredicto.evidencia) || veredicto.evidencia.length === 0) {
+    return veredictoInvalido('evidencia debe ser un arreglo con al menos un texto');
+  }
+  for (let i = 0; i < veredicto.evidencia.length; i += 1) {
+    if (!esTextoNoVacio(veredicto.evidencia[i])) {
+      return veredictoInvalido(`evidencia[${i}] debe ser texto no vacio`);
+    }
+  }
+  const tieneMensaje = Object.hasOwn(veredicto, 'mensajeAgente');
+  if (tieneMensaje && !esTextoNoVacio(veredicto.mensajeAgente)) {
+    return veredictoInvalido('mensajeAgente debe ser texto no vacio');
+  }
+
+  const { accion, tipoCausa } = veredicto;
+  if (!ACCIONES_POR_EVENTO[evento].includes(accion)) {
+    return veredictoInvalido(`la accion ${accion} no esta permitida en el evento ${evento}`);
+  }
+  if ((accion === 'continuar' || accion === 'extender') && tipoCausa !== 'ninguna') {
+    return veredictoInvalido(`${accion} exige tipoCausa ninguna`);
+  }
+  if ((accion === 'avisar' || accion === 'cancelar') && tipoCausa === 'ninguna') {
+    return veredictoInvalido(`${accion} exige un tipoCausa distinto de ninguna`);
+  }
+  if (accion === 'relanzar' && tipoCausa !== 'infraestructura' && tipoCausa !== 'agente') {
+    return veredictoInvalido('relanzar exige tipoCausa infraestructura o agente');
+  }
+  const exigeMensaje = accion === 'relanzar' && tipoCausa === 'agente';
+  if (exigeMensaje && !tieneMensaje) {
+    return veredictoInvalido('relanzar con tipoCausa agente exige mensajeAgente');
+  }
+  if (!exigeMensaje && tieneMensaje) {
+    return veredictoInvalido('mensajeAgente solo va con relanzar y tipoCausa agente');
+  }
+  return { valido: true, veredicto };
+}
+
+// Reemplaza los marcadores de la plantilla. Un `{{` que no es uno de los tres
+// marcadores conocidos es un error de la plantilla: no se lanza el motor.
+function armarPrompt(plantilla, { evento, fotoDir, acciones }) {
+  // Una sola pasada, con un separador que no puede formar `{{`: quitar un
+  // marcador no debe armar otro (`{{FO{{EVENTO}}TO}}`).
+  const sinConocidos = plantilla.replace(/\{\{(?:EVENTO|FOTO|ACCIONES)\}\}/g, '\0');
+  if (sinConocidos.includes('{{')) {
+    const desconocido = plantilla.match(/\{\{[^{}]*\}\}/g)?.find((m) => !MARCADORES_PLANTILLA.includes(m));
+    return { ok: false, motivo: `plantilla: marcador sin reemplazar ${desconocido ?? '{{'}` };
+  }
+  // Una sola pasada: el valor de un marcador (la ruta de la foto, por ejemplo)
+  // nunca se vuelve a leer como marcador.
+  const valores = { '{{EVENTO}}': evento, '{{FOTO}}': fotoDir, '{{ACCIONES}}': acciones.join(', ') };
+  const prompt = plantilla.replace(/\{\{[A-Z]+\}\}/g, (marcador) => valores[marcador]);
+  return { ok: true, prompt };
+}
+
+function segundosDesde(inicioMs) {
+  return Math.round((Date.now() - inicioMs) / 100) / 10;
+}
+
+function etiquetaRol(rol) {
+  return rol.motor === 'claude'
+    ? `claude:${rol.modelo}${rol.effort ? `@${rol.effort}` : ''}`
+    : `${rol.motor}:${rol.modelo}`;
+}
+
+export function promptPrimerTurnoImplementador(rutaInstruccion, motor) {
+  const base = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+  return motor === 'opencode' ? `${base}\n\n${TEXTO_TERMINAL_OPENCODE}` : base;
+}
+
+/**
+ * Arma la foto de revision-previa en `<bloqueDir>/supervisor/revision-previa`,
+ * vaciandola primero si existia.
+ */
+export function armarFotoRevisionPrevia({
+  bloqueDir,
+  bloque,
+  rutaInstruccion,
+  rutaCriterios,
+  rutaCiclo,
+  promptImplementador,
+  implementador,
+  verificador,
+  ajustesAgy,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', 'revision-previa');
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  const detalleEvento = [
+    `Par elegido: implementador ${etiquetaRol(implementador)}, verificador ${etiquetaRol(verificador)}.`,
+    '',
+    'Prompt del primer turno del implementador:',
+    promptImplementador,
+  ].join('\n');
+
+  const foto = {
+    version: 1,
+    evento: 'revision-previa',
+    bloque,
+    turno: null,
+    llamadas: [],
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  fs.copyFileSync(rutaInstruccion, path.join(fotoDir, 'instruccion.md'));
+  fs.copyFileSync(rutaCriterios, path.join(fotoDir, 'criterios.md'));
+  fs.copyFileSync(rutaCiclo, path.join(fotoDir, 'ciclo.json'));
+
+  const parUsaAgy = implementador.motor === 'agy' || verificador.motor === 'agy';
+  if (parUsaAgy && ajustesAgy) {
+    fs.writeFileSync(path.join(fotoDir, 'agy-settings.json'), `${JSON.stringify(ajustesAgy, null, 2)}\n`, 'utf8');
+  }
+  return fotoDir;
+}
+
+/**
+ * Lanza al supervisor sobre una foto y devuelve su veredicto validado.
+ * `rutaPlantilla` permite probar con otra plantilla. No escribe ni borra nada
+ * y nunca lanza.
+ */
+export async function ejecutarSupervisor(opciones) {
+  try {
+    return await supervisarFoto(opciones);
+  } catch (err) {
+    return { ok: false, motivo: `error interno: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+function configuracionInvalida(requisito) {
+  return { ok: false, motivo: `configuracion: ${requisito}` };
+}
+
+async function supervisarFoto(opciones) {
+  if (!esObjetoPlano(opciones)) return configuracionInvalida('las opciones deben ser un objeto');
+  const { fotoDir, modelo, effort, timeoutMinutos = 10, env, rutaPlantilla = RUTA_PLANTILLA_SUPERVISOR } = opciones;
+  const lectura = validarFoto(fotoDir);
+  if (!lectura.ok) return { ok: false, motivo: lectura.motivo };
+  if (!esTextoNoVacio(modelo) || modelo.trim().length === 0) {
+    return configuracionInvalida('modelo debe ser texto no vacio');
+  }
+  if (effort !== undefined && (!esTextoNoVacio(effort) || effort.trim().length === 0)) {
+    return configuracionInvalida('effort debe ser texto no vacio');
+  }
+  if (!Number.isInteger(timeoutMinutos) || timeoutMinutos <= 0) {
+    return configuracionInvalida('timeoutMinutos debe ser un entero mayor que 0');
+  }
+  const { foto } = lectura;
+  const carpetaFoto = path.resolve(fotoDir);
+
+  let plantilla;
+  try {
+    plantilla = fs.readFileSync(rutaPlantilla, 'utf8');
+  } catch (err) {
+    return { ok: false, motivo: `plantilla: no se pudo leer ${rutaPlantilla} (${err.code ?? err.message})` };
+  }
+  const armado = armarPrompt(plantilla, {
+    evento: foto.evento,
+    fotoDir: carpetaFoto,
+    acciones: ACCIONES_POR_EVENTO[foto.evento],
+  });
+  if (!armado.ok) return { ok: false, motivo: armado.motivo };
+
+  const inicioMs = Date.now();
+  const esquemaLinea = JSON.stringify(JSON.parse(fs.readFileSync(RUTA_ESQUEMA_SUPERVISOR, 'utf8')));
+  const args = ['-p', armado.prompt, '--model', modelo];
+  if (effort) args.push('--effort', effort);
+  args.push(
+    '--strict-mcp-config',
+    '--tools',
+    HERRAMIENTAS_SUPERVISOR,
+    '--permission-mode',
+    'dontAsk',
+    '--output-format',
+    'json',
+    '--json-schema',
+    esquemaLinea,
+    '--append-system-prompt',
+    TEXTO_MODO_SUPERVISOR,
+  );
+
+  const proc = await ejecutarMotor({ motor: 'claude', args, cwd: carpetaFoto, timeoutMinutos, env });
+  const segundos = segundosDesde(inicioMs);
+  if (proc.spawnError) {
+    return { ok: false, motivo: `no se pudo ejecutar claude: ${proc.spawnError}`, consumo: null, segundos };
+  }
+  if (proc.timedOut) {
+    return { ok: false, motivo: 'el supervisor se paso del tiempo', consumo: null, segundos };
+  }
+
+  const crudo = parsearSalidaAgy(proc.stdout);
+  const normalizada = normalizarSalidaClaude(crudo);
+  const consumo = crudo
+    ? extraerConsumo({
+        turno: 'supervisor',
+        rol: { motor: 'claude', modelo, effort },
+        proc,
+        salidaCrudo: crudo,
+        salidaNormalizada: normalizada,
+        duracionMs: Date.now() - inicioMs,
+        costosPorSesion: new Map(),
+      })
+    : null;
+  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos });
+
+  if (proc.exitCode !== 0) return fallo(`claude salio con codigo ${proc.exitCode}`);
+  if (!crudo) return fallo('la salida del supervisor no es JSON');
+  if (crudo.is_error === true) return fallo('la salida del supervisor trae is_error');
+  if (!normalizada.structured_output) {
+    return fallo('la salida del supervisor no trae el veredicto estructurado');
+  }
+  const validacion = validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
+  if (!validacion.valido) return fallo(validacion.motivo);
+  return { ok: true, veredicto: validacion.veredicto, consumo, segundos };
+}
+
+// Lee `--modelo`, `--effort` y `--timeout` de `args`; devuelve null si falta
+// algo, sobra algo, una opcion se repite, el valor de `--modelo` o `--effort`
+// esta vacio (o solo tiene espacios) o empieza con `-`, o el timeout no es un
+// entero > 0 que quepa en un numero.
+export function leerArgumentosSupervisar(args) {
+  const opciones = { fotoDir: null, modelo: null, effort: undefined, timeoutMinutos: undefined };
+  const vistas = new Set();
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--modelo' || arg === '--effort' || arg === '--timeout') {
+      if (vistas.has(arg)) return null;
+      vistas.add(arg);
+      const valor = args[i + 1];
+      if (arg === '--timeout') {
+        if (!esTexto(valor) || !/^[1-9]\d*$/.test(valor)) return null;
+        if (!Number.isInteger(Number(valor))) return null;
+        opciones.timeoutMinutos = Number(valor);
+      } else {
+        if (!esTextoNoVacio(valor) || valor.trim().length === 0 || valor.startsWith('-')) return null;
+        if (arg === '--modelo') opciones.modelo = valor;
+        else opciones.effort = valor;
+      }
+      i += 1;
+    } else if (!esTextoNoVacio(arg) || arg.startsWith('-') || opciones.fotoDir !== null) {
+      return null;
+    } else {
+      opciones.fotoDir = arg;
+    }
+  }
+  if (opciones.fotoDir === null || opciones.modelo === null) return null;
+  return opciones;
+}
+
+/**
+ * Modo `--supervisar <fotoDir> --modelo <modelo> [--effort <effort>]
+ * [--timeout <minutos>]`: imprime el resultado de `ejecutarSupervisor` como JSON
+ * y sale con 0 si `ok` es true, 1 si es false y 2 si los argumentos no sirven.
+ */
+export async function mostrarSupervisor(args) {
+  const opciones = leerArgumentosSupervisar(args);
+  if (opciones === null) {
+    process.stderr.write(`${USO_SUPERVISAR}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const resultado = await ejecutarSupervisor(opciones);
+  process.stdout.write(`${JSON.stringify(resultado, null, 2)}\n`);
+  process.exitCode = resultado.ok ? 0 : 1;
+}

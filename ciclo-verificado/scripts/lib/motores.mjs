@@ -21,6 +21,9 @@ export function resolverComando(nombreEnv, comandoDefecto, args) {
     if (!fs.existsSync(ruta)) {
       return { ok: false, motivo: `${nombreEnv} apunta a un archivo inexistente: ${ruta}` };
     }
+    if (fs.statSync(ruta).isDirectory()) {
+      return { ok: false, motivo: `${nombreEnv} apunta a una carpeta, no a un archivo: ${ruta}` };
+    }
     if (esScript) return { ok: true, cmd: process.execPath, args: [ruta, ...args] };
     return { ok: true, cmd: ruta, args };
   }
@@ -73,13 +76,17 @@ export function contenidoConfigOpencode(bloqueDir) {
   });
 }
 
+// Resuelve el comando de un motor como lo hace al lanzar el turno, sin lanzar nada.
+export function resolverComandoMotor(motor, args) {
+  return motor === 'claude'
+    ? resolverComandoClaude(args)
+    : motor === 'opencode'
+      ? resolverComandoOpencode(args)
+      : resolverComandoAgy(args);
+}
+
 export function ejecutarMotor({ motor, args, cwd, timeoutMinutos, env }) {
-  const resuelto =
-    motor === 'claude'
-      ? resolverComandoClaude(args)
-      : motor === 'opencode'
-        ? resolverComandoOpencode(args)
-        : resolverComandoAgy(args);
+  const resuelto = resolverComandoMotor(motor, args);
   if (!resuelto.ok) {
     return Promise.resolve({
       spawnError: resuelto.motivo,

@@ -37,7 +37,10 @@ Anexos, que se leen solo cuando hacen falta:
   (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
 - Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
   fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
-  que sea un cambio trivial de una o dos líneas que hace Opus:
+  que hacerlo directamente le cueste a Opus menos que preparar el encargo y
+  lanzar el ciclo (se evalúa en cada caso, sin un número fijo de líneas).
+  El arreglo directo también lleva la prueba de regresión que propuso
+  `depurar`, y Opus comprueba que falla sin el arreglo. Como bloque:
   - el bloque escribe primero la prueba de regresión que propuso `depurar`,
     y su criterio es que falla sin el arreglo y pasa con él (se comprueba
     como el criterio de mutación de la sección 1, quitando el arreglo en vez
@@ -336,6 +339,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
 | `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
+| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en
@@ -459,9 +463,11 @@ si algo de otra tarea se cayó:
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
   quedar vivo un proceso del turno, pero no se cierra uno de otra tarea. En
-  Unix `inicioMs` sale de `etimes` en segundos, así que un PID reutilizado
-  dentro del mismo segundo todavía podría enlazar un proceso ajeno (límite
-  conocido, issue aparte).
+  Linux `inicioMs` sale de `/proc/<pid>/stat` y la hora de arranque sale de
+  `/proc/uptime`, con hasta 2 ticks de error (unos 20 ms con `CLK_TCK` 100)
+  y siempre en o después del nacimiento real. En macOS, sin `/proc`, sale de
+  `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
+  todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
 
 Según el estado:
 
@@ -487,6 +493,10 @@ Según el estado:
     El escalón siguiente al de NaN ya es de Claude Code, así que no pasa por
     el cupo: en `ciclo.json` va como par principal, sin `respaldo`. Los
     escalones con agy están en [referencia/agy.md](referencia/agy.md).
+  - `REVISION_PREVIA`: el supervisor encontró un error de armado del bloque
+    antes del primer turno. Leer la causa en el `motivo`, corregir
+    `ciclo.json`, `instruccion.md` o la lista de permisos (`permisosAgy`), y
+    relanzar.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
     avisar a Juan.
@@ -596,12 +606,16 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   el lector no modela: una `\` seguida de salto de línea, una redirección sin
   destino o desconocida, o una cadena interna con `\"`, `\'`, comentarios o
   heredocs. Es a propósito: da avisos de más en comandos raros pero legítimos,
-  y nunca uno de menos. `cmd /c` se sigue leyendo como la raíz
-  de `C:` igual que en `main` (issue #42), así que `cmd /c dir` da `fuera`.
+  y nunca uno de menos. Las opciones de `cmd` con una barra (`/c`, `/k`,
+  `/d`, `/q`...) se leen como la raíz de su unidad, y está bien: en Git Bash
+  `cmd /d /c dir` le llega a `cmd.exe` como `D:/ C:/ dir` (issue #42).
+  Escritas con `//` (`cmd //d //c dir`) llegan como opciones y no se
+  informan si son solo letras (`//e:on` sí se informa). Solo es un aviso
+  de más con `MSYS_NO_PATHCONV=1` o desde una terminal que no convierte
+  rutas, como PowerShell, y se acepta.
   Sigue sin analizarse `-EncodedCommand` de PowerShell, el código de un
-  intérprete (`node -e`, `python -c`), un script por archivo
-  (`bash script.sh`) y las opciones de `cmd` distintas de `/c` y `/k`
-  (issue #42). Ver [referencia/script.md](referencia/script.md).
+  intérprete (`node -e`, `python -c`) y un script por archivo
+  (`bash script.sh`). Ver [referencia/script.md](referencia/script.md).
 - Las skills propias están en un repositorio git en `~/.claude/skills`
   (`JuanFierro15/claude-skills`), que ignora las demás. Los cambios de texto
   de las skills los hace Opus directo, en una rama, con un commit por cambio.

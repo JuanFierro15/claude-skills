@@ -1,0 +1,1275 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  ACCIONES_POR_EVENTO,
+  ACCIONES_SUPERVISOR,
+  EVENTOS_SUPERVISOR,
+  TIPOS_CAUSA_SUPERVISOR,
+  ejecutarSupervisor,
+  leerArgumentosSupervisar,
+  validarFoto,
+  validarVeredictoSupervisor,
+} from './ciclo.mjs';
+
+const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
+const RUTA_CICLO = path.join(DIR_SCRIPTS, 'ciclo.mjs');
+const RUTA_CLAUDE_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'claude-falso.mjs');
+const RUTA_ESQUEMA = path.join(DIR_SCRIPTS, '..', 'esquemas', 'supervisor.json');
+
+function crearRaiz(t) {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-supervisor-'));
+  t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+  return raiz;
+}
+
+function escribirFoto(dir, foto) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+}
+
+function turnoBase() {
+  return {
+    rol: 'verificador',
+    motor: 'claude',
+    modelo: 'sonnet',
+    ronda: 0,
+    minutosTranscurridos: 80,
+    timeoutMinutos: 100,
+    extensiones: 0,
+  };
+}
+
+function fotoBase(evento = 'tiempo') {
+  const foto = {
+    version: 1,
+    evento,
+    bloque: 'B4.1-sintaxis-rara',
+    turno: turnoBase(),
+    detalleEvento: 'el turno llego al 80 % de timeoutMinutos',
+    llamadas: [
+      { herramienta: 'bash', detalle: 'node --test ciclo-verificado/scripts/ciclo.test.mjs' },
+      { herramienta: 'read', detalle: 'C:/repo/x.mjs', negado: true },
+    ],
+    revisionAnterior: null,
+  };
+  if (evento === 'revision-previa') delete foto.turno;
+  return foto;
+}
+
+function conFoto(raiz, foto, nombre = 'foto') {
+  const dir = path.join(raiz, nombre);
+  escribirFoto(dir, foto);
+  return dir;
+}
+
+// Un veredicto valido para cada accion, sin ayuda de las constantes del producto.
+function veredictoValido(accion) {
+  const base = { causa: 'una causa', evidencia: ['llamadas[0]'] };
+  switch (accion) {
+    case 'continuar':
+    case 'extender':
+      return { accion, tipoCausa: 'ninguna', ...base };
+    case 'cancelar':
+      return { accion, tipoCausa: 'contenido', ...base };
+    case 'avisar':
+      return { accion, tipoCausa: 'orquestador', ...base };
+    default:
+      return { accion, tipoCausa: 'infraestructura', ...base };
+  }
+}
+
+// Tabla escrita a mano, independiente de las constantes del producto.
+const TABLA = {
+  'revision-previa': ['continuar', 'avisar'],
+  tiempo: ['extender', 'cancelar', 'relanzar', 'avisar'],
+  negacion: ['relanzar', 'cancelar', 'avisar'],
+  'veredicto-invalido': ['relanzar', 'avisar'],
+};
+
+const TODAS_LAS_ACCIONES = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar'];
+
+function conEntorno(t, variables) {
+  const previo = {};
+  for (const [nombre, valor] of Object.entries(variables)) {
+    previo[nombre] = process.env[nombre];
+    if (valor === undefined) delete process.env[nombre];
+    else process.env[nombre] = valor;
+  }
+  t.after(() => {
+    for (const [nombre, valor] of Object.entries(previo)) {
+      if (valor === undefined) delete process.env[nombre];
+      else process.env[nombre] = valor;
+    }
+  });
+}
+
+function crearEscenario(raiz, pasos, nombre = 'escenario.json') {
+  const ruta = path.join(raiz, nombre);
+  fs.writeFileSync(ruta, JSON.stringify(pasos), 'utf8');
+  return ruta;
+}
+
+function leerLlamadas(escenario) {
+  const ruta = `${escenario}.llamadas.jsonl`;
+  if (!fs.existsSync(ruta)) return [];
+  return fs
+    .readFileSync(ruta, 'utf8')
+    .split('\n')
+    .filter((linea) => linea.length > 0)
+    .map((linea) => JSON.parse(linea));
+}
+
+function salidaClaude(structured, extra = {}) {
+  return {
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '',
+    session_id: 'sesion-supervisor',
+    structured_output: structured,
+    usage: { input_tokens: 10, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 5 },
+    total_cost_usd: 0.01,
+    ...extra,
+  };
+}
+
+let contadorEscenarios = 0;
+
+function prepararMotor(t, raiz, pasos) {
+  contadorEscenarios += 1;
+  const escenario = crearEscenario(raiz, pasos, `escenario-${contadorEscenarios}.json`);
+  conEntorno(t, {
+    CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+    CLAUDE_FALSO_ESCENARIO: escenario,
+    CICLO_TIMEOUT_AGY_MS: undefined,
+  });
+  return escenario;
+}
+
+function valorDe(argv, opcion) {
+  const i = argv.indexOf(opcion);
+  assert.notEqual(i, -1, `falta ${opcion} en ${JSON.stringify(argv)}`);
+  return argv[i + 1];
+}
+
+function instantanea(dir) {
+  const resultado = {};
+  for (const nombre of fs.readdirSync(dir).sort()) {
+    resultado[nombre] = fs.readFileSync(path.join(dir, nombre), 'utf8');
+  }
+  return resultado;
+}
+
+function rutaReal(ruta) {
+  return fs.realpathSync.native(ruta).toLowerCase();
+}
+
+// ---------------------------------------------------------------- validarFoto
+
+test('C1: validarFoto acepta una foto valida de cada evento, con y sin llamadas y revisionAnterior', (t) => {
+  const raiz = crearRaiz(t);
+  const revision = { hora: '2026-12-15T10:00:00Z', accion: 'extender', causa: 'avanza' };
+  let n = 0;
+  for (const evento of ['negacion', 'tiempo', 'veredicto-invalido']) {
+    for (const llamadas of [[], fotoBase().llamadas]) {
+      for (const revisionAnterior of [null, revision, undefined]) {
+        const foto = { ...fotoBase(evento), llamadas, revisionAnterior };
+        const dir = conFoto(raiz, foto, `f${n}`);
+        n += 1;
+        const res = validarFoto(dir);
+        assert.equal(res.ok, true, `${evento}: ${res.motivo}`);
+        assert.equal(res.foto.evento, evento);
+        assert.deepEqual(res.foto.llamadas, llamadas);
+      }
+    }
+  }
+  const sinTurno = fotoBase('revision-previa');
+  assert.equal(sinTurno.turno, undefined);
+  assert.equal(validarFoto(conFoto(raiz, sinTurno, 'sin-turno')).ok, true);
+  const turnoNulo = { ...fotoBase('revision-previa'), turno: null };
+  assert.equal(validarFoto(conFoto(raiz, turnoNulo, 'turno-nulo')).ok, true);
+  const conRevision = { ...fotoBase('revision-previa'), revisionAnterior: revision };
+  assert.equal(validarFoto(conFoto(raiz, conRevision, 'con-revision')).ok, true);
+});
+
+test('C1: validarFoto acepta el rol implementador, negado false y foto.json con BOM', (t) => {
+  const raiz = crearRaiz(t);
+  const foto = fotoBase('negacion');
+  foto.turno.rol = 'implementador';
+  foto.llamadas = [{ herramienta: 'bash', detalle: 'ls', negado: false }];
+  assert.equal(validarFoto(conFoto(raiz, foto, 'a')).ok, true);
+  const dirBom = conFoto(raiz, fotoBase(), 'b');
+  const rutaFoto = path.join(dirBom, 'foto.json');
+  fs.writeFileSync(rutaFoto, `\uFEFF${fs.readFileSync(rutaFoto, 'utf8')}`, 'utf8');
+  assert.equal(validarFoto(dirBom).ok, true);
+});
+
+test('C2: validarFoto rechaza una carpeta sin foto.json, o sin leer, sin lanzar', (t) => {
+  const raiz = crearRaiz(t);
+  const vacia = path.join(raiz, 'vacia');
+  fs.mkdirSync(vacia);
+  const sinFoto = validarFoto(vacia);
+  assert.equal(sinFoto.ok, false);
+  assert.match(sinFoto.motivo, /^foto invalida: no se pudo leer foto\.json/);
+
+  const comoCarpeta = path.join(raiz, 'foto-carpeta');
+  fs.mkdirSync(path.join(comoCarpeta, 'foto.json'), { recursive: true });
+  assert.match(validarFoto(comoCarpeta).motivo, /^foto invalida: no se pudo leer foto\.json/);
+
+  for (const invalido of [undefined, null, '', 42, {}]) {
+    const res = validarFoto(invalido);
+    assert.equal(res.ok, false);
+    assert.match(res.motivo, /^foto invalida: fotoDir debe ser texto no vacio$/);
+  }
+});
+
+test('C2: validarFoto rechaza foto.json que no es JSON o no es un objeto', (t) => {
+  const raiz = crearRaiz(t);
+  const dir = path.join(raiz, 'f');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'foto.json'), '{ no es json', 'utf8');
+  assert.equal(validarFoto(dir).motivo, 'foto invalida: foto.json no es JSON');
+  for (const contenido of ['[]', '"texto"', '7', 'null', 'true']) {
+    fs.writeFileSync(path.join(dir, 'foto.json'), contenido, 'utf8');
+    const res = validarFoto(dir);
+    assert.equal(res.ok, false, contenido);
+    assert.equal(res.motivo, 'foto invalida: foto.json debe ser un objeto', contenido);
+  }
+});
+
+const CASOS_FOTO_INVALIDA = [
+  ['version 2', 'tiempo', (f) => { f.version = 2; }, 'foto invalida: version debe ser 1'],
+  ['version como texto', 'tiempo', (f) => { f.version = '1'; }, 'foto invalida: version debe ser 1'],
+  ['version ausente', 'tiempo', (f) => { delete f.version; }, 'foto invalida: version debe ser 1'],
+  ['evento desconocido', 'tiempo', (f) => { f.evento = 'otro'; }, 'foto invalida: evento'],
+  ['evento ausente', 'tiempo', (f) => { delete f.evento; }, 'foto invalida: evento'],
+  ['bloque numerico', 'tiempo', (f) => { f.bloque = 7; }, 'foto invalida: bloque debe ser texto'],
+  ['bloque ausente', 'tiempo', (f) => { delete f.bloque; }, 'foto invalida: bloque debe ser texto'],
+  ['detalleEvento numerico', 'tiempo', (f) => { f.detalleEvento = 7; }, 'foto invalida: detalleEvento debe ser texto'],
+  ['detalleEvento ausente', 'tiempo', (f) => { delete f.detalleEvento; }, 'foto invalida: detalleEvento debe ser texto'],
+  ['turno ausente en tiempo', 'tiempo', (f) => { delete f.turno; }, 'foto invalida: turno debe ser un objeto'],
+  ['turno nulo en tiempo', 'tiempo', (f) => { f.turno = null; }, 'foto invalida: turno debe ser un objeto'],
+  ['turno ausente en negacion', 'negacion', (f) => { delete f.turno; }, 'foto invalida: turno debe ser un objeto'],
+  ['turno nulo en veredicto-invalido', 'veredicto-invalido', (f) => { f.turno = null; }, 'foto invalida: turno debe ser un objeto'],
+  ['turno texto', 'tiempo', (f) => { f.turno = 'x'; }, 'foto invalida: turno debe ser un objeto'],
+  ['turno arreglo', 'tiempo', (f) => { f.turno = []; }, 'foto invalida: turno debe ser un objeto'],
+  ['turno mal armado en revision-previa', 'revision-previa', (f) => { f.turno = { rol: 'otro' }; }, 'foto invalida: turno.rol'],
+  ['rol desconocido', 'tiempo', (f) => { f.turno.rol = 'supervisor'; }, 'foto invalida: turno.rol debe ser implementador o verificador'],
+  ['rol ausente', 'tiempo', (f) => { delete f.turno.rol; }, 'foto invalida: turno.rol'],
+  ['motor numerico', 'tiempo', (f) => { f.turno.motor = 1; }, 'foto invalida: turno.motor debe ser texto'],
+  ['motor ausente', 'tiempo', (f) => { delete f.turno.motor; }, 'foto invalida: turno.motor debe ser texto'],
+  ['modelo numerico', 'tiempo', (f) => { f.turno.modelo = 1; }, 'foto invalida: turno.modelo debe ser texto'],
+  ['modelo ausente', 'tiempo', (f) => { delete f.turno.modelo; }, 'foto invalida: turno.modelo debe ser texto'],
+  ['llamadas texto', 'tiempo', (f) => { f.llamadas = 'x'; }, 'foto invalida: llamadas debe ser un arreglo'],
+  ['llamadas objeto', 'tiempo', (f) => { f.llamadas = {}; }, 'foto invalida: llamadas debe ser un arreglo'],
+  ['llamadas ausente', 'tiempo', (f) => { delete f.llamadas; }, 'foto invalida: llamadas debe ser un arreglo'],
+  ['llamada que no es objeto', 'tiempo', (f) => { f.llamadas = ['x']; }, 'foto invalida: llamadas[0] debe ser un objeto'],
+  ['llamada nula', 'tiempo', (f) => { f.llamadas = [null]; }, 'foto invalida: llamadas[0] debe ser un objeto'],
+  ['primera llamada sin herramienta', 'tiempo', (f) => { f.llamadas = [{ detalle: 'x' }]; }, 'foto invalida: llamadas[0].herramienta debe ser texto'],
+  ['herramienta numerica', 'tiempo', (f) => { f.llamadas = [{ herramienta: 1, detalle: 'x' }]; }, 'foto invalida: llamadas[0].herramienta debe ser texto'],
+  ['primera llamada sin detalle', 'tiempo', (f) => { f.llamadas = [{ herramienta: 'bash' }]; }, 'foto invalida: llamadas[0].detalle debe ser texto'],
+  ['segunda llamada sin herramienta', 'tiempo', (f) => { f.llamadas.push({ detalle: 'x' }); f.llamadas.push({ herramienta: 'a', detalle: 'b' }); }, 'foto invalida: llamadas[2].herramienta debe ser texto'],
+  ['segunda llamada sin detalle', 'tiempo', (f) => { f.llamadas = [f.llamadas[0], { herramienta: 'bash' }]; }, 'foto invalida: llamadas[1].detalle debe ser texto'],
+  ['ultima llamada con negado como texto', 'tiempo', (f) => { f.llamadas[1].negado = 'si'; }, 'foto invalida: llamadas[1].negado debe ser booleano'],
+  ['primera llamada con negado numerico', 'tiempo', (f) => { f.llamadas[0].negado = 1; }, 'foto invalida: llamadas[0].negado debe ser booleano'],
+  ['negado nulo', 'tiempo', (f) => { f.llamadas[0].negado = null; }, 'foto invalida: llamadas[0].negado debe ser booleano'],
+  ['revisionAnterior texto', 'tiempo', (f) => { f.revisionAnterior = 'x'; }, 'foto invalida: revisionAnterior debe ser null o un objeto'],
+  ['revisionAnterior sin hora', 'tiempo', (f) => { f.revisionAnterior = { accion: 'a', causa: 'c' }; }, 'foto invalida: revisionAnterior.hora debe ser texto'],
+  ['revisionAnterior sin accion', 'tiempo', (f) => { f.revisionAnterior = { hora: 'h', causa: 'c' }; }, 'foto invalida: revisionAnterior.accion debe ser texto'],
+  ['revisionAnterior sin causa', 'tiempo', (f) => { f.revisionAnterior = { hora: 'h', accion: 'a' }; }, 'foto invalida: revisionAnterior.causa debe ser texto'],
+  ['revisionAnterior con hora numerica', 'tiempo', (f) => { f.revisionAnterior = { hora: 5, accion: 'a', causa: 'c' }; }, 'foto invalida: revisionAnterior.hora debe ser texto'],
+];
+
+for (const campo of ['ronda', 'minutosTranscurridos', 'timeoutMinutos', 'extensiones']) {
+  const esperado = `foto invalida: turno.${campo} debe ser un entero >= 0`;
+  CASOS_FOTO_INVALIDA.push(
+    [`${campo} ausente`, 'tiempo', (f) => { delete f.turno[campo]; }, esperado],
+    [`${campo} negativo`, 'tiempo', (f) => { f.turno[campo] = -1; }, esperado],
+    [`${campo} decimal`, 'tiempo', (f) => { f.turno[campo] = 1.5; }, esperado],
+    [`${campo} como texto`, 'tiempo', (f) => { f.turno[campo] = '3'; }, esperado],
+    [`${campo} nulo`, 'tiempo', (f) => { f.turno[campo] = null; }, esperado],
+  );
+}
+
+for (const [nombre, evento, mutar, esperado] of CASOS_FOTO_INVALIDA) {
+  test(`C2: validarFoto rechaza ${nombre}`, (t) => {
+    const raiz = crearRaiz(t);
+    const foto = fotoBase(evento);
+    mutar(foto);
+    const res = validarFoto(conFoto(raiz, foto));
+    assert.equal(res.ok, false);
+    assert.ok(res.motivo.startsWith(esperado), `motivo: ${res.motivo}`);
+  });
+}
+
+test('C2: validarFoto acepta el entero cero en los cuatro campos numericos del turno', (t) => {
+  const raiz = crearRaiz(t);
+  const foto = fotoBase();
+  foto.turno = { ...turnoBase(), ronda: 0, minutosTranscurridos: 0, timeoutMinutos: 0, extensiones: 0 };
+  assert.equal(validarFoto(conFoto(raiz, foto)).ok, true);
+});
+
+// -------------------------------------------------- validarVeredictoSupervisor
+
+test('C3: validarVeredictoSupervisor acepta exactamente la tabla de 4 eventos x 5 acciones', () => {
+  for (const evento of Object.keys(TABLA)) {
+    for (const accion of TODAS_LAS_ACCIONES) {
+      const veredicto = veredictoValido(accion);
+      const res = validarVeredictoSupervisor(veredicto, evento);
+      if (TABLA[evento].includes(accion)) {
+        assert.equal(res.valido, true, `${evento} + ${accion}: ${res.motivo}`);
+        assert.deepEqual(res.veredicto, veredicto);
+      } else {
+        assert.equal(res.valido, false, `${evento} + ${accion} debia rechazarse`);
+        assert.ok(res.motivo.includes(accion) && res.motivo.includes(evento), res.motivo);
+      }
+    }
+  }
+});
+
+test('C3: validarVeredictoSupervisor rechaza un evento desconocido', () => {
+  for (const evento of ['otro', '', undefined, null, 'constructor', '__proto__', 'toString']) {
+    const res = validarVeredictoSupervisor(veredictoValido('avisar'), evento);
+    assert.equal(res.valido, false, String(evento));
+    assert.match(res.motivo, /evento desconocido/);
+  }
+});
+
+test('C3: validarVeredictoSupervisor rechaza lo que no es un objeto', () => {
+  for (const crudo of [null, undefined, 'avisar', 5, [], [veredictoValido('avisar')]]) {
+    const res = validarVeredictoSupervisor(crudo, 'tiempo');
+    assert.equal(res.valido, false);
+    assert.equal(res.motivo, 'veredicto invalido: debe ser un objeto');
+  }
+});
+
+test('C3: validarVeredictoSupervisor rechaza campos de mas', () => {
+  const res = validarVeredictoSupervisor({ ...veredictoValido('avisar'), extra: 1 }, 'tiempo');
+  assert.equal(res.valido, false);
+  assert.equal(res.motivo, 'veredicto invalido: campo no permitido: extra');
+});
+
+test('C3: validarVeredictoSupervisor rechaza accion y tipoCausa fuera de los enum', () => {
+  for (const accion of ['reiniciar', '', undefined, 3, null]) {
+    const res = validarVeredictoSupervisor({ ...veredictoValido('avisar'), accion }, 'tiempo');
+    assert.equal(res.valido, false);
+    assert.match(res.motivo, /^veredicto invalido: accion debe ser una de /);
+  }
+  for (const tipoCausa of ['humano', '', undefined, 3, null]) {
+    const res = validarVeredictoSupervisor({ ...veredictoValido('avisar'), tipoCausa }, 'tiempo');
+    assert.equal(res.valido, false);
+    assert.match(res.motivo, /^veredicto invalido: tipoCausa debe ser uno de /);
+  }
+});
+
+test('C3: validarVeredictoSupervisor rechaza causa vacia, ausente o que no es texto', () => {
+  for (const causa of ['', undefined, 3, null, ['x']]) {
+    const res = validarVeredictoSupervisor({ ...veredictoValido('avisar'), causa }, 'tiempo');
+    assert.equal(res.valido, false);
+    assert.equal(res.motivo, 'veredicto invalido: causa debe ser texto no vacio');
+  }
+});
+
+test('C3: validarVeredictoSupervisor rechaza evidencia vacia, ausente o con elementos que no son texto', () => {
+  for (const evidencia of [[], undefined, 'texto', {}, null]) {
+    const res = validarVeredictoSupervisor({ ...veredictoValido('avisar'), evidencia }, 'tiempo');
+    assert.equal(res.valido, false);
+    assert.equal(res.motivo, 'veredicto invalido: evidencia debe ser un arreglo con al menos un texto');
+  }
+  const casos = [
+    [[''], 0],
+    [[5], 0],
+    [[null], 0],
+    [['ok', ''], 1],
+    [['ok', 'ok', 7], 2],
+  ];
+  for (const [evidencia, indice] of casos) {
+    const res = validarVeredictoSupervisor({ ...veredictoValido('avisar'), evidencia }, 'tiempo');
+    assert.equal(res.valido, false);
+    assert.equal(res.motivo, `veredicto invalido: evidencia[${indice}] debe ser texto no vacio`);
+  }
+  assert.equal(
+    validarVeredictoSupervisor({ ...veredictoValido('avisar'), evidencia: ['a', 'b', 'c'] }, 'tiempo').valido,
+    true,
+  );
+});
+
+test('C3: validarVeredictoSupervisor rechaza un mensajeAgente que no es texto no vacio', () => {
+  for (const mensajeAgente of ['', 5, null, ['x']]) {
+    const veredicto = { ...veredictoValido('relanzar'), tipoCausa: 'agente', mensajeAgente };
+    const res = validarVeredictoSupervisor(veredicto, 'tiempo');
+    assert.equal(res.valido, false);
+    assert.equal(res.motivo, 'veredicto invalido: mensajeAgente debe ser texto no vacio');
+  }
+});
+
+test('C3: continuar y extender exigen tipoCausa ninguna', () => {
+  const casos = [['continuar', 'revision-previa'], ['extender', 'tiempo']];
+  for (const [accion, evento] of casos) {
+    for (const tipoCausa of TIPOS_CAUSA_SUPERVISOR.filter((tipo) => tipo !== 'ninguna')) {
+      const res = validarVeredictoSupervisor({ ...veredictoValido(accion), tipoCausa }, evento);
+      assert.equal(res.valido, false, `${accion} + ${tipoCausa}`);
+      assert.equal(res.motivo, `veredicto invalido: ${accion} exige tipoCausa ninguna`);
+    }
+  }
+});
+
+test('C3: avisar y cancelar exigen un tipoCausa distinto de ninguna y aceptan los otros cuatro', () => {
+  const casos = [['avisar', 'tiempo'], ['cancelar', 'tiempo']];
+  for (const [accion, evento] of casos) {
+    const res = validarVeredictoSupervisor({ ...veredictoValido(accion), tipoCausa: 'ninguna' }, evento);
+    assert.equal(res.valido, false, accion);
+    assert.equal(res.motivo, `veredicto invalido: ${accion} exige un tipoCausa distinto de ninguna`);
+    for (const tipoCausa of ['infraestructura', 'agente', 'orquestador', 'contenido']) {
+      const ok = validarVeredictoSupervisor({ ...veredictoValido(accion), tipoCausa }, evento);
+      assert.equal(ok.valido, true, `${accion} + ${tipoCausa}: ${ok.motivo}`);
+    }
+  }
+});
+
+test('C3: relanzar exige tipoCausa infraestructura o agente', () => {
+  for (const tipoCausa of ['contenido', 'orquestador', 'ninguna']) {
+    const res = validarVeredictoSupervisor({ ...veredictoValido('relanzar'), tipoCausa }, 'tiempo');
+    assert.equal(res.valido, false, tipoCausa);
+    assert.equal(res.motivo, 'veredicto invalido: relanzar exige tipoCausa infraestructura o agente');
+  }
+});
+
+test('C3: mensajeAgente es obligatorio con relanzar + agente y esta prohibido en cualquier otro caso', () => {
+  const sinMensaje = { ...veredictoValido('relanzar'), tipoCausa: 'agente' };
+  const faltante = validarVeredictoSupervisor(sinMensaje, 'negacion');
+  assert.equal(faltante.valido, false);
+  assert.equal(faltante.motivo, 'veredicto invalido: relanzar con tipoCausa agente exige mensajeAgente');
+  const conMensaje = { ...sinMensaje, mensajeAgente: 'usa una ruta dentro del repositorio' };
+  assert.equal(validarVeredictoSupervisor(conMensaje, 'negacion').valido, true);
+
+  for (const accion of TODAS_LAS_ACCIONES) {
+    for (const evento of Object.keys(TABLA)) {
+      if (!TABLA[evento].includes(accion)) continue;
+      const base = veredictoValido(accion);
+      if (accion === 'relanzar') {
+        // relanzar + infraestructura no lleva mensaje.
+        const prohibido = validarVeredictoSupervisor({ ...base, mensajeAgente: 'x' }, evento);
+        assert.equal(prohibido.valido, false, `${evento} + relanzar + infraestructura`);
+        assert.equal(prohibido.motivo, 'veredicto invalido: mensajeAgente solo va con relanzar y tipoCausa agente');
+      } else {
+        const prohibido = validarVeredictoSupervisor({ ...base, mensajeAgente: 'x' }, evento);
+        assert.equal(prohibido.valido, false, `${evento} + ${accion}`);
+        assert.equal(prohibido.motivo, 'veredicto invalido: mensajeAgente solo va con relanzar y tipoCausa agente');
+      }
+    }
+  }
+});
+
+test('C3: relanzar con agente y mensajeAgente vale en los tres eventos que permiten relanzar', () => {
+  for (const evento of ['tiempo', 'negacion', 'veredicto-invalido']) {
+    const veredicto = { ...veredictoValido('relanzar'), tipoCausa: 'agente', mensajeAgente: 'corrige la ruta' };
+    assert.equal(validarVeredictoSupervisor(veredicto, evento).valido, true, evento);
+  }
+});
+
+// ------------------------------------------------------------------- esquema
+
+test('C4: esquemas/supervisor.json es JSON valido, sin campos extra, y sus enum son las constantes', () => {
+  const esquema = JSON.parse(fs.readFileSync(RUTA_ESQUEMA, 'utf8'));
+  assert.equal(esquema.type, 'object');
+  assert.equal(esquema.additionalProperties, false);
+  assert.deepEqual(esquema.properties.accion.enum, ACCIONES_SUPERVISOR);
+  assert.deepEqual(esquema.properties.tipoCausa.enum, TIPOS_CAUSA_SUPERVISOR);
+  assert.deepEqual(esquema.properties.accion.enum, TODAS_LAS_ACCIONES);
+  assert.deepEqual(esquema.properties.tipoCausa.enum, [
+    'infraestructura',
+    'agente',
+    'orquestador',
+    'contenido',
+    'ninguna',
+  ]);
+  assert.deepEqual(esquema.required, ['accion', 'tipoCausa', 'causa', 'evidencia']);
+  assert.deepEqual(Object.keys(esquema.properties).sort(), [
+    'accion',
+    'causa',
+    'evidencia',
+    'mensajeAgente',
+    'tipoCausa',
+  ]);
+  assert.equal(esquema.properties.evidencia.minItems, 1);
+});
+
+test('C4: la tabla y los eventos exportados son los de la tarea', () => {
+  assert.deepEqual(ACCIONES_POR_EVENTO, TABLA);
+  assert.deepEqual([...EVENTOS_SUPERVISOR].sort(), Object.keys(TABLA).sort());
+});
+
+// ------------------------------------------------------- ejecutarSupervisor
+
+test('C5: ejecutarSupervisor devuelve el veredicto, el consumo y los segundos, y lanza claude solo con lectura', async (t) => {
+  const raiz = crearRaiz(t);
+  const veredicto = veredictoValido('extender');
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredicto) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  fs.writeFileSync(path.join(fotoDir, 'criterios.md'), '- C1: algo\n', 'utf8');
+  const antes = instantanea(fotoDir);
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'sonnet-falso' });
+
+  assert.equal(res.ok, true, res.motivo);
+  assert.deepEqual(res.veredicto, veredicto);
+  assert.equal(typeof res.segundos, 'number');
+  assert.ok(res.segundos >= 0);
+  assert.deepEqual(
+    { ...res.consumo, duracionSegundos: undefined },
+    {
+      turno: 'supervisor',
+      motor: 'claude',
+      modelo: 'sonnet-falso',
+      effort: null,
+      estado: 'SUCCESS',
+      tokensEntrada: 12,
+      tokensCache: 3,
+      tokensSalida: 5,
+      costoUsd: 0.01,
+      duracionSegundos: undefined,
+      accionesNegadas: null,
+    },
+  );
+  assert.equal(typeof res.consumo.duracionSegundos, 'number');
+
+  const llamadas = leerLlamadas(escenario);
+  assert.equal(llamadas.length, 1);
+  const { argv, cwd } = llamadas[0];
+  assert.equal(rutaReal(cwd), rutaReal(fotoDir));
+  assert.equal(argv[0], '-p');
+  assert.equal(valorDe(argv, '--model'), 'sonnet-falso');
+  assert.equal(valorDe(argv, '--tools'), 'Read,Glob,Grep');
+  assert.ok(argv.includes('--strict-mcp-config'));
+  assert.equal(valorDe(argv, '--permission-mode'), 'dontAsk');
+  assert.equal(valorDe(argv, '--output-format'), 'json');
+  const esquemaLinea = valorDe(argv, '--json-schema');
+  assert.ok(!esquemaLinea.includes('\n'));
+  assert.deepEqual(JSON.parse(esquemaLinea), JSON.parse(fs.readFileSync(RUTA_ESQUEMA, 'utf8')));
+  const modoSupervisor = valorDe(argv, '--append-system-prompt');
+  assert.match(modoSupervisor, /supervisor/);
+  assert.ok(!argv.includes('--effort'));
+  for (const prohibido of ['--resume', '--dangerously-skip-permissions', '--add-dir', '--mcp-config']) {
+    assert.ok(!argv.includes(prohibido), prohibido);
+  }
+  for (const herramienta of ['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebSearch', 'Task']) {
+    assert.ok(!valorDe(argv, '--tools').includes(herramienta), herramienta);
+  }
+
+  assert.deepEqual(instantanea(fotoDir), antes);
+});
+
+test('C5: --effort aparece solo cuando se pasa', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [
+    { salida: salidaClaude(veredictoValido('extender')) },
+    { salida: salidaClaude(veredictoValido('extender')) },
+  ]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+
+  const sin = await ejecutarSupervisor({ fotoDir, modelo: 'm1' });
+  const con = await ejecutarSupervisor({ fotoDir, modelo: 'm2', effort: 'high' });
+
+  assert.equal(sin.ok, true, sin.motivo);
+  assert.equal(con.ok, true, con.motivo);
+  const [primera, segunda] = leerLlamadas(escenario);
+  assert.ok(!primera.argv.includes('--effort'));
+  assert.equal(valorDe(segunda.argv, '--effort'), 'high');
+  assert.equal(valorDe(segunda.argv, '--model'), 'm2');
+  assert.equal(con.consumo.effort, 'high');
+  assert.equal(con.consumo.modelo, 'm2');
+});
+
+test('C5: el parametro env llega al motor y no se mezcla con el entorno del proceso', async (t) => {
+  const raiz = crearRaiz(t);
+  const señuelo = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('avisar')) }], 'senuelo.json');
+  const real = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('extender')) }], 'real.json');
+  conEntorno(t, { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: señuelo, CICLO_TIMEOUT_AGY_MS: undefined });
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+
+  const res = await ejecutarSupervisor({
+    fotoDir,
+    modelo: 'm',
+    env: { ...process.env, CLAUDE_FALSO_ESCENARIO: real },
+  });
+
+  assert.equal(res.ok, true, res.motivo);
+  assert.equal(res.veredicto.accion, 'extender');
+  assert.equal(leerLlamadas(real).length, 1);
+  assert.equal(leerLlamadas(señuelo).length, 0);
+});
+
+test('C6: el prompt trae el evento, la ruta absoluta de la foto y solo las acciones del evento', async (t) => {
+  const raiz = crearRaiz(t);
+  const casos = [
+    ['revision-previa', 'continuar, avisar', 'avisar'],
+    ['tiempo', 'extender, cancelar, relanzar, avisar', 'extender'],
+    ['negacion', 'relanzar, cancelar, avisar', 'avisar'],
+    ['veredicto-invalido', 'relanzar, avisar', 'avisar'],
+  ];
+  for (const [evento, acciones, accionDelVeredicto] of casos) {
+    const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido(accionDelVeredicto)) }]);
+    const fotoDir = conFoto(raiz, fotoBase(evento), `foto-${evento}`);
+
+    const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+
+    assert.equal(res.ok, true, `${evento}: ${res.motivo}`);
+    const prompt = valorDe(leerLlamadas(escenario)[0].argv, '-p');
+    assert.ok(prompt.includes(`\`${evento}\``), `${evento}: falta el evento`);
+    assert.ok(prompt.includes(path.resolve(fotoDir)), `${evento}: falta la ruta absoluta`);
+    assert.ok(path.isAbsolute(path.resolve(fotoDir)));
+    assert.ok(prompt.includes(`de estas: ${acciones}.`), `${evento}: faltan las acciones ${acciones}`);
+    assert.ok(!prompt.includes('{{'), `${evento}: quedo un marcador`);
+    assert.ok(!prompt.includes('}}'), `${evento}: quedo un marcador`);
+  }
+});
+
+test('C6: con revision-previa las acciones permitidas son solo continuar y avisar', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('revision-previa'));
+  await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+  const prompt = valorDe(leerLlamadas(escenario)[0].argv, '-p');
+  const linea = prompt.split('\n').find((l) => l.includes('de estas:'));
+  assert.ok(linea.includes('de estas: continuar, avisar.'), linea);
+  for (const otra of ['extender', 'cancelar', 'relanzar']) {
+    assert.ok(!linea.includes(otra), `${otra} en ${linea}`);
+  }
+});
+
+test('C6: una plantilla con un marcador desconocido da ok false con motivo plantilla: y no lanza el motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const rutaPlantilla = path.join(raiz, 'plantilla.md');
+  fs.writeFileSync(rutaPlantilla, '{{EVENTO}} {{FOTO}} {{ACCIONES}} {{OTRO}}\n', 'utf8');
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.motivo, 'plantilla: marcador sin reemplazar {{OTRO}}');
+  assert.equal(leerLlamadas(escenario).length, 0);
+  assert.equal(fs.existsSync(`${escenario}.llamadas.jsonl`), false);
+});
+
+test('C6: una plantilla con llaves dobles sueltas tambien se rechaza y una completa se arma entera', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const rutaPlantilla = path.join(raiz, 'plantilla.md');
+
+  fs.writeFileSync(rutaPlantilla, '{{EVENTO}} {{ sin cerrar\n', 'utf8');
+  const suelta = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+  assert.equal(suelta.ok, false);
+  assert.equal(suelta.motivo, 'plantilla: marcador sin reemplazar {{');
+  assert.equal(leerLlamadas(escenario).length, 0);
+
+  fs.writeFileSync(rutaPlantilla, '{{EVENTO}} {{\nOTRO}}\n', 'utf8');
+  const partido = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+  assert.equal(partido.ok, false);
+  assert.equal(partido.motivo, 'plantilla: marcador sin reemplazar {{\nOTRO}}');
+  assert.equal(leerLlamadas(escenario).length, 0);
+
+  // Llaves dentro del marcador: el nombre no puede contener `{` ni `}`.
+  const casosLlaves = [
+    ['{{EVENTO}} {{A{{B}}\n', '{{B}}'],
+    ['{{EVENTO}} {{A}}B}}\n', '{{A}}'],
+  ];
+  for (const [texto, marcador] of casosLlaves) {
+    fs.writeFileSync(rutaPlantilla, texto, 'utf8');
+    const conLlaves = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+    assert.equal(conLlaves.ok, false, texto);
+    assert.equal(conLlaves.motivo, `plantilla: marcador sin reemplazar ${marcador}`, texto);
+  }
+  assert.equal(leerLlamadas(escenario).length, 0);
+
+  fs.writeFileSync(rutaPlantilla, 'E={{EVENTO}} E2={{EVENTO}} F={{FOTO}} A={{ACCIONES}}\n', 'utf8');
+  const completa = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+  assert.equal(completa.ok, true, completa.motivo);
+  const prompt = valorDe(leerLlamadas(escenario)[0].argv, '-p');
+  assert.equal(
+    prompt.trim(),
+    `E=tiempo E2=tiempo F=${path.resolve(fotoDir)} A=extender, cancelar, relanzar, avisar`,
+  );
+});
+
+test('C6: una ruta de foto que parece un marcador entra tal cual al prompt', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'), '{{ACCIONES}}');
+  const rutaPlantilla = path.join(raiz, 'plantilla.md');
+  fs.writeFileSync(rutaPlantilla, 'F={{FOTO}} A={{ACCIONES}}\n', 'utf8');
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+
+  assert.equal(res.ok, true, res.motivo);
+  const prompt = valorDe(leerLlamadas(escenario)[0].argv, '-p');
+  assert.equal(prompt.trim(), `F=${path.resolve(fotoDir)} A=extender, cancelar, relanzar, avisar`);
+});
+
+test('C6: una plantilla que no se puede leer da ok false con motivo plantilla: y no lanza el motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla: path.join(raiz, 'no-existe.md') });
+  assert.equal(res.ok, false);
+  assert.match(res.motivo, /^plantilla: no se pudo leer /);
+  assert.equal(leerLlamadas(escenario).length, 0);
+});
+
+test('C7: una foto invalida da ok false sin lanzar el motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const foto = fotoBase('tiempo');
+  foto.turno.minutosTranscurridos = -1;
+  const fotoDir = conFoto(raiz, foto);
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+
+  assert.deepEqual(res, {
+    ok: false,
+    motivo: 'foto invalida: turno.minutosTranscurridos debe ser un entero >= 0',
+  });
+  assert.equal(fs.existsSync(`${escenario}.llamadas.jsonl`), false);
+});
+
+test('C7: sin modelo da ok false sin lanzar el motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  for (const modelo of [undefined, '', 5]) {
+    const res = await ejecutarSupervisor({ fotoDir, modelo });
+    assert.deepEqual(res, { ok: false, motivo: 'configuracion: modelo debe ser texto no vacio' });
+  }
+  assert.equal(fs.existsSync(`${escenario}.llamadas.jsonl`), false);
+});
+
+test('C7: CICLO_CLAUDE a un archivo que no existe da ok false con la causa', async (t) => {
+  const raiz = crearRaiz(t);
+  const inexistente = path.join(raiz, 'no-existe-claude.mjs');
+  conEntorno(t, { CICLO_CLAUDE: inexistente, CICLO_TIMEOUT_AGY_MS: undefined });
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+
+  assert.equal(res.ok, false);
+  assert.equal(
+    res.motivo,
+    `no se pudo ejecutar claude: CICLO_CLAUDE apunta a un archivo inexistente: ${path.resolve(inexistente)}`,
+  );
+  assert.equal(res.consumo, null);
+  assert.equal(typeof res.segundos, 'number');
+});
+
+test('C7: un codigo de salida distinto de 0 da ok false aunque la salida traiga un veredicto', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')), codigoSalida: 3 }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.motivo, 'claude salio con codigo 3');
+  assert.equal(res.consumo.tokensSalida, 5);
+  assert.equal(typeof res.segundos, 'number');
+});
+
+test('C7: un codigo de salida distinto de 0 sin salida da ok false con consumo null', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [{ codigoSalida: 1, stderr: 'boom\n' }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+  assert.equal(res.ok, false);
+  assert.equal(res.motivo, 'claude salio con codigo 1');
+  assert.equal(res.consumo, null);
+});
+
+test('C7: pasarse del tiempo da ok false y no un veredicto', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [{ esperarMs: 8000, salida: salidaClaude(veredictoValido('extender')) }]);
+  conEntorno(t, { CICLO_TIMEOUT_AGY_MS: '400' });
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+
+  const inicio = Date.now();
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+
+  assert.ok(Date.now() - inicio < 7000, 'debia cortar antes de que el motor termine solo');
+  assert.equal(res.ok, false);
+  assert.equal(res.motivo, 'el supervisor se paso del tiempo');
+  assert.equal(res.consumo, null);
+  assert.equal(typeof res.segundos, 'number');
+});
+
+test('C7: una salida que no es JSON da ok false', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [{ salidaCruda: 'esto no es json\n' }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+  assert.equal(res.ok, false);
+  assert.equal(res.motivo, 'la salida del supervisor no es JSON');
+  assert.equal(res.consumo, null);
+});
+
+test('C7: una salida con is_error true da ok false aunque traiga un veredicto', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [
+    { salida: salidaClaude(veredictoValido('extender'), { is_error: true, subtype: 'error_during_execution' }) },
+  ]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+  assert.equal(res.ok, false);
+  assert.equal(res.motivo, 'la salida del supervisor trae is_error');
+  assert.equal(res.consumo.tokensEntrada, 12);
+});
+
+test('C7: una salida sin veredicto estructurado da ok false', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [
+    { salida: salidaClaude(undefined, { result: 'texto sin estructura' }) },
+    { salida: salidaClaude(null) },
+  ]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  for (let i = 0; i < 2; i += 1) {
+    const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+    assert.equal(res.ok, false);
+    assert.equal(res.motivo, 'la salida del supervisor no trae el veredicto estructurado');
+    assert.equal(res.consumo.tokensSalida, 5);
+  }
+});
+
+test('C7: un veredicto que no cumple la tabla del evento da ok false con el motivo del validador', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [
+    { salida: salidaClaude(veredictoValido('extender')) },
+    { salida: salidaClaude('no soy un objeto') },
+  ]);
+  const fotoDir = conFoto(raiz, fotoBase('revision-previa'));
+
+  const fuera = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+  assert.equal(fuera.ok, false);
+  assert.equal(fuera.motivo, 'veredicto invalido: la accion extender no esta permitida en el evento revision-previa');
+  assert.equal(fuera.consumo.tokensSalida, 5);
+
+  const texto = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+  assert.equal(texto.ok, false);
+  assert.equal(texto.motivo, 'veredicto invalido: debe ser un objeto');
+});
+
+test('C7: un fallo inesperado al lanzar da ok false con error interno, sin lanzar', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+
+  // Un `env` cuyo acceso lanza rompe la ejecucion antes de lanzar nada.
+  const res = await ejecutarSupervisor({
+    fotoDir,
+    modelo: 'm',
+    get env() {
+      throw new Error('env roto');
+    },
+  });
+
+  assert.equal(res.ok, false);
+  assert.match(res.motivo, /^error interno: /);
+  assert.equal(leerLlamadas(escenario).length, 0);
+});
+
+// -------------------------------------------------------------- --supervisar
+
+function correrSupervisar(args, env = {}, cwd) {
+  return spawnSync(process.execPath, [RUTA_CICLO, '--supervisar', ...args], {
+    encoding: 'utf8',
+    windowsHide: true,
+    cwd,
+    env: { ...process.env, ...env },
+  });
+}
+
+test('C8: --supervisar imprime un solo JSON y sale con 0 cuando ok es true', (t) => {
+  const raiz = crearRaiz(t);
+  const veredicto = veredictoValido('extender');
+  const escenario = crearEscenario(raiz, [{ salida: salidaClaude(veredicto) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const cwd = path.join(raiz, 'cwd');
+  fs.mkdirSync(cwd);
+  const antes = instantanea(fotoDir);
+
+  const res = correrSupervisar(
+    [fotoDir, '--modelo', 'sonnet-falso', '--effort', 'high', '--timeout', '7'],
+    { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario },
+    cwd,
+  );
+
+  assert.equal(res.status, 0, res.stderr);
+  const salida = JSON.parse(res.stdout);
+  assert.equal(salida.ok, true);
+  assert.deepEqual(salida.veredicto, veredicto);
+  assert.equal(typeof salida.segundos, 'number');
+  assert.equal(salida.consumo.modelo, 'sonnet-falso');
+  assert.equal(res.stdout.trim().split('\n').filter((l) => l === '{').length, 1);
+  const llamadas = leerLlamadas(escenario);
+  assert.equal(llamadas.length, 1);
+  assert.equal(valorDe(llamadas[0].argv, '--model'), 'sonnet-falso');
+  assert.equal(valorDe(llamadas[0].argv, '--effort'), 'high');
+  assert.deepEqual(fs.readdirSync(cwd), []);
+  assert.deepEqual(instantanea(fotoDir), antes);
+  assert.equal(fs.existsSync(path.join(fotoDir, 'resultado.json')), false);
+  assert.equal(fs.existsSync(path.join(cwd, 'resultado.json')), false);
+});
+
+test('C8: --supervisar sale con 1 y el motivo cuando ok es false', (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('extender')), codigoSalida: 3 }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const res = correrSupervisar([fotoDir, '--modelo', 'm'], {
+    CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+    CLAUDE_FALSO_ESCENARIO: escenario,
+  });
+  assert.equal(res.status, 1, res.stderr);
+  const salida = JSON.parse(res.stdout);
+  assert.equal(salida.ok, false);
+  assert.equal(salida.motivo, 'claude salio con codigo 3');
+});
+
+test('C8: --supervisar con una foto invalida sale con 1 sin lanzar el motor', (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const vacia = path.join(raiz, 'vacia');
+  fs.mkdirSync(vacia);
+  const res = correrSupervisar([vacia, '--modelo', 'm'], {
+    CICLO_CLAUDE: RUTA_CLAUDE_FALSO,
+    CLAUDE_FALSO_ESCENARIO: escenario,
+  });
+  assert.equal(res.status, 1, res.stderr);
+  assert.match(JSON.parse(res.stdout).motivo, /^foto invalida: /);
+  assert.equal(fs.existsSync(`${escenario}.llamadas.jsonl`), false);
+});
+
+const USOS_INVALIDOS = [
+  ['sin argumentos', []],
+  ['sin carpeta', ['--modelo', 'm']],
+  ['sin --modelo', ['FOTO']],
+  ['--modelo sin valor', ['FOTO', '--modelo']],
+  ['--modelo vacio', ['FOTO', '--modelo', '']],
+  ['--timeout 0', ['FOTO', '--modelo', 'm', '--timeout', '0']],
+  ['--timeout -1', ['FOTO', '--modelo', 'm', '--timeout', '-1']],
+  ['--timeout 1.5', ['FOTO', '--modelo', 'm', '--timeout', '1.5']],
+  ['--timeout abc', ['FOTO', '--modelo', 'm', '--timeout', 'abc']],
+  ['--timeout vacio', ['FOTO', '--modelo', 'm', '--timeout', '']],
+  ['--timeout sin valor', ['FOTO', '--modelo', 'm', '--timeout']],
+  ['--effort sin valor', ['FOTO', '--modelo', 'm', '--effort']],
+  ['una segunda carpeta', ['FOTO', 'OTRA', '--modelo', 'm']],
+  ['una opcion desconocida', ['FOTO', '--modelo', 'm', '--otra']],
+  ['una opcion desconocida antes de la carpeta', ['--otra', 'FOTO', '--modelo', 'm']],
+  ['una opcion desconocida y sin carpeta', ['--otra', '--modelo', 'm']],
+];
+
+for (const [nombre, argumentos] of USOS_INVALIDOS) {
+  test(`C8: --supervisar ${nombre} escribe el uso en stderr y sale con 2 sin lanzar el motor`, (t) => {
+    const raiz = crearRaiz(t);
+    const escenario = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+    const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+    const args = argumentos.map((a) => (a === 'FOTO' ? fotoDir : a === 'OTRA' ? raiz : a));
+    const res = correrSupervisar(args, { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario });
+    assert.equal(res.status, 2, res.stdout);
+    assert.match(res.stderr, /^uso: node ciclo-verificado\/scripts\/ciclo\.mjs --supervisar <fotoDir> --modelo <modelo>/);
+    assert.equal(res.stdout, '');
+    assert.equal(fs.existsSync(`${escenario}.llamadas.jsonl`), false);
+  });
+}
+
+test('C8: leerArgumentosSupervisar lee la carpeta, el modelo, el effort y el timeout en cualquier orden', () => {
+  assert.deepEqual(leerArgumentosSupervisar(['/f', '--modelo', 'sonnet']), {
+    fotoDir: '/f',
+    modelo: 'sonnet',
+    effort: undefined,
+    timeoutMinutos: undefined,
+  });
+  assert.deepEqual(leerArgumentosSupervisar(['--timeout', '7', '--effort', 'high', '--modelo', 'opus', '/f']), {
+    fotoDir: '/f',
+    modelo: 'opus',
+    effort: 'high',
+    timeoutMinutos: 7,
+  });
+  assert.equal(leerArgumentosSupervisar(['/f', '--modelo', 'm', '--timeout', '10']).timeoutMinutos, 10);
+  assert.equal(leerArgumentosSupervisar(['--otra', '--modelo', 'm']), null);
+  assert.equal(leerArgumentosSupervisar(['--otra', '/f', '--modelo', 'm']), null);
+  assert.equal(leerArgumentosSupervisar(['/f', '--modelo', 'm', '--otra']), null);
+  assert.equal(leerArgumentosSupervisar(['/f', '--modelo', 'm', '--timeout', '01']), null);
+  assert.equal(leerArgumentosSupervisar(['/f', '--modelo', 'm', '--timeout', '1e3']), null);
+  assert.equal(leerArgumentosSupervisar(['/f', '--modelo', 'm', '--timeout', ' 5']), null);
+});
+
+test('C9: ciclo.mjs importa supervisor.mjs en una sola linea y lo reexporta en otra', () => {
+  const texto = fs.readFileSync(RUTA_CICLO, 'utf8');
+  const lineas = texto.split('\n').filter((linea) => linea.includes('supervisor.mjs'));
+  assert.equal(lineas.length, 2, lineas.join('\n'));
+  assert.ok(lineas.some((linea) => /^import \{[^}]*\bmostrarSupervisor\b[^}]*\} from '\.\/lib\/supervisor\.mjs';$/.test(linea.trim())));
+  assert.ok(lineas.some((linea) => linea.startsWith('export {')));
+  assert.equal(texto.match(/mostrarSupervisor/g).length, 2);
+});
+
+test('C10: supervisor.mjs importa solo de modulos anteriores en la tabla de referencia/script.md', () => {
+  const dirLib = path.join(DIR_SCRIPTS, 'lib');
+  const fuente = fs.readFileSync(path.join(dirLib, 'supervisor.mjs'), 'utf8');
+  const importados = [...fuente.matchAll(/from '(\.\/[^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(importados.sort(), ['./comun.mjs', './motores.mjs', './veredicto.mjs']);
+
+  const referencia = fs.readFileSync(path.join(DIR_SCRIPTS, '..', 'referencia', 'script.md'), 'utf8');
+  const modulos = [...referencia.matchAll(/^\| `([\w-]+\.mjs)` \|/gm)].map((m) => m[1]);
+  assert.equal(modulos.at(-1), 'supervisor.mjs');
+  assert.equal(modulos.at(-2), 'metricas.mjs');
+  for (const importado of importados) {
+    const nombre = importado.replace('./', '');
+    assert.ok(modulos.indexOf(nombre) !== -1 && modulos.indexOf(nombre) < modulos.indexOf('supervisor.mjs'), nombre);
+  }
+});
+
+// ------------------------------------------------ correcciones del PR #64 (B6.1b)
+
+test('B6.1b C1: leerArgumentosSupervisar rechaza los casos ambiguos y acepta los validos', () => {
+  const rechazados = [
+    ['foto', '--modelo', '--effort'],
+    ['--modelo', '--effort', 'foto'],
+    ['foto', '--modelo', 's', '--effort', '--timeout'],
+    ['foto', '--modelo', 'haiku', '--modelo', 'opus'],
+    ['foto', '--modelo', 's', '--effort', 'low', '--effort', 'high'],
+    ['foto', '--modelo', 's', '--timeout', '5', '--timeout', '6'],
+    ['foto', '--modelo', '', '--modelo', 's'],
+    ['foto', '--modelo', 's', '--effort', ''],
+    ['', '--modelo', 's'],
+    ['-foto', '--modelo', 's'],
+  ];
+  for (const args of rechazados) assert.equal(leerArgumentosSupervisar(args), null, JSON.stringify(args));
+
+  assert.deepEqual(leerArgumentosSupervisar(['foto', '--modelo', 's']), {
+    fotoDir: 'foto',
+    modelo: 's',
+    effort: undefined,
+    timeoutMinutos: undefined,
+  });
+  assert.deepEqual(leerArgumentosSupervisar(['--modelo', 's', 'foto']), {
+    fotoDir: 'foto',
+    modelo: 's',
+    effort: undefined,
+    timeoutMinutos: undefined,
+  });
+  assert.deepEqual(leerArgumentosSupervisar(['--effort', 'low', 'foto', '--timeout', '5', '--modelo', 's']), {
+    fotoDir: 'foto',
+    modelo: 's',
+    effort: 'low',
+    timeoutMinutos: 5,
+  });
+});
+
+for (const [nombre, argumentos] of [
+  ['--modelo sin valor seguido de otra opcion', ['./foto', '--modelo', '--effort']],
+  ['--modelo repetido', ['./foto', '--modelo', 'haiku', '--modelo', 'opus']],
+]) {
+  test(`B6.1b C2: --supervisar con ${nombre} escribe el uso en stderr y sale con 2 sin lanzar el motor`, (t) => {
+    const raiz = crearRaiz(t);
+    const escenario = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+    conFoto(raiz, fotoBase('tiempo'), 'foto');
+    const res = correrSupervisar(argumentos, { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario }, raiz);
+    assert.equal(res.status, 2, res.stdout);
+    assert.match(res.stderr, /^uso: node ciclo-verificado\/scripts\/ciclo\.mjs --supervisar /);
+    assert.equal(res.stdout, '');
+    assert.equal(leerLlamadas(escenario).length, 0);
+  });
+}
+
+test('B6.1b C1: un valor de --modelo o --effort que empieza con un solo guion se rechaza', () => {
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', '-s']), null);
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', 's', '--effort', '-x']), null);
+});
+
+test('B6.1b C3: un marcador desconocido que empieza como uno conocido se rechaza', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const rutaPlantilla = path.join(raiz, 'plantilla-fotos.md');
+  fs.writeFileSync(rutaPlantilla, 'inicio {{FOTOS}} fin', 'utf8');
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+  assert.equal(res.ok, false);
+  assert.match(res.motivo, /^plantilla: marcador sin reemplazar \{\{FOTOS\}\}/);
+  assert.equal(leerLlamadas(escenario).length, 0);
+});
+
+test('B6.1b C3: una plantilla con marcadores anidados se rechaza sin lanzar el motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  let n = 0;
+  for (const texto of ['{{FO{{EVENTO}}TO}}', '{{{{EVENTO}}FOTO}}', '{{{{FOTO}}}}']) {
+    n += 1;
+    const rutaPlantilla = path.join(raiz, `plantilla-${n}.md`);
+    fs.writeFileSync(rutaPlantilla, `inicio ${texto} fin`, 'utf8');
+    const res = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+    assert.equal(res.ok, false, texto);
+    assert.match(res.motivo, /^plantilla: marcador sin reemplazar/, texto);
+  }
+  assert.equal(leerLlamadas(escenario).length, 0);
+});
+
+test('B6.1b C3: una plantilla con los tres marcadores repetidos y en otro orden se acepta', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const rutaPlantilla = path.join(raiz, 'plantilla.md');
+  fs.writeFileSync(rutaPlantilla, '{{ACCIONES}}|{{FOTO}}|{{EVENTO}}|{{FOTO}}|{{ACCIONES}}|{{EVENTO}}', 'utf8');
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm', rutaPlantilla });
+
+  assert.equal(res.ok, true, res.motivo);
+  const prompt = leerLlamadas(escenario)[0].argv[1];
+  const acciones = TABLA.tiempo.join(', ');
+  assert.equal(prompt, `${acciones}|${path.resolve(fotoDir)}|tiempo|${path.resolve(fotoDir)}|${acciones}|tiempo`);
+});
+
+test('B6.1b C4: el argv trae --permission-mode dontAsk y ningun auto', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+  assert.equal(res.ok, true, res.motivo);
+  const { argv } = leerLlamadas(escenario)[0];
+  assert.equal(valorDe(argv, '--permission-mode'), 'dontAsk');
+  assert.ok(!argv.includes('auto'));
+});
+
+test('B6.1b C5: ejecutarSupervisor rechaza entradas invalidas con configuracion sin lanzar el motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+
+  for (const entrada of [undefined, null, 'x', 5, ['a']]) {
+    const res = await ejecutarSupervisor(entrada);
+    assert.equal(res.ok, false, String(entrada));
+    assert.match(res.motivo, /^configuracion: /, String(entrada));
+  }
+  const casos = [
+    [{ modelo: '   ' }, /^configuracion: modelo /],
+    [{ modelo: 5 }, /^configuracion: modelo /],
+    [{ modelo: 'm', effort: '' }, /^configuracion: effort /],
+    [{ modelo: 'm', effort: '  ' }, /^configuracion: effort /],
+    [{ modelo: 'm', effort: 3 }, /^configuracion: effort /],
+    [{ modelo: 'm', effort: null }, /^configuracion: effort /],
+    [{ modelo: 'm', timeoutMinutos: '10' }, /^configuracion: timeoutMinutos /],
+    [{ modelo: 'm', timeoutMinutos: 0 }, /^configuracion: timeoutMinutos /],
+    [{ modelo: 'm', timeoutMinutos: -1 }, /^configuracion: timeoutMinutos /],
+    [{ modelo: 'm', timeoutMinutos: 1.5 }, /^configuracion: timeoutMinutos /],
+    [{ modelo: 'm', timeoutMinutos: 1n }, /^configuracion: timeoutMinutos /],
+    [{ modelo: 'm', timeoutMinutos: NaN }, /^configuracion: timeoutMinutos /],
+    [{ modelo: 'm', timeoutMinutos: null }, /^configuracion: timeoutMinutos /],
+  ];
+  for (const [extra, patron] of casos) {
+    const res = await ejecutarSupervisor({ fotoDir, ...extra });
+    assert.equal(res.ok, false, JSON.stringify(extra, (_, v) => (typeof v === 'bigint' ? String(v) : v)));
+    assert.match(res.motivo, patron);
+  }
+  assert.equal(leerLlamadas(escenario).length, 0);
+
+  // La foto se valida antes que el modelo.
+  const sinFoto = await ejecutarSupervisor({ fotoDir: path.join(raiz, 'no-existe'), modelo: '' });
+  assert.match(sinFoto.motivo, /^foto invalida: /);
+});
+
+test('B6.1b C5: timeoutMinutos 1 y effort low lanzan el motor normal', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm', timeoutMinutos: 1, effort: 'low' });
+  assert.equal(res.ok, true, res.motivo);
+  const llamadas = leerLlamadas(escenario);
+  assert.equal(llamadas.length, 1);
+  assert.equal(valorDe(llamadas[0].argv, '--effort'), 'low');
+});
+
+test('B6.1b C7: revisionAnterior con hora, accion o causa vacios se rechaza uno por campo', (t) => {
+  const raiz = crearRaiz(t);
+  const completa = { hora: 'h', accion: 'a', causa: 'c' };
+  for (const campo of ['hora', 'accion', 'causa']) {
+    const foto = { ...fotoBase('tiempo'), revisionAnterior: { ...completa, [campo]: '' } };
+    const res = validarFoto(conFoto(raiz, foto, `vacio-${campo}`));
+    assert.deepEqual(res, { ok: false, motivo: `foto invalida: revisionAnterior.${campo} no puede ser vacio` });
+
+    const { [campo]: _quitado, ...sinCampo } = completa;
+    const faltante = validarFoto(conFoto(raiz, { ...fotoBase('tiempo'), revisionAnterior: sinCampo }, `falta-${campo}`));
+    assert.deepEqual(faltante, { ok: false, motivo: `foto invalida: revisionAnterior.${campo} debe ser texto` });
+  }
+  const orden = validarFoto(
+    conFoto(raiz, { ...fotoBase('tiempo'), revisionAnterior: { hora: '', accion: '', causa: '' } }, 'todos'),
+  );
+  assert.equal(orden.motivo, 'foto invalida: revisionAnterior.hora no puede ser vacio');
+  const valida = validarFoto(conFoto(raiz, { ...fotoBase('tiempo'), revisionAnterior: completa }, 'valida'));
+  assert.equal(valida.ok, true);
+});
+
+test('B6.1b C8: referencia/script.md documenta dontAsk, los argumentos, las entradas y revisionAnterior', () => {
+  const texto = fs.readFileSync(path.join(DIR_SCRIPTS, '..', 'referencia', 'script.md'), 'utf8');
+  const seccion = texto.slice(texto.indexOf('## Supervisor (`--supervisar`)'), texto.indexOf('## Paso a paso'));
+  assert.match(seccion, /--permission-mode dontAsk/);
+  assert.ok(!/--permission-mode auto/.test(seccion));
+  assert.match(seccion, /solo\s+lee la carpeta de la foto/);
+  assert.match(seccion, /una sola vez/);
+  assert.match(seccion, /`configuracion: `/);
+  assert.match(seccion, /revisionAnterior\.<campo> no puede ser vacio/);
+});
+
+// ------------------------------------------------ detalles del PR #64 (B6.1c)
+
+test('B6.1c C1: --modelo o --effort hechos solo de espacios se rechazan y con texto se aceptan sin recortar', () => {
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', '   ']), null);
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', '\t']), null);
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', 's', '--effort', '   ']), null);
+  assert.deepEqual(leerArgumentosSupervisar(['foto', '--modelo', ' s ']), {
+    fotoDir: 'foto',
+    modelo: ' s ',
+    effort: undefined,
+    timeoutMinutos: undefined,
+  });
+  assert.deepEqual(leerArgumentosSupervisar(['foto', '--modelo', 's', '--effort', 'low']), {
+    fotoDir: 'foto',
+    modelo: 's',
+    effort: 'low',
+    timeoutMinutos: undefined,
+  });
+});
+
+test('B6.1c C2: --timeout que no cabe en un numero se rechaza y uno de 308 digitos se acepta', () => {
+  assert.equal(leerArgumentosSupervisar(['foto', '--modelo', 's', '--timeout', '9'.repeat(309)]), null);
+  const opciones = leerArgumentosSupervisar(['foto', '--modelo', 's', '--timeout', '9'.repeat(308)]);
+  assert.notEqual(opciones, null);
+  assert.ok(Number.isInteger(opciones.timeoutMinutos));
+});
+
+for (const [nombre, argumentos] of [
+  ['--modelo hecho de espacios', ['./foto', '--modelo', '   ']],
+  ['--timeout de 309 digitos', ['./foto', '--modelo', 's', '--timeout', '9'.repeat(309)]],
+]) {
+  test(`B6.1c C3: --supervisar con ${nombre} escribe el uso en stderr y sale con 2 sin lanzar el motor`, (t) => {
+    const raiz = crearRaiz(t);
+    const escenario = crearEscenario(raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+    conFoto(raiz, fotoBase('tiempo'), 'foto');
+    const res = correrSupervisar(argumentos, { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario }, raiz);
+    assert.equal(res.status, 2, res.stdout);
+    assert.match(res.stderr, /^uso: node ciclo-verificado\/scripts\/ciclo\.mjs --supervisar /);
+    assert.equal(res.stdout, '');
+    assert.equal(leerLlamadas(escenario).length, 0);
+  });
+}
+
+test('B6.1c C4: referencia/script.md documenta el effort de solo espacios, los valores no vacios y el timeout entero', () => {
+  const texto = fs.readFileSync(path.join(DIR_SCRIPTS, '..', 'referencia', 'script.md'), 'utf8');
+  const seccion = texto.slice(texto.indexOf('## Supervisor (`--supervisar`)'), texto.indexOf('## Paso a paso'));
+  assert.match(seccion, /un `effort` presente que no es texto, está\s+vacío o solo tiene espacios/);
+  assert.match(seccion, /de `--modelo` y de `--effort` es texto no vacío ni solo espacios/);
+  assert.match(seccion, /el valor debe dar un entero/);
+});

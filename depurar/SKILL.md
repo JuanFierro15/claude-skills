@@ -10,7 +10,8 @@ Adaptada de la skill `diagnosing-bugs` de Matt Pocock
 
 Busca la causa; el arreglo lo hace otro. Según el `CLAUDE.md` global, depura
 Sonnet `high` (Opus, si se resiste) y el arreglo va como bloque del ciclo
-verificado. Esta skill entrega lo que ese bloque necesita.
+verificado, salvo que cueste menos hacerlo directamente. Esta skill entrega
+lo que ese bloque necesita.
 
 ## Dónde se trabaja
 
@@ -136,5 +137,5 @@ El reporte lleva:
   diseño;
 - el arreglo sugerido, sin aplicar.
 
-Con eso, el orquestador arma el bloque del arreglo (`ciclo-verificado`,
-"Cuándo se usa"). La hipótesis que resultó cierta va en el texto del PR.
+Con eso, el orquestador arma el bloque del arreglo o, si cuesta menos, lo
+hace directamente (`ciclo-verificado`, "Cuándo se usa"). La hipótesis que resultó cierta va en el texto del PR.

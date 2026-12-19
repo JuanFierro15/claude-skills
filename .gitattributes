@@ -1,3 +1,7 @@
 # Los ganchos de git deben correr con finales de línea LF, también en Windows.
 hooks/git/* text eol=lf
 hooks/**/*.test.mjs text eol=lf
+
+# Las plantillas del ciclo van en LF: el script las copia tal cual y las
+# pruebas comparan su texto (C12 falla con core.autocrlf=true).
+ciclo-verificado/plantillas/**/*.md text eol=lf

@@ -54,6 +54,9 @@ function entorno(t, ciclo = {}) {
   return { raiz, repo, bloque, ajustes: path.join(bloque, 'logs', 'agy-settings.json') };
 }
 
+// Regla de solo lectura que el script agrega solo al final de allow.
+const lecturaBloque = (env) => `read_file(${env.bloque.split(path.sep).join('/')})`;
+
 function jsonl(ruta) {
   if (!fs.existsSync(ruta)) return [];
   return fs.readFileSync(ruta, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
@@ -147,7 +150,7 @@ describe('Verificador permisosAgy', () => {
     for (const l of r.llamadas) {
       assert.equal(contarSettings(l.argv), 1);
       assert.equal(l.argv[l.argv.indexOf('--settings') + 1], env.ajustes);
-      assert.deepStrictEqual(JSON.parse(l.ajustes), { toolPermission: 'request-review', permissions: { allow: ALLOW } });
+      assert.deepStrictEqual(JSON.parse(l.ajustes), { toolPermission: 'request-review', permissions: { allow: [...ALLOW, lecturaBloque(env)] } });
     }
     assert.ok(r.llamadas[1].argv.includes('--conversation'));
     assert.equal(r.claude.length, 2);
@@ -189,7 +192,7 @@ describe('Verificador permisosAgy', () => {
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.llamadas.length, 4);
     for (const l of r.llamadas) {
-      assert.deepStrictEqual(JSON.parse(l.ajustes), { toolPermission: 'strict', permissions: { allow: ALLOW } });
+      assert.deepStrictEqual(JSON.parse(l.ajustes), { toolPermission: 'strict', permissions: { allow: [...ALLOW, lecturaBloque(env)] } });
     }
   });
 
@@ -275,7 +278,7 @@ describe('Verificador permisosAgy', () => {
     const aj = JSON.parse(fs.readFileSync(env.ajustes, 'utf8'));
     assert.deepStrictEqual(Object.keys(aj).sort(), ['permissions', 'toolPermission']);
     assert.deepStrictEqual(Object.keys(aj.permissions), ['allow']);
-    assert.deepStrictEqual(aj, { toolPermission: 'strict', permissions: { allow: ALLOW } });
+    assert.deepStrictEqual(aj, { toolPermission: 'strict', permissions: { allow: [...ALLOW, lecturaBloque(env)] } });
     assert.equal(hash(), antes);
     const res = JSON.parse(fs.readFileSync(path.join(env.bloque, 'resultado.json'), 'utf8'));
     assert.equal(res.permisosAgy, ruta);
