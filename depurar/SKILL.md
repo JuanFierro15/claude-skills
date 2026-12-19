@@ -137,5 +137,5 @@ El reporte lleva:
   diseño;
 - el arreglo sugerido, sin aplicar.
 
-Con eso, el orquestador arma el bloque del arreglo (`ciclo-verificado`,
-"Cuándo se usa"). La hipótesis que resultó cierta va en el texto del PR.
+Con eso, el orquestador arma el bloque del arreglo o, si cuesta menos, lo
+hace directamente (`ciclo-verificado`, "Cuándo se usa"). La hipótesis que resultó cierta va en el texto del PR.
