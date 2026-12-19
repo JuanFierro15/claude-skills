@@ -37,7 +37,10 @@ Anexos, que se leen solo cuando hacen falta:
   (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
 - Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
   fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
-  que sea un cambio trivial de una o dos líneas que hace Opus:
+  que hacerlo directamente le cueste a Opus menos que preparar el encargo y
+  lanzar el ciclo (se evalúa en cada caso, sin un número fijo de líneas).
+  El arreglo directo también lleva la prueba de regresión que propuso
+  `depurar`, y Opus comprueba que falla sin el arreglo. Como bloque:
   - el bloque escribe primero la prueba de regresión que propuso `depurar`,
     y su criterio es que falla sin el arreglo y pasa con él (se comprueba
     como el criterio de mutación de la sección 1, quitando el arreglo en vez
