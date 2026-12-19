@@ -162,8 +162,24 @@ function esArchivoEnDisco(rutaAbs) {
   }
 }
 
+// Las variables GIT_*_PATHSPECS de quien corre el script hacen fallar
+// --literal-pathspecs (GLOB, ICASE) o cambian como se lee la ruta: ls-tree
+// corre sin ellas.
+function lsTreeLiteral(repo, ruta) {
+  const entorno = {};
+  for (const [clave, valor] of Object.entries(process.env)) {
+    if (!/^GIT_[A-Z]+_PATHSPECS$/.test(clave.toUpperCase())) entorno[clave] = valor;
+  }
+  return spawnSync('git', ['-C', repo, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', 'HEAD', '--', ruta], {
+    encoding: 'buffer',
+    windowsHide: true,
+    maxBuffer: 50 * 1024 * 1024,
+    env: entorno,
+  });
+}
+
 function leerContenidoHead(repo, ruta) {
-  const arbol = ejecutarGit(repo, ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', 'HEAD', '--', ruta]);
+  const arbol = lsTreeLiteral(repo, ruta);
   if (arbol.error) {
     return { existe: false, error: arbol.error, buffer: Buffer.alloc(0) };
   }

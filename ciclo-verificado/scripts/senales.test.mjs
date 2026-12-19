@@ -1428,6 +1428,7 @@ test('C4 HEAD ilegible: un objeto de HEAD faltante avisa una vez y conserva las 
     },
     { tipo: 'pruebaCambiada', archivo: 'tests/vieja.spec.ts', linea: null, detalle: aviso },
   ]);
+  assert.equal(lecturas, 2);
 });
 
 test('C5 HEAD ilegible y borrado: el archivo existia en HEAD y da pruebaBorrada ademas del aviso', (t) => {
@@ -1542,4 +1543,33 @@ test('C9 ruta con espacios, tildes y corchetes: se busca literal y no confunde c
       detalle: 'HEAD 1: antes: const a = 1; | ahora: const a = 2;',
     },
   ]);
+});
+
+test('C10 pathspecs globales: GIT_GLOB, GIT_ICASE y GIT_LITERAL_PATHSPECS no cambian la lectura de HEAD', (t) => {
+  const repo = crearRepo(t);
+  escribir(repo, 'tests/vieja.spec.ts', ['expect(1).toBe(1);', 'expect(2).toBe(2);', ''].join('\n'));
+  confirmar(repo);
+  escribir(repo, 'tests/vieja.spec.ts', ['expect(1).toBe(1);', ''].join('\n'));
+
+  const esperado = [
+    {
+      tipo: 'menosAserciones',
+      archivo: 'tests/vieja.spec.ts',
+      linea: null,
+      detalle: 'aserciones: 2 en HEAD, 1 ahora',
+    },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/vieja.spec.ts',
+      linea: 1,
+      detalle: 'HEAD 2: antes: expect(2).toBe(2); | ahora: (nada en ese lugar)',
+    },
+  ];
+  const variables = ['GIT_GLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS', 'GIT_LITERAL_PATHSPECS'];
+  guardarVariables(t, variables);
+  for (const variable of variables) {
+    process.env[variable] = '1';
+    assert.deepEqual(detectar(repo), esperado, variable);
+    delete process.env[variable];
+  }
 });
