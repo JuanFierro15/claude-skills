@@ -137,13 +137,23 @@ test('salidas/ con solo una subcarpeta que conserva un ignorado: se deja y el ci
   assert.equal(fs.existsSync(path.join(r.repo, 'salidas', 'sub', 'viejo.tmp')), true);
 });
 
-test('segundo y ultimo archivo, nombres con espacios y tildes: se mueven con su ruta', (t) => {
-  const r = correr(t, { escribir: { 'salidas/uno.log': '1\n', 'salidas/sub dos/año.log': '2\n', 'salidas/z/z/z.log': '3\n' } });
+test('segundo y ultimo archivo con nombres permitidos: se mueven con su ruta', (t) => {
+  const r = correr(t, { escribir: { 'salidas/uno.log': '1\n', 'salidas/sub_dos/dos.log': '2\n', 'salidas/z/z/z.log': '3\n' } });
   assert.equal(r.resultado.estado, 'APROBADO', r.stderr);
   const base = path.join(r.bloque, 'salidas', 'raiz-r0-verificador');
-  assert.equal(fs.readFileSync(path.join(base, 'sub dos', 'año.log'), 'utf8'), '2\n');
+  assert.equal(fs.readFileSync(path.join(base, 'sub_dos', 'dos.log'), 'utf8'), '2\n');
   assert.equal(fs.readFileSync(path.join(base, 'z', 'z', 'z.log'), 'utf8'), '3\n');
   assert.equal(fs.existsSync(path.join(r.repo, 'salidas')), false);
+});
+
+test('un log nuevo con espacios y tildes escala nombrandolo y no mueve ninguno', (t) => {
+  const r = correr(t, { escribir: { 'salidas/uno.log': '1\n', 'salidas/sub dos/año.log': '2\n' } });
+  assert.equal(r.resultado.estado, 'ESCALADO');
+  assert.equal(r.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+  assert.match(r.resultado.motivo, /no cumplen: "salidas\/sub dos\/año\.log"$/);
+  assert.equal(fs.readFileSync(path.join(r.repo, 'salidas', 'uno.log'), 'utf8'), '1\n');
+  assert.equal(fs.readFileSync(path.join(r.repo, 'salidas', 'sub dos', 'año.log'), 'utf8'), '2\n');
+  assert.deepEqual(r.resultado.salidasMovidas, []);
 });
 
 test('un archivo con seguimiento y nombre con tilde en salidas/ escala y no se mueve', (t) => {

@@ -101,7 +101,7 @@ export function elegirLogsMovibles({ repo, fuera, snapAntes, estadoSalidas }) {
 
 // Borra, de la mas profunda hacia arriba, las carpetas de los archivos movidos
 // que quedaron vacias, hasta `salidas/` incluida. No toca otras carpetas.
-export function borrarCarpetasVaciasDe(repo, rutas) {
+function borrarCarpetasVaciasDe(repo, rutas) {
   const carpetas = new Set();
   for (const ruta of rutas) {
     let dir = path.posix.dirname(ruta);

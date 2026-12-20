@@ -13191,8 +13191,21 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
   test('V68 C6c. si falla una copia despues de mover otro archivo, el motivo dice cuales ya se movieron', (t) => {
     const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
     const raizDestino = path.join(env.bloque, 'salidas', 'raiz-r0-verificador');
-    fs.mkdirSync(raizDestino, { recursive: true });
-    fs.writeFileSync(path.join(raizDestino, 'sub'), 'bloqueo\n', 'utf8');
+    const preload = path.join(env.raiz, 'preload-copia.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        const original = fs.copyFileSync;
+        fs.copyFileSync = function (desde, hacia) {
+          if (String(desde).replace(/\\\\/g, '/').endsWith('repo/salidas/sub/b.log')) {
+            throw Object.assign(new Error("EACCES: permission denied, copyfile '" + desde + "'"), { code: 'EACCES' });
+          }
+          return original.apply(this, arguments);
+        };
+      `,
+      'utf8',
+    );
     const res = correrOpencode(env, {
       opencode: [
         pasoOpencodeImpl(),
@@ -13204,13 +13217,14 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
           ],
         },
       ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
     });
     assert.equal(res.status, 1);
     assert.equal(res.resultado.estado, 'ESCALADO');
     assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
     assert.match(
       res.resultado.motivo,
-      /^el verificador modifico archivos fuera de su carpeta: salidas\/a\.log, salidas\/sub\/b\.log; no se pudieron mover a la carpeta del bloque: (EEXIST|ENOTDIR|ENOENT)[^\n]*[\\/]sub'?; ya movidos: salidas\/a\.log$/,
+      /^el verificador modifico archivos fuera de su carpeta: salidas\/a\.log, salidas\/sub\/b\.log; no se pudieron mover a la carpeta del bloque: EACCES: permission denied, copyfile '[^\n]*[\\/]sub[\\/]b\.log'; ya movidos: salidas\/a\.log$/,
     );
     assert.equal(fs.readFileSync(path.join(raizDestino, 'a.log'), 'utf8'), 'contenido a\n');
     assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'a.log')), false);

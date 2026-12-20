@@ -985,7 +985,10 @@ export async function main() {
             repo: cfg.repo,
             fuera,
             snapAntes,
-            estadoSalidas: ejecutarGit(cfg.repo, ['status', '--porcelain=v1', '-z', '-uall', '--', 'salidas/']),
+            // Sin nada que mover no hace falta consultar git.
+            estadoSalidas: fuera.every((r) => r.startsWith('salidas/'))
+              ? ejecutarGit(cfg.repo, ['status', '--porcelain=v1', '-z', '-uall', '--', 'salidas/'])
+              : null,
           });
           const todosLogsNuevos = eleccion.mover;
           if (todosLogsNuevos) {
