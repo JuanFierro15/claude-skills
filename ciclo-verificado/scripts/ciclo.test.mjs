@@ -13180,7 +13180,7 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
     );
     assert.match(
       res.resultado.motivo,
-      /no se pudieron mover a la carpeta del bloque: (EEXIST|ENOTDIR|ENOENT)[^\n]*raiz-r0-verificador/,
+      /no se pudieron mover a la carpeta del bloque: (EEXIST|ENOTDIR|ENOENT|no es una carpeta: )[^\n]*raiz-r0-verificador/,
     );
     assert.equal(res.resultado.motivo.includes('ya movidos'), false);
     assert.equal(fs.readFileSync(bloqueo, 'utf8'), 'bloqueo\n');
@@ -13432,7 +13432,7 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
     );
   });
 
-  test('V68 C4d. si git ls-files falla no se mueve un archivo con seguimiento y el motivo dice que git fallo', (t) => {
+  test('V68 C4d. si git status falla no se mueve un archivo con seguimiento y el motivo dice que git fallo', (t) => {
     const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
     fs.mkdirSync(path.join(env.repo, 'salidas'), { recursive: true });
     fs.writeFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'inicial\n', 'utf8');
@@ -13446,7 +13446,7 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
         import { syncBuiltinESMExports } from 'node:module';
         const original = cp.spawnSync;
         cp.spawnSync = function (cmd, args, opts) {
-          if (cmd === 'git' && args.includes('ls-files') && args.includes('salidas/')) {
+          if (cmd === 'git' && args.includes('status') && args.includes('salidas/')) {
             return { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: fallo simulado') };
           }
           return original.apply(this, arguments);
@@ -13473,7 +13473,7 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
     assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
     assert.equal(
       res.resultado.motivo,
-      'el verificador modifico archivos fuera de su carpeta: salidas/en-head.log; no se pudo consultar git ls-files (codigo 128), asi que no se movio nada',
+      'el verificador modifico archivos fuera de su carpeta: salidas/en-head.log; no se pudo consultar git status (codigo 128), asi que no se movio nada',
     );
     assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'en-head.log')), true);
     assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'utf8'), 'cambiado\n');
@@ -13615,7 +13615,7 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
     assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
     assert.equal(
       res.resultado.motivo,
-      'el verificador modifico archivos fuera de su carpeta: salidas/a.log, salidas/subrepo/',
+      'el verificador modifico archivos fuera de su carpeta: salidas/a.log, salidas/subrepo/; solo se mueven nombres con letras sin tilde, numeros, punto, guion y guion bajo, y no cumplen: "salidas/subrepo/"',
     );
     assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'log\n');
     assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
@@ -13781,6 +13781,141 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
         ),
       },
     ]);
+  });
+  test('V68 C4g. si git status falla y lista un log nuevo sin seguimiento, no se mueve y el motivo dice que git fallo', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const preload = path.join(env.raiz, 'preload-status.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import cp from 'node:child_process';
+        import { syncBuiltinESMExports } from 'node:module';
+        const original = cp.spawnSync;
+        cp.spawnSync = function (cmd, args, opts) {
+          if (cmd === 'git' && args.includes('status') && args.includes('salidas/')) {
+            return { status: 128, stdout: Buffer.from('?? salidas/nuevo.log\\0'), stderr: Buffer.from('fatal: fallo simulado') };
+          }
+          return original.apply(this, arguments);
+        };
+        syncBuiltinESMExports();
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/nuevo.log': 'log\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/nuevo.log; no se pudo consultar git status (codigo 128), asi que no se movio nada',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'nuevo.log'), 'utf8'), 'log\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C4h. un log nuevo de salidas/ agregado al indice con git add en el turno escala y no se mueve', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const preload = path.join(env.raiz, 'preload-git-add.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        import { spawnSync } from 'node:child_process';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/nuevo.log')) {
+              spawnSync('git', ['add', 'salidas/nuevo.log']);
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/nuevo.log': 'log\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(res.resultado.motivo, 'el verificador modifico archivos fuera de su carpeta: salidas/nuevo.log');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'nuevo.log'), 'utf8'), 'log\n');
+    const indice = spawnSync('git', ['-C', env.repo, 'diff', '--cached', '--name-only'], { encoding: 'utf8' });
+    assert.equal(indice.stdout.trim(), 'salidas/nuevo.log');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C5h. una carpeta de salidas/ que es un junction o enlace hacia fuera escala y no mueve lo de afuera', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const objetivo = path.join(env.raiz, 'afuera');
+    fs.mkdirSync(objetivo, { recursive: true });
+    fs.writeFileSync(path.join(objetivo, 'secreto.log'), 'secreto\n', 'utf8');
+    try {
+      fs.symlinkSync(objetivo, path.join(env.raiz, 'prueba-junction'), 'junction');
+    } catch (err) {
+      t.skip(`este sistema no deja crear junctions ni enlaces de carpeta (${err.code})`);
+      return;
+    }
+    const preload = path.join(env.raiz, 'preload-junction.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/marca.txt')) {
+              fs.rmSync('salidas/marca.txt');
+              fs.symlinkSync(${JSON.stringify(objetivo)}, 'salidas/enlace', 'junction');
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/marca.txt': 'x\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    t.diagnostic(`motivo: ${res.resultado.motivo}`);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.ok(res.resultado.motivo.startsWith('el verificador modifico archivos fuera de su carpeta: salidas/enlace'));
+    assert.equal(fs.readFileSync(path.join(objetivo, 'secreto.log'), 'utf8'), 'secreto\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
   });
 });
 

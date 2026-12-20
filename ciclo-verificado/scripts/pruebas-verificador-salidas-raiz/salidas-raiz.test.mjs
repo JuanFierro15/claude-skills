@@ -77,7 +77,7 @@ const trackedEnSalidas = (repo) => {
   git(repo, ['commit', '-m', 'log']);
 };
 
-test('si git ls-files falla, no se mueve un archivo con seguimiento', (t) => {
+test('si git status falla, no se mueve un archivo con seguimiento', (t) => {
   const r = correr(t, {
     preparar: trackedEnSalidas,
     escribir: { 'salidas/en-head.log': 'cambiado\n' },
@@ -86,7 +86,7 @@ test('si git ls-files falla, no se mueve un archivo con seguimiento', (t) => {
       import { syncBuiltinESMExports } from 'node:module';
       const original = cp.spawnSync;
       cp.spawnSync = function (cmd, args, opts) {
-        if (cmd === 'git' && args.includes('ls-files') && args.includes('salidas/')) {
+        if (cmd === 'git' && args.includes('status') && args.includes('salidas/')) {
           return { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: fallo simulado') };
         }
         return original.apply(this, arguments);
@@ -96,7 +96,9 @@ test('si git ls-files falla, no se mueve un archivo con seguimiento', (t) => {
   });
   t.diagnostic(`${r.resultado.estado} ${r.resultado.codigo} movidas=${JSON.stringify(r.resultado.salidasMovidas)}`);
   assert.equal(fs.existsSync(path.join(r.repo, 'salidas', 'en-head.log')), true, 'el archivo con seguimiento salio del repositorio');
-  assert.equal(r.resultado.estado === 'APROBADO', false);
+  assert.equal(r.resultado.estado, 'ESCALADO');
+  assert.equal(r.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+  assert.deepEqual(r.resultado.salidasMovidas, []);
 });
 
 test('si falla el borrado del original, el motivo nombra la copia que quedo en el destino', (t) => {
