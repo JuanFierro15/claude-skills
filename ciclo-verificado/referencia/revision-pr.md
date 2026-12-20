@@ -56,7 +56,7 @@ ciclo.
 | PR | Normal | De contratos o seguridad | Normal, sin cuota de Gemini |
 |---|---|---|---|
 | De Juan (DeepSeek y GLM) | Neon | Neon y Carbon | Sonnet |
-| Con bloques del respaldo (Sonnet y Opus) | Neon | Neon y Carbon | Espera |
+| Con bloques del respaldo (Sonnet y Opus) o verificados por Sonnet (DeepSeek y Sonnet) | Neon | Neon y Carbon | Espera |
 | Par sin NaN, implementó Hydrogen | Neon | Neon y Carbon | Opus |
 | Par sin NaN, implementó Neon | Carbon | Carbon y Opus | Opus |
 

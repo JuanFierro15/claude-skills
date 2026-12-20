@@ -1,6 +1,6 @@
 ---
 name: ciclo-verificado
-description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet y Opus en Claude Code sin cupo de NaN) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
+description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet verificando sin cupo de GLM; Sonnet y Opus en Claude Code sin cupo de DeepSeek) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
 ---
 
 # Ciclo verificado
@@ -55,8 +55,8 @@ Anexos, que se leen solo cuando hacen falta:
 | Rol | Quién | Qué hace |
 |---|---|---|
 | Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, commits |
-| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
-| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
+| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de DeepSeek | Implementa con `instruccion.md`; corrige con los hallazgos |
+| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de GLM, cuando implementa DeepSeek; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
 | Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
 
 ### Modelos del par
@@ -82,9 +82,20 @@ Anexos, que se leen solo cuando hacen falta:
   con la caché incluida, y se renueva el día 6 de cada mes a las 19:33 UTC.
   Sin límite diario (decisión de Juan). Todo bloque lleva `respaldo` en
   `ciclo.json`: el script consulta el uso de NaN al empezar el bloque y lo
-  corre entero con el respaldo solo si a un modelo del par le queda menos del 5 %
-  de su cupo, o si no pudo leerlo. Sin `respaldo`, corre con el par principal
-  aunque no haya cupo (el log lo dice).
+  corre entero con el respaldo solo si a un modelo del par le queda menos del 2 %
+  de su cupo (el `margen` de `estado/cupo-nan.json`; decisión de Juan), o si
+  no pudo leerlo. Sin `respaldo`, corre con el par principal aunque no haya
+  cupo (el log lo dice).
+  - **Sin cupo de GLM, con cupo de DeepSeek** (decisión de Juan): DeepSeek
+    sigue implementando y Sonnet `high` verifica en Claude Code (`medium` en
+    los bloques mecánicos). Ese par va como principal en el `ciclo.json`,
+    con el `respaldo` de siempre: con el verificador en Claude Code, el
+    script solo mira el cupo de DeepSeek. Se arma así cuando a GLM le queda
+    menos del margen, o tan poco que el bloque no alcanzaría (un turno del
+    verificador puede gastar unos 6 M de tokens). El script todavía no
+    cambia solo el verificador: si le falta cupo a GLM, pasa el bloque
+    entero al respaldo (issue #69). El revisor del PR de esos bloques no
+    puede ser Sonnet (sección 6).
   - `node scripts/ciclo.mjs --presupuesto` muestra el cupo de cada modelo
     (campo `cupoNan`) sin lanzar nada; un hook lo corre al abrir cada sesión.
   - La key de NaN la lee el script de `opencode auth export`, solo la
@@ -499,8 +510,10 @@ Según el estado:
     `.only` en su carpeta (el `motivo` dice dónde), así que su prueba no
     probó todo. Quitarlo y relanzar la verificación con un `retoma.md`.
   - `SIN_CUOTA`: el `motivo` dice qué cuota se acabó.
-    - La de NaN (`cuota de NaN/OpenCode agotada...`): relanzar con el
-      respaldo de Claude Code. El trabajo hecho sigue en el árbol:
+    - La de NaN (`cuota de NaN/OpenCode agotada...`): si se acabó la de
+      GLM y a DeepSeek le queda cupo, relanzar con DeepSeek implementando y
+      Sonnet verificando ("Modelos del par"); si se acabó la de DeepSeek,
+      con el respaldo de Claude Code. El trabajo hecho sigue en el árbol:
       anteponer a la instrucción un `retoma.md` que lo diga. Si pasó cuando
       el cupo decía que quedaba más del margen, revisar
       `estado/cupo-nan.json`: el límite, la hora de renovación o el margen
@@ -584,7 +597,7 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   archivos.
 - El cupo de NaN se mira una vez, al empezar el bloque, y los bloques en
   paralelo no reservan nada: un bloque que arranca con poco más del margen
-  puede terminar por debajo. El margen (5 %) existe para absorber eso; si el
+  puede terminar por debajo. El margen (2 %) existe para absorber eso; si el
   cupo se acaba a media corrida, el turno escala `SIN_CUOTA`.
 - El verificador de Claude Code corre con `--permission-mode auto`: si el
   clasificador le niega un comando, debe decirlo en su veredicto. Los
