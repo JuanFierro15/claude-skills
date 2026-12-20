@@ -307,7 +307,7 @@ export async function main() {
       const usaRespaldoVerificador =
         Boolean(cfg.respaldoVerificador) &&
         restanteVerificador < evaluacion.margen &&
-        !(restanteImplementador < evaluacion.margen);
+        (idImplementadorNan === undefined || restanteImplementador >= evaluacion.margen);
       const usarRespaldo = !usaRespaldoVerificador && Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
       const motivoCupoNan = usaRespaldoVerificador
         ? `${evaluacion.motivo}; solo el verificador pasa a Claude Code`
@@ -358,8 +358,10 @@ export async function main() {
 
     // El par se elige una sola vez, antes del primer turno.
     if (cfg.respaldo && usaAgy && estadoCiclo.parUsado !== 'respaldo') {
+      const parSinCambio =
+        estadoCiclo.parUsado === 'respaldoVerificador' ? 'el par con el respaldo del verificador' : 'el par principal';
       if (!lecturaInicial.ok) {
-        log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso el par principal`);
+        log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso ${parSinCambio}`);
       } else {
         const { evaluacion, reservo, avisos } = await evaluarPresupuestoConEstado({
           lectura: lecturaInicial,
@@ -378,7 +380,7 @@ export async function main() {
           estadoCiclo.parUsado = 'respaldo';
           log(`uso el par de respaldo: ${motivo}`);
         } else {
-          log(`uso el par principal: ${motivo}`);
+          log(`uso ${parSinCambio}: ${motivo}`);
         }
       }
     } else if (usaAgy && !cfg.respaldo) {

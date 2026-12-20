@@ -86,6 +86,7 @@ async function correr(t, { ciclo, usados, opencode, claude, margen = 0.5, limite
         CICLO_ESTADO_CUOTA: path.join(raiz, 'estado', 'cuota.json'),
         CICLO_PROCESOS_CMD: 'ninguno',
         CICLO_AGY_CONVERSACIONES: path.join(raiz, 'conv'),
+        CLAUDE_CONFIG_DIR: path.join(raiz, 'claude-config'),
         CICLO_CUPO_NAN: cupo,
         CICLO_NAN_URL: `http://127.0.0.1:${servidor.address().port}`,
         NAN_API_KEY: 'sk-prueba',

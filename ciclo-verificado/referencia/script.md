@@ -665,7 +665,9 @@ prueba final y los ids de conversación:
   que decidió el par. Cada modelo trae `usados`, `limite` y `restante`. Si
   solo el verificador pasa a `respaldoVerificador`, `usarRespaldo` es `false`
   y `motivo` es el motivo de la evaluación seguido de
-  `; solo el verificador pasa a Claude Code`. Si la lectura falló,
+  `; solo el verificador pasa a Claude Code`, aunque después el presupuesto
+  de Gemini mande al `respaldo` entero (entonces `parUsado` es
+  `"respaldo"`). Si la lectura falló,
   `{ error, usarRespaldo }`. `null` si el par principal no usa NaN.
 - `cuotaGemini`, `presupuestoGemini` y `permisosAgy`: solo con agy
   ([agy.md](agy.md)).

@@ -14661,3 +14661,48 @@ describe('V69: respaldoVerificador', () => {
   });
 });
 
+
+describe('V69 log del presupuesto de Gemini con el respaldo del verificador', () => {
+  const respaldoVerificador = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+
+  for (const caso of [
+    {
+      nombre: 'con cuota de Gemini',
+      usage: undefined,
+      log: 'uso el par con el respaldo del verificador: presupuesto diario de Gemini: ',
+    },
+    {
+      nombre: 'sin lectura de la cuota de Gemini',
+      usage: [{ fallar: true }],
+      log: 'presupuesto de Gemini: no se pudo leer la cuota (agy usage termino con codigo 1); uso el par con el respaldo del verificador\n',
+    },
+  ]) {
+    test(`V69 C10b: implementador agy y GLM bajo el margen, ${caso.nombre}: el log nombra el par mixto`, async (t) => {
+      const env = crearEntorno(t, {
+        ciclo: {
+          implementador: 'gemini-4-hydrogen-high',
+          verificador: ROL_OPENCODE_VERIF,
+          respaldo: RESPALDO,
+          respaldoVerificador,
+        },
+        pasos: [pasoImpl()],
+      });
+      const servidor = await crearServidorCupo(t, servirUsoNan([{ model: 'glm5.3-flash', total_tokens: 480000000 }]));
+      const extraEnv = { CLAUDE_CONFIG_DIR: path.join(env.raiz, 'claude-config') };
+      if (caso.usage) {
+        const usagePath = path.join(env.raiz, 'usage.json');
+        fs.writeFileSync(usagePath, JSON.stringify(caso.usage), 'utf8');
+        extraEnv.AGY_FALSO_USAGE = usagePath;
+      }
+      const res = await correrConCupo(env, { url: servidor.url, claude: [pasoClaudeVerif()], extraEnv });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.resultado.parUsado, 'respaldoVerificador');
+      assert.deepEqual(res.resultado.modelos, {
+        implementador: 'agy:gemini-4-hydrogen-high',
+        verificador: 'claude:sonnet@high',
+      });
+      assert.ok(res.stderr.includes(caso.log), res.stderr);
+      assert.equal(res.stderr.includes('uso el par principal'), false, res.stderr);
+    });
+  }
+});
