@@ -142,6 +142,27 @@ reglas de delegación y de cuotas está en
   Carbon. El PR #10 se cerró con una gramática anclada y una forma canónica
   que ninguna ruta puede tener, y Carbon aprobó esa corrección en la
   segunda ronda sin bloqueantes.
+- **Bloques que tocan un control** (19-12-2026, issue #62, decisiones de
+  Juan): en el PR #61 (señal `pruebaCambiada`, issue #45) pasaron el ciclo,
+  con las pruebas en verde y el verificador aprobando, tres errores del
+  mismo tipo. Una prueba vieja con un byte `\0` o de más de 2 MB no se
+  comparaba ni se informaba, porque el código reusó un `continue` que ya
+  existía para las otras señales (lo encontró la primera ronda de revisión
+  del PR). Un archivo que no es UTF-8 podía cambiar sin aviso, porque al
+  decodificarlo los bytes inválidos se vuelven el mismo carácter (segunda
+  ronda). Y si git no podía leer el archivo de `HEAD`, el código avisaba y
+  pasaba al siguiente, y se perdía el `foco` de ese archivo, la única señal
+  que bloquea el ciclo (se vio al leer el diff, antes del commit). La regla
+  6 del verificador hablaba de resultados de una API y de `catch` vacíos,
+  no de un control que se salta su entrada, y el criterio de regresión
+  cubre a quienes llaman la función, no a las otras salidas de la misma
+  función. Solo aplica a los bloques que tocan un control: exigirlo en
+  todos sería ruido. Costo aceptado: un criterio y unas pruebas más en esos
+  bloques, y más avisos de "no se pudo revisar" que alguien tiene que leer.
+  Límite conocido: obliga a hacerse la pregunta, pero no da la lista de lo
+  que no se puede revisar. Medición pendiente: los próximos bloques que
+  toquen un control dirán si la revisión del PR deja de encontrar estos
+  casos.
 - **Detector de impeccable** (07-12-2026).
 - **Pruebas viejas ajustables** (13-12-2026, decisión de Juan): tres
   escapes de satisfacer una prueba vieja torciendo otra cosa, que el
