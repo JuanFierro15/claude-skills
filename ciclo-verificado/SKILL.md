@@ -56,7 +56,7 @@ Anexos, que se leen solo cuando hacen falta:
 |---|---|---|
 | Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, commits |
 | Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
-| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
+| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de GLM, cuando implementa DeepSeek; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
 | Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
 
 ### Modelos del par
@@ -510,8 +510,10 @@ Según el estado:
     `.only` en su carpeta (el `motivo` dice dónde), así que su prueba no
     probó todo. Quitarlo y relanzar la verificación con un `retoma.md`.
   - `SIN_CUOTA`: el `motivo` dice qué cuota se acabó.
-    - La de NaN (`cuota de NaN/OpenCode agotada...`): relanzar con el
-      respaldo de Claude Code. El trabajo hecho sigue en el árbol:
+    - La de NaN (`cuota de NaN/OpenCode agotada...`): si se acabó la de
+      GLM y a DeepSeek le queda cupo, relanzar con DeepSeek implementando y
+      Sonnet verificando ("Modelos del par"); si se acabó la de DeepSeek,
+      con el respaldo de Claude Code. El trabajo hecho sigue en el árbol:
       anteponer a la instrucción un `retoma.md` que lo diga. Si pasó cuando
       el cupo decía que quedaba más del margen, revisar
       `estado/cupo-nan.json`: el límite, la hora de renovación o el margen
