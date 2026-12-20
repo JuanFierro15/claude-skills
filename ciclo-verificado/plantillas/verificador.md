@@ -110,13 +110,20 @@ abajo, e intentar romperlo. No lo arreglas tú.
      esconde el fallo;
    - una actualización optimista que no se deshace si la operación falla;
    - un error de una operación anterior que se queda pegado o que la
-     siguiente ignora.
+     siguiente ignora;
+   - en un control (código que vigila algo y avisa: una señal, una
+     auditoría, un hook), una entrada que no puede revisar (binaria,
+     demasiado grande, ilegible, en otra codificación) y que se salta sin
+     avisar, a menudo por un `continue` o un `return` que ya estaba para
+     otro caso; o un aviso de fallo que corta los demás avisos de esa
+     misma entrada. Búscalo aunque los criterios no lo pidan.
 
    Está bien un `catch` que muestra el error al usuario, que lo registra y
    lo vuelve a lanzar, o que lo convierte en un estado de error que la
    pantalla muestra; también uno que la instrucción o un comentario justifica (un
    archivo opcional que puede faltar). Pruébalo provocando el fallo (red
-   caída, respuesta con `error`), no solo leyendo el código.
+   caída, respuesta con `error`, un archivo que el control no puede leer),
+   no solo leyendo el código.
 7. En lo que agregó o cambió el bloque (`git diff HEAD` y los archivos
    nuevos), busca lo que la instrucción no pide: abstracciones, parámetros,
    opciones o capas para casos que no existen, y código de producción que

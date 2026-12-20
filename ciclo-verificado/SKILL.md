@@ -232,6 +232,29 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   de mutación (más abajo) cubre cada guardia de la forma: si la forma es una
   expresión regular, cada ancla y cada clase de caracteres cuenta como una
   rama.
+- Un bloque que agrega o cambia un control (código que vigila algo y avisa,
+  como las señales del ciclo, una auditoría de accesos o un hook) lleva un
+  criterio que responde dos preguntas:
+  1. Qué pasa con la entrada que el control no puede revisar (un archivo
+     binario, demasiado grande, que no se puede leer o en una codificación
+     que no entiende): tiene que avisar, nunca saltársela en silencio.
+  2. Qué otros avisos da el mismo control: tienen que seguir saliendo
+     aunque falle una parte.
+
+  Un `continue` o un `return` que ya existía para otro caso es justo por
+  donde se escapa la entrada sin aviso. Para la señal `pruebaCambiada` (PR
+  #61) habría sido:
+
+  ```
+  - Cn: Toda prueba que existía y cambió se compara o avisa que no se pudo
+    comparar (binaria, de más de 2 MB, que no es UTF-8, que git no lee).
+    No debe: perder el `foco` ni las demás señales de ese archivo si la
+    comparación falla.
+  ```
+
+  Solo va en los bloques que tocan un control; en los demás sería ruido.
+  La regla obliga a hacerse la pregunta, pero no da la lista de lo que no
+  se puede revisar: esa lista la arma el plan para cada control.
 - Un bloque de alto riesgo (datos persistidos, migraciones, concurrencia,
   despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
   existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
