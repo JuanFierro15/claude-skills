@@ -75,21 +75,26 @@ function guardarLogsTurno(logsDir, baseNombre, stdout, stderr) {
   }
 }
 
-function borrarCarpetasVacias(dir) {
-  const entradas = fs.readdirSync(dir, { withFileTypes: true });
-  let vacia = true;
-  for (const entrada of entradas) {
-    if (entrada.isDirectory()) {
-      if (!borrarCarpetasVacias(path.join(dir, entrada.name))) vacia = false;
-    } else {
-      vacia = false;
+// Borra, de la mas profunda hacia arriba, las carpetas de los archivos movidos
+// que quedaron vacias, hasta `salidas/` incluida. No toca otras carpetas.
+function borrarCarpetasVaciasDe(repo, rutas) {
+  const carpetas = new Set();
+  for (const ruta of rutas) {
+    let dir = path.posix.dirname(ruta);
+    while (dir === 'salidas' || dir.startsWith('salidas/')) {
+      carpetas.add(dir);
+      dir = path.posix.dirname(dir);
     }
   }
-  if (vacia) {
-    fs.rmdirSync(dir);
-    return true;
+  const ordenadas = [...carpetas].sort((a, b) => b.split('/').length - a.split('/').length);
+  for (const dir of ordenadas) {
+    const abs = path.join(repo, ...dir.split('/'));
+    try {
+      if (fs.readdirSync(abs).length === 0) fs.rmdirSync(abs);
+    } catch {
+      // Una carpeta que no se puede leer o borrar se deja: no cambia el traslado
+    }
   }
-  return false;
 }
 
 function moverLogsRaiz({ repo, bloqueDir, logBase, rutas }) {
@@ -116,7 +121,7 @@ function moverLogsRaiz({ repo, bloqueDir, logBase, rutas }) {
       }
       movidas.push({ turno: logBase, desde: plan.desde, hacia: plan.hacia });
     }
-    borrarCarpetasVacias(path.join(repo, 'salidas'));
+    borrarCarpetasVaciasDe(repo, rutas);
     return { ok: true, movidas, destinoCarpeta: destinoCarpeta.replace(/\\/g, '/') };
   } catch (err) {
     return { ok: false, movidas, causa: err.message };
@@ -1026,16 +1031,28 @@ export async function main() {
             ? cambios.filter((r) => !estaEnCarpeta(r, cfg.pruebasVerificador))
             : cambios;
         if (fuera.length > 0) {
-          const lsFiles = ejecutarGit(cfg.repo, ['ls-files', '-z', '--', 'salidas/']);
-          const seguidos = new Set((lsFiles.stdout ?? '').toString('utf8').split('\0'));
+          // Con seguimiento es lo que esta en el indice o en HEAD: un `git rm --cached`
+          // en el turno saca el archivo del indice, pero sigue en HEAD.
+          const consultas = [
+            { nombre: 'ls-files', res: ejecutarGit(cfg.repo, ['ls-files', '-z', '--', 'salidas/']) },
+            { nombre: 'ls-tree', res: ejecutarGit(cfg.repo, ['ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', 'salidas/']) },
+          ];
+          const consultaFallida = consultas.find((c) => c.res.error || c.res.status !== 0) ?? null;
+          const seguidos = new Set(
+            consultas.flatMap((c) => (c.res.stdout ?? '').toString('utf8').split('\0')).filter(Boolean),
+          );
+          // Solo un archivo normal: un enlace simbolico o una carpeta no se mueven.
+          const esArchivoNormal = (r) => {
+            try {
+              return fs.lstatSync(path.join(cfg.repo, r)).isFile();
+            } catch {
+              return false;
+            }
+          };
           const todosLogsNuevos =
-            lsFiles.status === 0 &&
+            consultaFallida === null &&
             fuera.every(
-              (r) =>
-                r.startsWith('salidas/') &&
-                !snapAntes.has(r) &&
-                fs.existsSync(path.join(cfg.repo, r)) &&
-                !seguidos.has(r),
+              (r) => r.startsWith('salidas/') && !snapAntes.has(r) && esArchivoNormal(r) && !seguidos.has(r),
             );
           if (todosLogsNuevos) {
             const mov = moverLogsRaiz({ repo: cfg.repo, bloqueDir, logBase, rutas: fuera });
@@ -1057,8 +1074,8 @@ export async function main() {
             log(`r${ronda} ${rol}: movi ${mov.movidas.length} archivos de salidas/ a ${mov.destinoCarpeta}`);
           } else {
             const sinGit =
-              lsFiles.status !== 0 && fuera.some((r) => r.startsWith('salidas/'))
-                ? `; no se pudo consultar git ls-files (codigo ${lsFiles.status ?? 'sin codigo'}), asi que no se movio nada`
+              consultaFallida !== null && fuera.some((r) => r.startsWith('salidas/'))
+                ? `; no se pudo consultar git ${consultaFallida.nombre} (codigo ${consultaFallida.res.status ?? 'sin codigo'}), asi que no se movio nada`
                 : '';
             const motivo = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}${sinGit}`;
             log(`r${ronda} ${rol}: ${motivo}`);

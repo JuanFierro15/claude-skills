@@ -231,7 +231,7 @@ export function generarVerificacionMd({
   permitidos,
   comandoPrueba,
   criteriosContenido,
-  salidas = 'la carpeta `salidas/` junto a `verificacion.md`',
+  salidas = 'salidas/ junto a verificacion.md',
 }) {
   const reglaArchivos = pruebasVerificador
     ? `No modificas ningún archivo fuera de \`${pruebasVerificador}\`. Ahí puedes crear tus propias pruebas para comprobar los criterios y los casos que pueden fallar.`

@@ -116,7 +116,8 @@ test('si falla el borrado del original, el motivo nombra la copia que quedo en e
   const copia = path.join(r.bloque, 'salidas', 'raiz-r0-verificador', 'a.log');
   t.diagnostic(`copia=${fs.existsSync(copia)} motivo=${r.resultado.motivo}`);
   assert.equal(r.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
-  if (fs.existsSync(copia)) assert.match(r.resultado.motivo, /raiz-r0-verificador/);
+  assert.equal(fs.existsSync(copia), true);
+  assert.match(r.resultado.motivo, /raiz-r0-verificador/);
 });
 
 test('salidas/ con solo una subcarpeta que conserva un ignorado: se deja y el ciclo aprueba', (t) => {

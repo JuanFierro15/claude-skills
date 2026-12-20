@@ -327,19 +327,20 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    sin `Task` no hay subagentes, sin `Skill` no carga skills.
 7. Controla que el verificador solo tocó su carpeta. Si lo único que tocó
    fuera de su carpeta son logs nuevos de la raíz (rutas que empiezan
-   exactamente por `salidas/`, sin seguimiento en git, que no estaban en la
-   instantánea previa y existen en disco después del turno), los mueve a
+   exactamente por `salidas/`, que no están en el índice ni en `HEAD`, que no
+   estaban en la instantánea previa y que después del turno son archivos
+   normales, no enlaces simbólicos ni carpetas), los mueve a
    `<carpeta del bloque>/salidas/raiz-<turno>/<ruta debajo de salidas/>`
    (copia y borra el original, crea las carpetas y luego borra las carpetas
-   vacías que quedaron dentro de `salidas/`, incluida `salidas/` si quedó
-   vacía). Quita esos archivos de los archivos del verificador y de los
+   de esos archivos que quedaron vacías, incluida `salidas/` si quedó
+   vacía; ninguna otra). Quita esos archivos de los archivos del verificador y de los
    cambios del turno, los anota en `salidasMovidas`, escribe
    `r<ronda> verificador: movi <n> archivos de salidas/ a <carpeta>` en el log
    y sigue con el veredicto. Si algún destino ya existe o falla una copia o un
    borrado, escala `VERIFICADOR_FUERA_DE_CARPETA` con el motivo de siempre más
    `no se pudieron mover a la carpeta del bloque: <causa>` (y, si alguno ya se
    había movido, cuáles), sin sobrescribir nada. Si hay cualquier otro archivo
-   fuera, escala como antes y no mueve nada.
+   fuera, o si falla la consulta a git, escala como antes y no mueve nada.
 8. Después de cada turno del implementador y del verificador busca las
    señales de pruebas debilitadas (ver "Señales"). Decide `CAMBIOS` si el
    veredicto es `CAMBIOS`, si algún criterio no se cumple o si hay un
