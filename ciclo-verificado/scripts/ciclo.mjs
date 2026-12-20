@@ -300,15 +300,31 @@ export async function main() {
     const lecturaCupo = await leerCupoNan(modelosNan);
     if (lecturaCupo.ok) {
       const { evaluacion, periodoDesde, config } = lecturaCupo;
-      const usarRespaldo = Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      const idVerificadorNan = modelosNanDelPar({ verificador: cfg.verificador })[0];
+      const idImplementadorNan = modelosNanDelPar({ implementador: cfg.implementador })[0];
+      const restanteVerificador = evaluacion.modelos[idVerificadorNan]?.restante;
+      const restanteImplementador = evaluacion.modelos[idImplementadorNan]?.restante;
+      const usaRespaldoVerificador =
+        Boolean(cfg.respaldoVerificador) &&
+        restanteVerificador < evaluacion.margen &&
+        !(restanteImplementador < evaluacion.margen);
+      const usarRespaldo = !usaRespaldoVerificador && Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      const motivoCupoNan = usaRespaldoVerificador
+        ? `${evaluacion.motivo}; solo el verificador pasa a Claude Code`
+        : evaluacion.motivo;
       estadoCiclo.cupoNan = {
         periodoDesde,
         margen: config.margen,
         modelos: evaluacion.modelos,
         usarRespaldo,
-        motivo: evaluacion.motivo,
+        motivo: motivoCupoNan,
       };
-      if (usarRespaldo) {
+      if (usaRespaldoVerificador) {
+        cfg.verificador = cfg.respaldoVerificador;
+        estadoCiclo.modelos = etiquetasPar(cfg);
+        estadoCiclo.parUsado = 'respaldoVerificador';
+        log(`uso el respaldo del verificador: ${motivoCupoNan}`);
+      } else if (usarRespaldo) {
         Object.assign(cfg, cfg.respaldo);
         estadoCiclo.modelos = etiquetasPar(cfg);
         estadoCiclo.parUsado = 'respaldo';

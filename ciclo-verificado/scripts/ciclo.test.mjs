@@ -14003,3 +14003,661 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
   });
 });
 
+describe('V69: respaldoVerificador', () => {
+  const RESPALDO_VERIFICADOR = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+  const MODELOS_MIXTO = {
+    implementador: 'opencode:nan/deepseek-v4-flash#high',
+    verificador: 'claude:sonnet@high',
+  };
+
+  test('V69 C1: acepta respaldoVerificador, lo guarda en la configuracion y sin el campo queda null', async (t) => {
+    const envSinCampo = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const envConCampo = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const { validarYLeerConfiguracion } = await import('./lib/config.mjs');
+    const sinCampo = validarYLeerConfiguracion(envSinCampo.bloque, envSinCampo.bloqueNombre);
+    assert.equal(sinCampo.ok, true);
+    assert.equal(sinCampo.config.respaldoVerificador, null);
+    const conCampo = validarYLeerConfiguracion(envConCampo.bloque, envConCampo.bloqueNombre);
+    assert.equal(conCampo.ok, true);
+    assert.deepEqual(conCampo.config.respaldoVerificador, RESPALDO_VERIFICADOR);
+  });
+
+  test('V69 C1: con cupo suficiente y respaldoVerificador corre el par principal sin llamar a Claude Code', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 100000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'opencode:nan/glm5.3-flash#high',
+    });
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(res.llamadasOpencode.length, 2);
+    assert.equal(servidor.peticiones.length, 1);
+    assert.deepEqual(res.resultado.cupoNan, {
+      periodoDesde: '2026-12-06',
+      margen: 0.05,
+      modelos: {
+        'deepseek-v4-flash': { usados: 100000000, limite: 1000000000, restante: 0.9 },
+        'glm5.3-flash': { usados: 100000000, limite: 500000000, restante: 0.8 },
+      },
+      usarRespaldo: false,
+      motivo: '',
+    });
+  });
+
+  test('V69 C1: rechaza respaldoVerificador invalido con codigo 2, motivo exacto y sin lanzar turnos', (t) => {
+    const noObjeto = 'configuracion: respaldoVerificador debe ser un rol de Claude Code';
+    const noClaude = 'configuracion: respaldoVerificador debe usar motor claude';
+    const casos = [
+      ['sonnet', noObjeto],
+      [7, noObjeto],
+      [null, noObjeto],
+      [[], noObjeto],
+      [{ motor: 'opencode', modelo: 'sonnet' }, noClaude],
+      [{ motor: 'agy', modelo: 'sonnet' }, noClaude],
+      [
+        { motor: 'opencode', modelo: 'sonnet', effort: 'high' },
+        'configuracion: effort de respaldoVerificador solo vale con motor claude',
+      ],
+      [{ motor: 'claude' }, 'configuracion: modelo de respaldoVerificador debe ser un texto no vacio'],
+      [
+        { motor: 'claude', modelo: 'sonnet', effort: 'invalido' },
+        'configuracion: effort de respaldoVerificador debe ser uno de low, medium, high, xhigh, max',
+      ],
+    ];
+    for (const [respaldoVerificador, motivo] of casos) {
+      const env = crearEntorno(t, {
+        ciclo: cicloOpencode({ respaldoVerificador }),
+        pasos: [],
+      });
+      const res = correrOpencode(env, { opencode: [] });
+      assert.equal(res.status, 2, motivo);
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, motivo);
+      assert.equal(res.llamadasOpencode.length, 0);
+      assert.equal(res.llamadasClaude.length, 0);
+      assert.equal(res.llamadasUsage.length, 0);
+    }
+  });
+
+  test('V69 C2: rechaza respaldoVerificador igual al implementador principal aunque cambie el effort', (t) => {
+    const motivo = 'configuracion: respaldoVerificador no puede ser el mismo modelo que el implementador';
+    for (const respaldoVerificador of [
+      { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
+      { motor: 'claude', modelo: 'Sonnet', effort: 'high' },
+    ]) {
+      const env = crearEntorno(t, {
+        ciclo: {
+          implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+          verificador: ROL_OPENCODE_VERIF,
+          respaldoVerificador,
+        },
+        pasos: [],
+      });
+      const res = correrOpencode(env, { opencode: [] });
+      assert.equal(res.status, 2, motivo);
+      assert.equal(res.resultado.estado, 'ERROR');
+      assert.equal(res.resultado.codigo, 'CONFIGURACION');
+      assert.equal(res.resultado.motivo, motivo);
+      assert.equal(res.llamadasOpencode.length, 0);
+      assert.equal(res.llamadasClaude.length, 0);
+      assert.equal(res.llamadasUsage.length, 0);
+    }
+  });
+
+  test('V69 C2: con implementador nan/deepseek y respaldoVerificador Sonnet la configuracion es valida', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.llamadasClaude.length, 0);
+  });
+
+  test('V69 C3: con solo GLM bajo el margen, DeepSeek implementa en OpenCode y Sonnet verifica en Claude Code', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl()],
+      claude: [pasoClaudeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.parUsado, 'respaldoVerificador');
+    assert.deepEqual(res.resultado.modelos, MODELOS_MIXTO);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(
+      res.resultado.cupoNan.motivo,
+      'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %); solo el verificador pasa a Claude Code',
+    );
+    assert.ok(
+      res.stderr.includes(
+        'uso el respaldo del verificador: cupo NaN: glm5.3-flash con 4 % restante (margen 5 %); solo el verificador pasa a Claude Code\n',
+      ),
+      res.stderr,
+    );
+    assert.equal(res.llamadasOpencode.length, 1);
+    assert.equal(valorFlag(res.llamadasOpencode[0].argv, '-m'), 'nan/deepseek-v4-flash#high');
+    assert.equal(res.llamadasClaude.length, 1);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['sonnet']);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')), ['high']);
+    assert.equal(servidor.peticiones.length, 1);
+  });
+
+  test('V69 C3: una ronda de correccion mantiene el mismo par mixto en todos los turnos', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ]),
+    );
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: true, C2: false, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', criterio: 'C2', bloqueante: true, descripcion: 'Falla C2' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C2: true }, 'r1') });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [
+        pasoOpencodeImpl({ session: 'ses-i0' }),
+        pasoOpencodeImpl({ session: 'ses-i1', contenido: 'v1\n' }),
+      ],
+      claude: [pasoClaudeVerif(r0), pasoClaudeVerif(r1)],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.equal(res.resultado.parUsado, 'respaldoVerificador');
+    assert.deepEqual(res.resultado.modelos, MODELOS_MIXTO);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(
+      res.resultado.cupoNan.motivo,
+      'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %); solo el verificador pasa a Claude Code',
+    );
+    assert.equal(res.llamadasOpencode.length, 2);
+    assert.deepEqual(
+      res.llamadasOpencode.map((l) => valorFlag(l.argv, '-m')),
+      ['nan/deepseek-v4-flash#high', 'nan/deepseek-v4-flash#high'],
+    );
+    assert.equal(res.llamadasClaude.length, 2);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['sonnet', 'sonnet']);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')), ['high', 'high']);
+    assert.equal(servidor.peticiones.length, 1);
+  });
+
+  test('V69 C4: si el implementador de NaN esta bajo el margen, se usa respaldo entero', async (t) => {
+    const casos = [
+      [
+        { model: 'deepseek-v4-flash', total_tokens: 960000000 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ],
+      [
+        { model: 'deepseek-v4-flash', total_tokens: 960000000 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ],
+    ];
+    for (const uso of casos) {
+      const env = crearEntorno(t, {
+        ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+        pasos: [],
+      });
+      const servidor = await crearServidorCupo(t, servirUsoNan(uso));
+      const res = await correrConCupo(env, {
+        url: servidor.url,
+        claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.resultado.parUsado, 'respaldo');
+      assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
+      assert.equal(res.llamadasOpencode.length, 0);
+      assert.deepEqual(
+        res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')),
+        ['opus', 'sonnet'],
+      );
+      assert.equal(res.resultado.cupoNan.usarRespaldo, true);
+      assert.equal(
+        res.resultado.cupoNan.motivo,
+        'cupo NaN: deepseek-v4-flash con 4 % restante (margen 5 %)',
+      );
+      assert.equal(res.resultado.cupoNan.motivo.includes('solo el verificador pasa a Claude Code'), false);
+      assert.ok(
+        res.stderr.includes(
+          'uso el par de respaldo: cupo NaN: deepseek-v4-flash con 4 % restante (margen 5 %)\n',
+        ),
+        res.stderr,
+      );
+    }
+  });
+
+  test('V69 C5: sin respaldo, respaldoVerificador se usa igual cuando solo el verificador esta bajo', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl()],
+      claude: [pasoClaudeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.parUsado, 'respaldoVerificador');
+    assert.deepEqual(res.resultado.modelos, MODELOS_MIXTO);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(
+      res.resultado.cupoNan.motivo,
+      'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %); solo el verificador pasa a Claude Code',
+    );
+    assert.ok(res.stderr.includes('uso el respaldo del verificador: '), res.stderr);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['sonnet']);
+  });
+
+  test('V69 C5: sin respaldo, si el implementador esta bajo el margen corre el par principal y loguea como hoy', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 960000000 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'opencode:nan/glm5.3-flash#high',
+    });
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(
+      res.resultado.cupoNan.motivo,
+      'cupo NaN: deepseek-v4-flash con 4 % restante (margen 5 %)',
+    );
+    assert.ok(
+      res.stderr.includes(
+        'sin respaldo: este bloque no tiene respaldo; uso el par principal\n',
+      ),
+      res.stderr,
+    );
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('V69 C5: sin respaldoVerificador, con GLM bajo el margen se usa respaldo entero', async (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode({ respaldo: RESPALDO }), pasos: [] });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
+    assert.equal(res.llamadasOpencode.length, 0);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, true);
+    assert.equal(
+      res.resultado.cupoNan.motivo,
+      'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %)',
+    );
+  });
+
+  test('V69 C6: con HTTP 500 y respaldoVerificador se usa el respaldo entero', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('fallo');
+    });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
+    assert.deepEqual(res.resultado.cupoNan, {
+      error: 'cupo NaN: la consulta respondio HTTP 500',
+      usarRespaldo: true,
+    });
+    assert.equal(res.llamadasOpencode.length, 0);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['opus', 'sonnet']);
+  });
+
+  test('V69 C6: si falta el limite de GLM, con respaldoVerificador se usa el respaldo entero', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      cupo: { diaRenovacion: 6, margen: 0.05, modelos: { 'deepseek-v4-flash': 1000000000 } },
+      url: servidor.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldo');
+    assert.deepEqual(res.resultado.modelos, MODELOS_RESPALDO);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, true);
+    assert.equal(res.resultado.cupoNan.motivo, 'cupo NaN: sin limite para glm5.3-flash');
+    assert.equal(res.resultado.cupoNan.motivo.includes('solo el verificador pasa a Claude Code'), false);
+    assert.equal(res.llamadasOpencode.length, 0);
+  });
+
+  test('V69 C6: con solo respaldoVerificador y HTTP 500 corre el par principal', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(t, (req, res) => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('fallo');
+    });
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'opencode:nan/glm5.3-flash#high',
+    });
+    assert.deepEqual(res.resultado.cupoNan, {
+      error: 'cupo NaN: la consulta respondio HTTP 500',
+      usarRespaldo: false,
+    });
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(res.llamadasOpencode.length, 2);
+    assert.ok(res.stderr.includes('sin respaldo: no se pudo leer el cupo NaN'), res.stderr);
+  });
+
+  test('V69 C6: con solo respaldoVerificador y sin limite de GLM corre el par principal', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 0 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      cupo: { diaRenovacion: 6, margen: 0.05, modelos: { 'deepseek-v4-flash': 1000000000 } },
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(res.resultado.cupoNan.motivo, 'cupo NaN: sin limite para glm5.3-flash');
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('V69 C7: verificador de NaN bajo el margen con implementador Claude no NaN usa respaldoVerificador', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: {
+        implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+        verificador: ROL_OPENCODE_VERIF,
+        respaldo: RESPALDO,
+        respaldoVerificador: RESPALDO_VERIFICADOR,
+      },
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 480000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      claude: [pasoClaudeImpl(), pasoClaudeVerif()],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.parUsado, 'respaldoVerificador');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'claude:opus@high',
+      verificador: 'claude:sonnet@high',
+    });
+    assert.deepEqual(
+      res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')),
+      ['opus', 'sonnet'],
+    );
+    assert.deepEqual(
+      res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')),
+      ['high', 'high'],
+    );
+    assert.equal(res.llamadasOpencode.length, 0);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(
+      res.resultado.cupoNan.motivo,
+      'cupo NaN: glm5.3-flash con 4 % restante (margen 5 %); solo el verificador pasa a Claude Code',
+    );
+  });
+
+  test('V69 C8: con cupo suficiente para los dos nada cambia aunque haya respaldoVerificador', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 100000000 },
+        { model: 'glm5.3-flash', total_tokens: 100000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'opencode:nan/glm5.3-flash#high',
+    });
+    assert.deepEqual(res.resultado.cupoNan, {
+      periodoDesde: '2026-12-06',
+      margen: 0.05,
+      modelos: {
+        'deepseek-v4-flash': { usados: 100000000, limite: 1000000000, restante: 0.9 },
+        'glm5.3-flash': { usados: 100000000, limite: 500000000, restante: 0.8 },
+      },
+      usarRespaldo: false,
+      motivo: '',
+    });
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(res.llamadasOpencode.length, 2);
+    assert.equal(servidor.peticiones.length, 1);
+  });
+
+  test('V69 C3: con el restante del verificador igual al margen corre el par principal', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 0 },
+        { model: 'glm5.3-flash', total_tokens: 250000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      cupo: { diaRenovacion: 6, margen: 0.5, modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 } },
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'principal');
+    assert.deepEqual(res.resultado.modelos, {
+      implementador: 'opencode:nan/deepseek-v4-flash#high',
+      verificador: 'opencode:nan/glm5.3-flash#high',
+    });
+    assert.equal(res.resultado.cupoNan.margen, 0.5);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(res.resultado.cupoNan.motivo, '');
+    assert.equal(res.llamadasClaude.length, 0);
+    assert.equal(res.llamadasOpencode.length, 2);
+  });
+
+  test('V69 C3: con el restante del implementador igual al margen y el verificador bajo, usa respaldoVerificador', async (t) => {
+    const env = crearEntorno(t, {
+      ciclo: cicloOpencode({ respaldo: RESPALDO, respaldoVerificador: RESPALDO_VERIFICADOR }),
+      pasos: [],
+    });
+    const servidor = await crearServidorCupo(
+      t,
+      servirUsoNan([
+        { model: 'deepseek-v4-flash', total_tokens: 500000000 },
+        { model: 'glm5.3-flash', total_tokens: 400000000 },
+      ]),
+    );
+    const res = await correrConCupo(env, {
+      cupo: { diaRenovacion: 6, margen: 0.5, modelos: { 'deepseek-v4-flash': 1000000000, 'glm5.3-flash': 500000000 } },
+      url: servidor.url,
+      opencode: [pasoOpencodeImpl()],
+      claude: [pasoClaudeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.parUsado, 'respaldoVerificador');
+    assert.deepEqual(res.resultado.modelos, MODELOS_MIXTO);
+    assert.equal(res.resultado.cupoNan.usarRespaldo, false);
+    assert.equal(
+      res.resultado.cupoNan.motivo,
+      'cupo NaN: glm5.3-flash con 20 % restante (margen 50 %); solo el verificador pasa a Claude Code',
+    );
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['sonnet']);
+    assert.deepEqual(res.llamadasOpencode.map((l) => valorFlag(l.argv, '-m')), ['nan/deepseek-v4-flash#high']);
+  });
+
+  test('V69 C3: solo cuenta como NaN un modelo nan/ de OpenCode', async (t) => {
+    const casos = [
+      {
+        implementador: { motor: 'claude', modelo: 'nan/glm5.3-flash', effort: 'high' },
+        modelos: {
+          implementador: 'claude:nan/glm5.3-flash@high',
+          verificador: 'claude:sonnet@high',
+        },
+        correr: { claude: [pasoClaudeImpl(), pasoClaudeVerif(hacerVeredicto('APROBADO'))] },
+        modelosClaude: ['nan/glm5.3-flash', 'sonnet'],
+      },
+      {
+        implementador: { motor: 'opencode', modelo: 'abc/glm5.3-flash' },
+        modelos: {
+          implementador: 'opencode:abc/glm5.3-flash',
+          verificador: 'claude:sonnet@high',
+        },
+        correr: {
+          opencode: [pasoOpencodeImpl()],
+          claude: [pasoClaudeVerif(hacerVeredicto('APROBADO'))],
+        },
+        modelosClaude: ['sonnet'],
+      },
+    ];
+    for (const caso of casos) {
+      const env = crearEntorno(t, {
+        ciclo: {
+          implementador: caso.implementador,
+          verificador: ROL_OPENCODE_VERIF,
+          respaldo: RESPALDO,
+          respaldoVerificador: RESPALDO_VERIFICADOR,
+        },
+        pasos: [],
+      });
+      const servidor = await crearServidorCupo(
+        t,
+        servirUsoNan([
+          { model: 'deepseek-v4-flash', total_tokens: 0 },
+          { model: 'glm5.3-flash', total_tokens: 480000000 },
+        ]),
+      );
+      const res = await correrConCupo(env, { url: servidor.url, ...caso.correr });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.resultado.parUsado, 'respaldoVerificador');
+      assert.deepEqual(res.resultado.modelos, caso.modelos);
+      assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), caso.modelosClaude);
+    }
+  });
+});
+

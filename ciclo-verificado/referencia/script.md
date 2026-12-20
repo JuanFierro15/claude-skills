@@ -219,11 +219,21 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
 
 1. Valida la configuración (sin lanzar nada si algo falta).
 2. Si el par principal usa modelos de NaN, lee `estado/cupo-nan.json`, la key
-   (`opencode auth export`) y `/v1/usage` desde el inicio del periodo. Con
-   `respaldo`, lo usa si a un modelo le queda menos que `margen` o si la
-   lectura falla. Si el par principal usa agy, elige el par con el
-   presupuesto de Gemini ([agy.md](agy.md)). El par elegido no cambia dentro
-   del bloque.
+   (`opencode auth export`) y `/v1/usage` desde el inicio del periodo. Si la
+   lectura es válida, el bloque trae `respaldoVerificador`, el verificador
+   principal es de NaN y le queda menos que `margen`, y el implementador
+   principal no está bajo `margen` (no es de NaN, o es de NaN y le queda al
+   menos `margen`), solo el verificador pasa a `respaldoVerificador` y el
+   implementador sigue siendo el principal; el cupo se lee una sola vez por
+   bloque. Si falta el límite de algún modelo de NaN del par, o el
+   implementador principal también está bajo `margen`, se decide como sin
+   `respaldoVerificador`: con `respaldo`, lo usa entero si a un modelo le queda menos que `margen` o
+   si la lectura falla; sin `respaldo`, sigue el par principal. Si el par
+   principal usa agy, elige el par con el presupuesto de Gemini
+   ([agy.md](agy.md)); si ese presupuesto lo manda al `respaldo` entero
+   después de haber cambiado el verificador, `parUsado` queda en
+   `"respaldo"` y `cupoNan` conserva lo que decidió el cupo de NaN. El par
+   elegido no cambia dentro del bloque.
    Con el par ya elegido (después del cupo de NaN y del presupuesto de
    Gemini) y antes del primer turno hace la revisión previa, sin lanzar
    ningún proceso ni modelo:
@@ -647,12 +657,16 @@ prueba final y los ids de conversación:
   salida, `[]` si no la trae; en los demás, `null`). En OpenCode,
   `tokensSalida` suma la salida y el razonamiento. Lo que descuenta el cupo
   de NaN es todo junto: entrada, caché y salida.
-- `parUsado`: `"principal"` o `"respaldo"` (`null` si terminó en error de
-  configuración).
+- `parUsado`: `"principal"`, `"respaldo"` o `"respaldoVerificador"` (`null` si
+  terminó en error de configuración). `"respaldoVerificador"` es cuando el
+  implementador sigue siendo el principal y solo el verificador pasó a
+  `respaldoVerificador`.
 - `cupoNan`: `{ periodoDesde, margen, modelos, usarRespaldo, motivo }` con lo
   que decidió el par. Cada modelo trae `usados`, `limite` y `restante`. Si
-  la lectura falló, `{ error, usarRespaldo }`. `null` si el par principal no
-  usa NaN.
+  solo el verificador pasa a `respaldoVerificador`, `usarRespaldo` es `false`
+  y `motivo` es el motivo de la evaluación seguido de
+  `; solo el verificador pasa a Claude Code`. Si la lectura falló,
+  `{ error, usarRespaldo }`. `null` si el par principal no usa NaN.
 - `cuotaGemini`, `presupuestoGemini` y `permisosAgy`: solo con agy
   ([agy.md](agy.md)).
 - `accesosFuera`, `accesosTemporal`, `accesosNegados` y `accesosVariable`:

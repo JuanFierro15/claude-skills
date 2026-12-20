@@ -88,14 +88,15 @@ Anexos, que se leen solo cuando hacen falta:
   cupo (el log lo dice).
   - **Sin cupo de GLM, con cupo de DeepSeek** (decisión de Juan): DeepSeek
     sigue implementando y Sonnet `high` verifica en Claude Code (`medium` en
-    los bloques mecánicos). Ese par va como principal en el `ciclo.json`,
-    con el `respaldo` de siempre: con el verificador en Claude Code, el
-    script solo mira el cupo de DeepSeek. Se arma así cuando a GLM le queda
-    menos del margen, o tan poco que el bloque no alcanzaría (un turno del
-    verificador puede gastar unos 6 M de tokens). El script todavía no
-    cambia solo el verificador: si le falta cupo a GLM, pasa el bloque
-    entero al respaldo (issue #69). El revisor del PR de esos bloques no
-    puede ser Sonnet (sección 6).
+    los bloques mecánicos). Todo bloque con GLM de verificador lleva ese
+    Sonnet en `respaldoVerificador`: si al empezar a GLM le queda menos del
+    margen y a DeepSeek no, el script cambia solo el verificador
+    (`parUsado` `"respaldoVerificador"`); si el que no tiene cupo es
+    DeepSeek, usa el `respaldo` entero. Cuando a GLM le queda más del
+    margen pero tan poco que el bloque no alcanzaría (un turno del
+    verificador puede gastar unos 6 M de tokens), el orquestador pone
+    DeepSeek y Sonnet como par principal, con el `respaldo` de siempre. El
+    revisor del PR de esos bloques no puede ser Sonnet (sección 6).
   - `node scripts/ciclo.mjs --presupuesto` muestra el cupo de cada modelo
     (campo `cupoNan`) sin lanzar nada; un hook lo corre al abrir cada sesión.
   - La key de NaN la lee el script de `opencode auth export`, solo la
@@ -353,6 +354,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
     "implementador": { "motor": "claude", "modelo": "sonnet", "effort": "high" },
     "verificador": { "motor": "claude", "modelo": "opus", "effort": "high" }
   },
+  "respaldoVerificador": { "motor": "claude", "modelo": "sonnet", "effort": "high" },
   "permitidos": ["src/auth/**", "tests/auth/**"],
   "pruebasVerificador": "tests/verificacion/login-back",
   "comandoPrueba": "npm test -- tests/auth tests/verificacion/login-back",
@@ -367,6 +369,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `implementador` | sí | Rol según "Modelos del par": `{ motor, modelo, effort }` con `motor` `opencode`, `claude` o `agy`. Con `opencode`, `modelo` es `<proveedor>/<modelo>#<variante>`; `effort` solo vale con `claude`. Un texto suelto es un modelo de agy |
 | `verificador` | sí | Igual que `implementador`. Nunca el mismo motor y modelo que el implementador |
 | `respaldo` | no (sin respaldo) | Par de Claude Code para cuando no hay cupo de NaN (o presupuesto de Gemini, si el par principal usa agy): `{ "implementador": <rol>, "verificador": <rol> }`, los dos con `motor` `claude` y modelos distintos. Todo bloque lo lleva |
+| `respaldoVerificador` | no (sin él) | Rol de Claude Code (`motor` `claude`) que reemplaza solo al verificador cuando al empezar el bloque el verificador de NaN está bajo el margen y el implementador no. No puede ser el mismo modelo que el implementador. Todo bloque con verificador de NaN lo lleva |
 | `permitidos` | sí | Globs relativos al repo (`*` dentro de una carpeta, `**` a cualquier profundidad). Incluye todo archivo que un criterio obliga a tocar, como una prueba existente que hay que ajustar: si falta, el bloque escala `FUERA_DE_PERMITIDOS` después de hacer todo el trabajo, y la pasada se paga dos veces |
 | `pruebasVerificador` | no (`null`) | Carpeta del verificador. El implementador no la puede tocar y el verificador no puede tocar nada fuera de ella |
 | `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch). En Python, con el intérprete del entorno virtual por ruta absoluta y entre comillas, nunca `pytest` suelto: el script no activa el entorno (`"\"C:/ruta/.venv/Scripts/python.exe\" -m pytest tests"`, o `-m unittest discover -s tests -t .`) |
