@@ -300,15 +300,31 @@ export async function main() {
     const lecturaCupo = await leerCupoNan(modelosNan);
     if (lecturaCupo.ok) {
       const { evaluacion, periodoDesde, config } = lecturaCupo;
-      const usarRespaldo = Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      const idVerificadorNan = modelosNanDelPar({ verificador: cfg.verificador })[0];
+      const idImplementadorNan = modelosNanDelPar({ implementador: cfg.implementador })[0];
+      const restanteVerificador = evaluacion.modelos[idVerificadorNan]?.restante;
+      const restanteImplementador = evaluacion.modelos[idImplementadorNan]?.restante;
+      const usaRespaldoVerificador =
+        Boolean(cfg.respaldoVerificador) &&
+        restanteVerificador < evaluacion.margen &&
+        (idImplementadorNan === undefined || restanteImplementador >= evaluacion.margen);
+      const usarRespaldo = !usaRespaldoVerificador && Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      const motivoCupoNan = usaRespaldoVerificador
+        ? `${evaluacion.motivo}; solo el verificador pasa a Claude Code`
+        : evaluacion.motivo;
       estadoCiclo.cupoNan = {
         periodoDesde,
         margen: config.margen,
         modelos: evaluacion.modelos,
         usarRespaldo,
-        motivo: evaluacion.motivo,
+        motivo: motivoCupoNan,
       };
-      if (usarRespaldo) {
+      if (usaRespaldoVerificador) {
+        cfg.verificador = cfg.respaldoVerificador;
+        estadoCiclo.modelos = etiquetasPar(cfg);
+        estadoCiclo.parUsado = 'respaldoVerificador';
+        log(`uso el respaldo del verificador: ${motivoCupoNan}`);
+      } else if (usarRespaldo) {
         Object.assign(cfg, cfg.respaldo);
         estadoCiclo.modelos = etiquetasPar(cfg);
         estadoCiclo.parUsado = 'respaldo';
@@ -342,8 +358,10 @@ export async function main() {
 
     // El par se elige una sola vez, antes del primer turno.
     if (cfg.respaldo && usaAgy && estadoCiclo.parUsado !== 'respaldo') {
+      const parSinCambio =
+        estadoCiclo.parUsado === 'respaldoVerificador' ? 'el par con el respaldo del verificador' : 'el par principal';
       if (!lecturaInicial.ok) {
-        log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso el par principal`);
+        log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso ${parSinCambio}`);
       } else {
         const { evaluacion, reservo, avisos } = await evaluarPresupuestoConEstado({
           lectura: lecturaInicial,
@@ -362,7 +380,7 @@ export async function main() {
           estadoCiclo.parUsado = 'respaldo';
           log(`uso el par de respaldo: ${motivo}`);
         } else {
-          log(`uso el par principal: ${motivo}`);
+          log(`uso ${parSinCambio}: ${motivo}`);
         }
       }
     } else if (usaAgy && !cfg.respaldo) {

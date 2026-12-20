@@ -94,6 +94,18 @@ function parsearRespaldo(valor) {
   return { ok: true, par };
 }
 
+function parsearRespaldoVerificador(valor) {
+  if (!esObjetoPlano(valor)) {
+    return { ok: false, motivo: 'configuracion: respaldoVerificador debe ser un rol de Claude Code' };
+  }
+  const rol = parsearRol(valor, 'respaldoVerificador');
+  if (!rol.ok) return rol;
+  if (rol.rol.motor !== 'claude') {
+    return { ok: false, motivo: 'configuracion: respaldoVerificador debe usar motor claude' };
+  }
+  return { ok: true, rol: rol.rol };
+}
+
 // Las rutas relativas de permisosAgy cuelgan de la carpeta del bloque.
 function resolverRutaPermisosAgy(valor, bloqueDir) {
   return typeof valor === 'string' && valor.trim().length > 0 ? path.resolve(bloqueDir, valor) : null;
@@ -265,6 +277,19 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
     respaldo = parseado.par;
   }
 
+  let respaldoVerificador = null;
+  if (cfg.respaldoVerificador !== undefined) {
+    const parseado = parsearRespaldoVerificador(cfg.respaldoVerificador);
+    if (!parseado.ok) return { ok: false, motivo: parseado.motivo };
+    if (mismoModelo({ implementador: roles.implementador, verificador: parseado.rol })) {
+      return {
+        ok: false,
+        motivo: 'configuracion: respaldoVerificador no puede ser el mismo modelo que el implementador',
+      };
+    }
+    respaldoVerificador = parseado.rol;
+  }
+
   let reservaRevision = RESERVA_REVISION_DEFECTO;
   if (cfg.reservaRevision !== undefined) {
     if (!esFraccionValida(cfg.reservaRevision)) {
@@ -382,6 +407,7 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
       implementador: roles.implementador,
       verificador: roles.verificador,
       respaldo,
+      respaldoVerificador,
       reservaRevision,
       costoEstimadoBloque,
       cuotaMinima,
