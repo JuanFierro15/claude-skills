@@ -82,9 +82,20 @@ Anexos, que se leen solo cuando hacen falta:
   con la caché incluida, y se renueva el día 6 de cada mes a las 19:33 UTC.
   Sin límite diario (decisión de Juan). Todo bloque lleva `respaldo` en
   `ciclo.json`: el script consulta el uso de NaN al empezar el bloque y lo
-  corre entero con el respaldo solo si a un modelo del par le queda menos del 5 %
-  de su cupo, o si no pudo leerlo. Sin `respaldo`, corre con el par principal
-  aunque no haya cupo (el log lo dice).
+  corre entero con el respaldo solo si a un modelo del par le queda menos del 2 %
+  de su cupo (el `margen` de `estado/cupo-nan.json`; decisión de Juan), o si
+  no pudo leerlo. Sin `respaldo`, corre con el par principal aunque no haya
+  cupo (el log lo dice).
+  - **Sin cupo de GLM, con cupo de DeepSeek** (decisión de Juan): DeepSeek
+    sigue implementando y Sonnet `high` verifica en Claude Code (`medium` en
+    los bloques mecánicos). Ese par va como principal en el `ciclo.json`,
+    con el `respaldo` de siempre: con el verificador en Claude Code, el
+    script solo mira el cupo de DeepSeek. Se arma así cuando a GLM le queda
+    menos del margen, o tan poco que el bloque no alcanzaría (un turno del
+    verificador puede gastar unos 6 M de tokens). El script todavía no
+    cambia solo el verificador: si le falta cupo a GLM, pasa el bloque
+    entero al respaldo (issue #69). El revisor del PR de esos bloques no
+    puede ser Sonnet (sección 6).
   - `node scripts/ciclo.mjs --presupuesto` muestra el cupo de cada modelo
     (campo `cupoNan`) sin lanzar nada; un hook lo corre al abrir cada sesión.
   - La key de NaN la lee el script de `opencode auth export`, solo la
@@ -584,7 +595,7 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   archivos.
 - El cupo de NaN se mira una vez, al empezar el bloque, y los bloques en
   paralelo no reservan nada: un bloque que arranca con poco más del margen
-  puede terminar por debajo. El margen (5 %) existe para absorber eso; si el
+  puede terminar por debajo. El margen (2 %) existe para absorber eso; si el
   cupo se acaba a media corrida, el turno escala `SIN_CUOTA`.
 - El verificador de Claude Code corre con `--permission-mode auto`: si el
   clasificador le niega un comando, debe decirlo en su veredicto. Los

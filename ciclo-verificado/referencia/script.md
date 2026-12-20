@@ -41,7 +41,7 @@ con el respaldo y el motivo queda en `resultado.json`.
 {
   "diaRenovacion": 6,
   "horaRenovacionUtc": "19:33",
-  "margen": 0.05,
+  "margen": 0.02,
   "modelos": { "deepseek-v4-flash": 1000000000, "glm5.3-flash": 500000000 }
 }
 ```
@@ -51,7 +51,8 @@ con el respaldo y el motivo queda en `resultado.json`.
 - `horaRenovacionUtc` ("00:00" por defecto): hora de la renovación, en UTC
   y en formato "HH:MM". El panel de NaN dice 19:33. Antes de esa hora, el
   día de la renovación todavía cuenta como el periodo anterior.
-- `margen` (0.05 por defecto): fracción de cada cupo que no se toca.
+- `margen` (0.05 si falta; el de Juan es 0.02): fracción de cada cupo que no
+  se toca.
 - `modelos`: límite por periodo de cada modelo, en tokens, con el id sin
   `nan/` ni variante.
 

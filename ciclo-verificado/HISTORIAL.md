@@ -26,6 +26,16 @@ reglas de delegación y de cuotas está en
 - **Gemini salió del ciclo** (decisión de Juan, 06-12-2026): toda su cuota
   queda para Carbon. Con menos del 20 % de la semanal, Carbon queda para los
   PR de contratos o seguridad y Sonnet revisa los demás (08-12-2026).
+- **Margen del cupo de NaN al 2 %** (19-12-2026, decisión de Juan; antes
+  5 %): a GLM le quedaba el 9,9 % de su cupo (unos 50 M de tokens) y se
+  dejaba de usar con cerca de 25 M sin gastar. Un turno del verificador de
+  F1b (sitios) gastó unos 5,5 M con la caché, así que un bloque que arranca
+  justo encima del 2 % (10 M en GLM) puede escalar `SIN_CUOTA` a media
+  corrida.
+- **DeepSeek con Sonnet verificando, sin cupo de GLM** (19-12-2026,
+  decisión de Juan): DeepSeek tenía el 40 % de su cupo cuando GLM se
+  acercaba al margen, y pasar el bloque entero a Sonnet y Opus gastaba
+  cuota de Claude en la implementación sin necesidad.
 - **El par sin NaN** es el que había antes del 07-12-2026: agy implementa y
   Sonnet verifica.
 - **Respaldo:** en el primer bloque con el respaldo (03-12-2026), Opus
