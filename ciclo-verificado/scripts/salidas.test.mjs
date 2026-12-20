@@ -34,7 +34,7 @@ function crearJunction(t, objetivo, enlace) {
 }
 
 describe('esRutaDeLogValida', () => {
-  for (const ruta of ['salidas/a.log', 'salidas/Sub_1/b-2.LOG', 'salidas/_x', 'salidas/9', 'salidas/a/b/c.txt']) {
+  for (const ruta of ['salidas/a.log', 'salidas/Sub_1/b-2.LOG', 'salidas/_x', 'salidas/9', 'salidas/a/b/c.txt', 'salidas/x-', 'salidas/a.b/c_']) {
     test(`acepta ${ruta}`, () => {
       assert.equal(esRutaDeLogValida(ruta), true);
     });
@@ -58,6 +58,9 @@ describe('esRutaDeLogValida', () => {
     'salidas/año.log',
     'salidas/a.log\n',
     'salidas/a:b.log',
+    'salidas/a.',
+    'salidas/sub./a.log',
+    'salidas/a..',
     null,
   ]) {
     test(`rechaza ${JSON.stringify(ruta)}`, () => {
@@ -326,6 +329,74 @@ describe('moverLogsRaiz', () => {
     const r = moverLogsRaiz({ repo, bloqueDir: bloque, logBase: 'r0-verificador', rutas: ['salidas/../src/base.js'] });
     assert.deepEqual(r, { ok: false, movidas: [], causa: 'la ruta sale de su carpeta: salidas/../src/base.js' });
     assert.equal(fs.readFileSync(path.join(repo, 'src', 'base.js'), 'utf8'), 'real\n');
+    assert.equal(fs.existsSync(path.join(bloque, 'salidas')), false);
+  });
+
+  test('una ruta con `..` que vuelve a salidas/ pero cuyo destino sale de la carpeta del turno no se mueve', (t) => {
+    const { repo, bloque } = entorno(t);
+    escribir(repo, 'salidas/a.log', 'a\n');
+    fs.mkdirSync(path.join(repo, 'salidas', 'sub'), { recursive: true });
+    const r = moverLogsRaiz({
+      repo,
+      bloqueDir: bloque,
+      logBase: 'r0-verificador',
+      rutas: ['salidas/sub/../../salidas/a.log'],
+    });
+    assert.deepEqual(r, { ok: false, movidas: [], causa: 'la ruta sale de su carpeta: salidas/sub/../../salidas/a.log' });
+    assert.equal(fs.readFileSync(path.join(repo, 'salidas', 'a.log'), 'utf8'), 'a\n');
+    assert.equal(fs.existsSync(path.join(bloque, 'salidas')), false);
+  });
+
+  test('si una subcarpeta del destino es un junction hacia fuera no se copia a traves de el', (t) => {
+    const { raiz, repo, bloque } = entorno(t);
+    escribir(repo, 'salidas/sub/a.log', 'a\n');
+    const otra = path.join(raiz, 'otra');
+    fs.mkdirSync(otra, { recursive: true });
+    const carpeta = path.join(bloque, 'salidas', 'raiz-r0-verificador');
+    fs.mkdirSync(carpeta, { recursive: true });
+    const sub = path.join(carpeta, 'sub');
+    if (!crearJunction(t, otra, sub)) return;
+    const r = moverLogsRaiz({ repo, bloqueDir: bloque, logBase: 'r0-verificador', rutas: ['salidas/sub/a.log'] });
+    assert.equal(r.ok, false);
+    assert.equal(r.causa, `no es una carpeta: ${sub.replace(/\\/g, '/')}`);
+    assert.deepEqual(fs.readdirSync(otra), []);
+    assert.equal(fs.readFileSync(path.join(repo, 'salidas', 'sub', 'a.log'), 'utf8'), 'a\n');
+  });
+
+  test('un junction en el destino de la segunda ruta detiene tambien la primera', (t) => {
+    const { raiz, repo, bloque } = entorno(t);
+    escribir(repo, 'salidas/a.log', 'a\n');
+    escribir(repo, 'salidas/sub/b.log', 'b\n');
+    const otra = path.join(raiz, 'otra');
+    fs.mkdirSync(otra, { recursive: true });
+    const carpeta = path.join(bloque, 'salidas', 'raiz-r0-verificador');
+    fs.mkdirSync(carpeta, { recursive: true });
+    if (!crearJunction(t, otra, path.join(carpeta, 'sub'))) return;
+    const r = moverLogsRaiz({
+      repo,
+      bloqueDir: bloque,
+      logBase: 'r0-verificador',
+      rutas: ['salidas/a.log', 'salidas/sub/b.log'],
+    });
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.movidas, []);
+    assert.equal(fs.readFileSync(path.join(repo, 'salidas', 'a.log'), 'utf8'), 'a\n');
+    assert.equal(fs.existsSync(path.join(carpeta, 'a.log')), false);
+    assert.deepEqual(fs.readdirSync(otra), []);
+  });
+
+  test('un origen fuera de salidas/ cuyo destino cae dentro de la carpeta del turno no se mueve', (t) => {
+    const { repo, bloque } = entorno(t);
+    escribir(repo, 'raiz-r0-verificador/a.log', 'real\n');
+    fs.mkdirSync(path.join(repo, 'salidas'), { recursive: true });
+    const r = moverLogsRaiz({
+      repo,
+      bloqueDir: bloque,
+      logBase: 'r0-verificador',
+      rutas: ['salidas/../raiz-r0-verificador/a.log'],
+    });
+    assert.deepEqual(r, { ok: false, movidas: [], causa: 'la ruta sale de su carpeta: salidas/../raiz-r0-verificador/a.log' });
+    assert.equal(fs.readFileSync(path.join(repo, 'raiz-r0-verificador', 'a.log'), 'utf8'), 'real\n');
     assert.equal(fs.existsSync(path.join(bloque, 'salidas')), false);
   });
 

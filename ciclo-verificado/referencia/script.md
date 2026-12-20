@@ -335,7 +335,8 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
      agregado al índice, sacado de él ni renombrado;
    - toda entrada de esa consulta, tal como la escribe git (sin cambiar `\`
      por `/`), es `salidas/` seguido de partes hechas solo de letras sin
-     tilde, números, `.`, `_` y `-`, que no empiezan con `.` ni con `-`.
+     tilde, números, `.`, `_` y `-`, que no empiezan con `.` ni con `-` y no
+     terminan en `.` (Windows quita el punto final).
      Así no pasan `..`, `\`, espacios ni tildes; un log con un nombre así
      escala, y el motivo nombra las entradas que no cumplen;
    - cada archivo es una de esas entradas, no estaba en la instantánea
@@ -350,10 +351,12 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    cambios del turno, los anota en `salidasMovidas`, escribe
    `r<ronda> verificador: movi <n> archivos de salidas/ a <carpeta>` en el log
    y sigue con el veredicto. Antes de copiar vuelve a comprobar, con la ruta
-   resuelta, que cada origen queda dentro de `salidas/`. Si algún origen
-   sale de ahí, si algún destino ya existe (aunque sea un enlace roto), si
-   `salidas/` del bloque o la carpeta del turno existen y no son carpetas de
-   verdad, o si falla una copia o un
+   resuelta, que cada origen queda dentro de `salidas/` y cada destino
+   dentro de la carpeta del turno. Si alguno sale, si algún destino ya
+   existe (aunque sea un enlace roto), si alguna carpeta entre `salidas/`
+   del bloque y la del archivo existe y no es una carpeta de verdad (un
+   enlace o un junction llevaría la copia fuera del bloque), o si falla una
+   copia o un
    borrado, escala `VERIFICADOR_FUERA_DE_CARPETA` con el motivo de siempre más
    `no se pudieron mover a la carpeta del bloque: <causa>` (y, si alguno ya se
    había movido, cuáles), sin sobrescribir nada. Si algo no cumple la lista,

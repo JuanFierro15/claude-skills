@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Cada parte de la ruta debajo de salidas/: letras sin tilde, numeros, punto,
-// guion y guion bajo, sin empezar con punto ni guion. Deja fuera `..`, `.`,
-// las partes vacias, `\`, espacios y todo caracter que no sea ASCII.
-const PARTE_VALIDA = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+// guion y guion bajo, sin empezar con punto ni guion y sin terminar en punto
+// (Windows lo recorta). Deja fuera `..`, `.`, las partes vacias, `\`,
+// espacios y todo caracter que no sea ASCII.
+const PARTE_VALIDA = /^[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$/;
 
 export function esRutaDeLogValida(ruta) {
   if (typeof ruta !== 'string' || !ruta.startsWith('salidas/')) return false;
@@ -149,15 +150,22 @@ export function moverLogsRaiz({ repo, bloqueDir, logBase, rutas }) {
     const planes = rutas.map((desde) => {
       const origen = path.resolve(repo, ...desde.split('/'));
       const destino = path.resolve(destinoCarpeta, ...desde.slice('salidas/'.length).split('/'));
-      // El destino repite la parte de debajo de salidas/, asi que queda dentro de
-      // destinoCarpeta si y solo si el origen queda dentro de salidas/.
-      if (!estaDentro(baseOrigen, origen)) {
+      if (!estaDentro(baseOrigen, origen) || !estaDentro(destinoCarpeta, destino)) {
         throw new Error(`la ruta sale de su carpeta: ${desde}`);
       }
       return { desde, origen, destino, hacia: destino.replace(/\\/g, '/') };
     });
-    exigirCarpetaReal(salidasBloque);
-    exigirCarpetaReal(destinoCarpeta);
+    // Cada carpeta desde salidas/ del bloque hasta la del archivo, si ya
+    // existe, es una carpeta de verdad: un junction o un enlace en cualquiera
+    // de ellas llevaria la copia fuera del bloque.
+    for (const plan of planes) {
+      let carpeta = salidasBloque;
+      exigirCarpetaReal(carpeta);
+      for (const parte of path.relative(salidasBloque, path.dirname(plan.destino)).split(path.sep)) {
+        carpeta = path.join(carpeta, parte);
+        exigirCarpetaReal(carpeta);
+      }
+    }
     for (const plan of planes) {
       if (existeEntrada(plan.destino)) {
         throw new Error(`el destino ya existe: ${plan.hacia}`);
