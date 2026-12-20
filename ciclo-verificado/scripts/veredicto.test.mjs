@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import path from 'node:path';
 import { describe, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   parsearSalidaAgy,
@@ -12,24 +9,27 @@ import {
   validarVeredictoParcial,
 } from './lib/veredicto.mjs';
 
-const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
-const RAIZ_REPO = path.resolve(DIR_SCRIPTS, '../..');
-
-async function cargarValidarVeredictoDeMain() {
-  const fuente = execFileSync(
-    'git',
-    ['-C', RAIZ_REPO, 'show', 'aea5d82eed4a9baa843a8a1da9bb1edc009c9e1b:ciclo-verificado/scripts/lib/veredicto.mjs'],
-    { encoding: 'utf8', windowsHide: true },
-  );
-  const comun = pathToFileURL(path.join(DIR_SCRIPTS, 'lib', 'comun.mjs')).href;
-  const fuenteConComun = fuente.replace("from './comun.mjs'", `from '${comun}'`);
-  const modulo = await import(
-    `data:text/javascript;base64,${Buffer.from(fuenteConComun, 'utf8').toString('base64')}`
-  );
-  return modulo.validarVeredicto;
+// Lectura de antes, sin reparar: el texto se lee con `parsearSalidaAgy`, que no
+// cambia (C8), y el objeto que da se valida por la via de objetos, que tampoco
+// repara. Un texto que no da objeto queda como en el codigo anterior: `response`
+// sin valor y `structured_output` con un valor que no es objeto ni texto, para
+// que tampoco se pase a leer `response`.
+function validarSinReparar(salida, requeridos) {
+  if (salida === null || typeof salida !== 'object' || Array.isArray(salida)) {
+    return validarVeredicto(salida, requeridos);
+  }
+  const copia = { ...salida };
+  if (copia.structured_output !== undefined && copia.structured_output !== null) {
+    if (typeof copia.structured_output === 'string') {
+      copia.structured_output = parsearSalidaAgy(copia.structured_output) ?? false;
+    }
+  } else if (typeof copia.response === 'string') {
+    copia.response = parsearSalidaAgy(copia.response) ?? undefined;
+  }
+  return validarVeredicto(copia, requeridos);
 }
 
-const main = { validarVeredicto: await cargarValidarVeredictoDeMain() };
+const main = { validarVeredicto: validarSinReparar };
 
 const DESCRIPCION_ROTA = "'!/^\\d+$/.test(v)' → false";
 const DESCRIPCION_BIEN_ESCAPADA = "'!/^\\\\d+$/.test(v)' → false";

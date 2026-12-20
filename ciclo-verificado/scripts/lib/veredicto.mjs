@@ -184,26 +184,17 @@ function extraerObjetoVeredicto(salidaAgy) {
   if (salidaAgy.structured_output !== undefined && salidaAgy.structured_output !== null) {
     if (esObjetoPlano(salidaAgy.structured_output)) return salidaAgy.structured_output;
     if (typeof salidaAgy.structured_output === 'string') {
-      return parsearSalidaAgy(salidaAgy.structured_output);
+      return ultimoObjetoJsonReparado(salidaAgy.structured_output);
     }
     return null;
   }
   if (esObjetoPlano(salidaAgy.response)) return salidaAgy.response;
-  if (typeof salidaAgy.response === 'string') return parsearSalidaAgy(salidaAgy.response);
+  if (typeof salidaAgy.response === 'string') return ultimoObjetoJsonReparado(salidaAgy.response);
   return null;
 }
 
-function textoDeVeredicto(salidaAgy) {
-  if (!esObjetoPlano(salidaAgy)) return null;
-  if (salidaAgy.structured_output !== undefined && salidaAgy.structured_output !== null) {
-    return typeof salidaAgy.structured_output === 'string' ? salidaAgy.structured_output : null;
-  }
-  return typeof salidaAgy.response === 'string' ? salidaAgy.response : null;
-}
-
 function validarVeredictoCore(salidaAgy, requeridos, conocidos) {
-  const texto = textoDeVeredicto(salidaAgy);
-  const obj = texto !== null ? ultimoObjetoJsonReparado(texto) : extraerObjetoVeredicto(salidaAgy);
+  const obj = extraerObjetoVeredicto(salidaAgy);
   if (!obj) {
     return { valido: false, motivo: 'sin JSON' };
   }
