@@ -175,8 +175,11 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
   El script marca solo las señales que puede ver en el texto (sección 4); el
   criterio sigue haciendo falta para lo demás, como una dependencia nueva,
-  una prueba que ya no llega a su rama o una línea cambiada en una prueba
-  que ya existía (issue #45).
+  una prueba que ya no llega a su rama o un dato de prueba cambiado en un
+  archivo que no es código (un `.json`, un `.snap`). Las líneas cambiadas o
+  borradas de una prueba que ya existía sí las marca (`pruebaCambiada`), pero
+  no sabe cuáles son ajustables: eso lo compara el verificador con la
+  instrucción.
 
 - **Pruebas viejas que el cambio deja desactualizadas:** la instrucción las
   lista como ajustables, cada una con el cambio exacto que necesita, y su
@@ -414,11 +417,13 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
 6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
    verificador, que devuelve un veredicto con el esquema
    `esquemas/veredicto.json`. Controla que solo tocó su carpeta.
-7. Busca señales de pruebas debilitadas en las líneas agregadas frente a
+7. Busca señales de pruebas debilitadas en los cambios frente a
    `HEAD`: `foco` (`fit`, `fdescribe`, `.only`), `omitida`, `silenciador`
    (`eslint-disable`, `@ts-ignore`, `# noqa`...), `pruebaBorrada`,
-   `menosAserciones` y `configuracion`. Van al final de `verificacion.md`
-   para que el verificador justifique cada una o la marque como hallazgo.
+   `menosAserciones`, `pruebaCambiada` (líneas cambiadas o borradas en una
+   prueba que ya existía) y `configuracion`. Van al final de
+   `verificacion.md` para que el verificador justifique cada una o la marque
+   como hallazgo.
    Un `foco` en un archivo del implementador vuelve como hallazgo
    bloqueante sin correr `comandoPrueba`; en `pruebasVerificador` escala
    `PRUEBAS_ENFOCADAS`. Las demás señales las pesa el verificador.
@@ -463,8 +468,8 @@ si algo de otra tarea se cayó:
   quiere decir que hubo un problema, sino que sus accesos no se vieron: si el
   bloque toca algo sensible, mirar el diff con eso en mente.
 - `senalesDebilitamiento`: cada `omitida`, `silenciador`, `pruebaBorrada`,
-  `menosAserciones` o `configuracion` que no pida la instrucción se revisa en
-  el diff antes del PR.
+  `menosAserciones`, `pruebaCambiada` o `configuracion` que no pida la
+  instrucción se revisa en el diff antes del PR.
 - `procesosCerrados`: si algo de otra tarea se cayó durante el ciclo, mirar
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede

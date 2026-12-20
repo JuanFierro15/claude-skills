@@ -453,7 +453,7 @@ export async function main() {
       if (senales.length > 0) {
         const contar = (tipo) => senales.filter((senal) => senal.tipo === tipo).length;
         log(
-          `r${ronda} ${rol}: senales ${senales.length} (foco ${contar('foco')}, omitidas ${contar('omitida')}, silenciadores ${contar('silenciador')}, pruebas borradas ${contar('pruebaBorrada')}, menos aserciones ${contar('menosAserciones')}, configuracion ${contar('configuracion')})`,
+          `r${ronda} ${rol}: senales ${senales.length} (foco ${contar('foco')}, omitidas ${contar('omitida')}, silenciadores ${contar('silenciador')}, pruebas borradas ${contar('pruebaBorrada')}, menos aserciones ${contar('menosAserciones')}, configuracion ${contar('configuracion')}, pruebas cambiadas ${contar('pruebaCambiada')})`,
         );
       }
       return senales;
