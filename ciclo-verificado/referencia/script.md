@@ -325,7 +325,43 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    Juan. `--tools` deja solo las herramientas que la auditoría lee (`Bash`,
    `Read`, `Write`, `Edit`, `Glob`, `Grep`, `NotebookEdit` y `WebSearch`):
    sin `Task` no hay subagentes, sin `Skill` no carga skills.
-7. Controla que el verificador solo tocó su carpeta.
+7. Controla que el verificador solo tocó su carpeta. Si lo único que tocó
+   fuera de su carpeta son logs nuevos de la raíz, los mueve. Cuenta como
+   log nuevo solo lo que cumple todo esto (la lógica está en
+   `scripts/lib/salidas.mjs`):
+   - todos los archivos de fuera empiezan exactamente por `salidas/`;
+   - `git status --porcelain=v1 -z -uall -- salidas/` responde, y todas sus
+     entradas son `??`: nada en `salidas/` está modificado, borrado,
+     agregado al índice, sacado de él ni renombrado;
+   - toda entrada de esa consulta, tal como la escribe git (sin cambiar `\`
+     por `/`), es `salidas/` seguido de partes hechas solo de letras sin
+     tilde, números, `.`, `_` y `-`, que no empiezan con `.` ni con `-` y no
+     terminan en `.` (Windows quita el punto final).
+     Así no pasan `..`, `\`, espacios ni tildes; un log con un nombre así
+     escala, y el motivo nombra las entradas que no cumplen;
+   - cada archivo es una de esas entradas, no estaba en la instantánea
+     previa y es un archivo normal, y cada carpeta entre `salidas/` y él es
+     una carpeta de verdad (no un enlace simbólico ni un junction).
+
+   Los mueve a
+   `<carpeta del bloque>/salidas/raiz-<turno>/<ruta debajo de salidas/>`
+   (copia y borra el original, crea las carpetas y luego borra las carpetas
+   de esos archivos que quedaron vacías, incluida `salidas/` si quedó
+   vacía; ninguna otra). Quita esos archivos de los archivos del verificador y de los
+   cambios del turno, los anota en `salidasMovidas`, escribe
+   `r<ronda> verificador: movi <n> archivos de salidas/ a <carpeta>` en el log
+   y sigue con el veredicto. Antes de copiar vuelve a comprobar, con la ruta
+   resuelta, que cada origen queda dentro de `salidas/` y cada destino
+   dentro de la carpeta del turno. Si alguno sale, si algún destino ya
+   existe (aunque sea un enlace roto), si alguna carpeta entre `salidas/`
+   del bloque y la del archivo existe y no es una carpeta de verdad (un
+   enlace o un junction llevaría la copia fuera del bloque), o si falla una
+   copia o un
+   borrado, escala `VERIFICADOR_FUERA_DE_CARPETA` con el motivo de siempre más
+   `no se pudieron mover a la carpeta del bloque: <causa>` (y, si alguno ya se
+   había movido, cuáles), sin sobrescribir nada. Si algo no cumple la lista,
+   escala como antes y no mueve nada; si fue `git status` el que falló, el
+   motivo lo dice.
 8. Después de cada turno del implementador y del verificador busca las
    señales de pruebas debilitadas (ver "Señales"). Decide `CAMBIOS` si el
    veredicto es `CAMBIOS`, si algún criterio no se cumple o si hay un
@@ -632,6 +668,11 @@ prueba final y los ids de conversación:
   `huerfano`). Un descendiente enlaza con su padre solo si el observador lo
   vio vivo cuando nació (o está en la foto final); con un PID reutilizado la
   cadena se corta y el proceso ajeno no se cierra.
+- `salidasMovidas`: los logs nuevos del verificador que el script movió de
+  `salidas/` de la raíz a la carpeta del bloque, uno por archivo con
+  `turno` (por ejemplo `r0-verificador`), `desde` (la ruta relativa, como
+  `salidas/a.log`) y `hacia` (la ruta absoluta con `/` de su destino). Lista
+  vacía si no se movió ninguno.
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
 - `supervisor`: presente solo si `ciclo.json` trae `supervisor`. Objeto
@@ -650,14 +691,14 @@ prueba final y los ids de conversación:
 - Las pruebas están en `scripts/ciclo.test.mjs`,
   `scripts/metricas.test.mjs`, `scripts/senales.test.mjs`, `scripts/supervisor.test.mjs`,
   `scripts/supervisor-revision-previa.test.mjs`, `scripts/revision-previa.test.mjs`,
-  `scripts/veredicto.test.mjs` y las de los
+  `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
   carpeta por bloque). Se
   corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/veredicto.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/veredicto.test.mjs ciclo-verificado/scripts/salidas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código

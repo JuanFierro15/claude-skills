@@ -369,6 +369,7 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
       permitidos: cfg.permitidos,
       comandoPrueba: cfg.comandoPrueba,
       criteriosContenido,
+      salidas: path.join(bloqueDir, 'salidas').replace(/\\/g, '/'),
     });
   } catch (err) {
     return { ok: false, motivo: err.message };

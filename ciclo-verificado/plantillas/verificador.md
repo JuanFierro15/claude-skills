@@ -10,6 +10,7 @@ abajo, e intentar romperlo. No lo arreglas tú.
 ## Reglas
 
 1. {{REGLA_ARCHIVOS}}
+   Tus logs, las salidas de tus pruebas y tus temporales van en `{{SALIDAS}}`, con ruta absoluta; nunca en otra carpeta del repositorio, tampoco en su raíz.
 2. Cada criterio se comprueba ejecutando algo de verdad (una prueba, un
    comando, una petición). Solo si no se puede ejecutar, se comprueba leyendo
    el código, y la evidencia lo dice. La evidencia nombra qué corriste y qué

@@ -326,6 +326,7 @@ export function generarVerificacionMd({
   permitidos,
   comandoPrueba,
   criteriosContenido,
+  salidas = 'salidas/ junto a verificacion.md',
 }) {
   const reglaArchivos = pruebasVerificador
     ? `No modificas ningún archivo fuera de \`${pruebasVerificador}\`. Ahí puedes crear tus propias pruebas para comprobar los criterios y los casos que pueden fallar.`
@@ -335,13 +336,14 @@ export function generarVerificacionMd({
     BLOQUE: bloque,
     INSTRUCCION: rutaInstruccion,
     REGLA_ARCHIVOS: reglaArchivos,
+    SALIDAS: salidas,
     PERMITIDOS: permitidos.map((g) => `\`${g}\``).join(', '),
     COMANDO_PRUEBA: comandoPrueba,
     CRITERIOS: quitarBom(criteriosContenido).trimEnd(),
   };
 
   const resultado = plantilla.replace(
-    /\{\{(BLOQUE|INSTRUCCION|REGLA_ARCHIVOS|PERMITIDOS|COMANDO_PRUEBA|CRITERIOS)\}\}/g,
+    /\{\{(BLOQUE|INSTRUCCION|REGLA_ARCHIVOS|SALIDAS|PERMITIDOS|COMANDO_PRUEBA|CRITERIOS)\}\}/g,
     (_, clave) => mapa[clave],
   );
 

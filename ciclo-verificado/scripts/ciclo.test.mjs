@@ -2143,6 +2143,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'turnosSinAuditar',
       'procesosCerrados',
       'cupoNan',
+      'salidasMovidas',
       'senalesDebilitamiento',
     ]);
   });
@@ -12898,3 +12899,1107 @@ describe('V67: veredicto con barras invertidas sin escapar', () => {
     assert.equal(valorFlag(llamadasOpencode[2].argv, '--session'), 'ses-v0');
   });
 });
+describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
+  test('V68 C1. verificacion.md trae la ruta absoluta de salidas/ del bloque con / y sin marcadores, tambien con pruebasVerificador null', (t) => {
+    const env = crearEntorno(t, {
+      bloqueNombre: '3-bloque con espacios y tildes áé',
+      ciclo: cicloOpencode(),
+      pasos: [],
+    });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    const md = fs.readFileSync(path.join(env.bloque, 'verificacion.md'), 'utf8');
+    const salidas = rutaConBarras(path.join(env.bloque, 'salidas'));
+    assert.ok(salidas.includes('/salidas'));
+    assert.ok(md.includes(`van en \`${salidas}\`, con ruta absoluta`));
+    assert.ok(md.includes('nunca en otra carpeta del repositorio, tampoco en su raíz'));
+    assert.equal(md.includes('{{'), false);
+
+    const envNull = crearEntorno(t, {
+      bloqueNombre: '3-bloque sin pruebas',
+      ciclo: cicloOpencode({ pruebasVerificador: null }),
+      pasos: [],
+    });
+    const resNull = correrOpencode(envNull, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(resNull.status, 0, resNull.stderr);
+    assert.equal(resNull.resultado.estado, 'APROBADO');
+    const mdNull = fs.readFileSync(path.join(envNull.bloque, 'verificacion.md'), 'utf8');
+    const salidasNull = rutaConBarras(path.join(envNull.bloque, 'salidas'));
+    assert.ok(mdNull.includes(`van en \`${salidasNull}\`, con ruta absoluta`));
+    assert.equal(mdNull.includes('{{'), false);
+
+    const mdSinRuta = generarVerificacionMd({
+      plantilla: PLANTILLA_VERIF,
+      bloque: 'b',
+      rutaInstruccion: 'i',
+      pruebasVerificador: null,
+      permitidos: ['src/**'],
+      comandoPrueba: 'npm test',
+      criteriosContenido: CRITERIOS_BASE,
+    });
+    assert.ok(
+      mdSinRuta.includes('van en `salidas/ junto a verificacion.md`, con ruta absoluta'),
+    );
+  });
+
+  test('V68 C2. mueve salidas/a.log y salidas/sub/b.log a raiz-r0-verificador y el ciclo aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'contenido a\n', 'salidas/sub/b.log': 'contenido b\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.archivosVerificador.includes('salidas/a.log'), false);
+    assert.equal(res.resultado.archivosVerificador.includes('salidas/sub/b.log'), false);
+    assert.deepEqual(res.resultado.archivosVerificador, []);
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'), 'utf8'),
+      'contenido a\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'sub', 'b.log'), 'utf8'),
+      'contenido b\n',
+    );
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas')), false);
+    const haciaA = rutaConBarras(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'));
+    const haciaB = rutaConBarras(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'sub', 'b.log'));
+    assert.deepEqual(res.resultado.salidasMovidas, [
+      { turno: 'r0-verificador', desde: 'salidas/a.log', hacia: haciaA },
+      { turno: 'r0-verificador', desde: 'salidas/sub/b.log', hacia: haciaB },
+    ]);
+    assert.ok(res.stderr.includes('r0 verificador: fin (0 archivos cambiados)'));
+  });
+
+  test('V68 C2 CAMBIOS. con logs movidos y veredicto CAMBIOS pasa a la ronda de correccion con sus hallazgos', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: false, C2: true, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', linea: 1, criterio: 'C1', bloqueante: true, descripcion: 'Falta la funcion principal' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C1: true }, 'r1') });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'contenido a\n', 'salidas/sub/b.log': 'contenido b\n' },
+          salida: [eventoTexto('ses-v0', JSON.stringify(r0)), eventoPaso('ses-v0')],
+        },
+        pasoOpencodeImpl({ session: 'ses-i1', contenido: 'v1\n' }),
+        pasoOpencodeVerif(r1, { session: 'ses-v1' }),
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    assert.ok(
+      fs.readFileSync(path.join(env.bloque, 'hallazgos-r1.md'), 'utf8').includes('Falta la funcion principal'),
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'), 'utf8'),
+      'contenido a\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'sub', 'b.log'), 'utf8'),
+      'contenido b\n',
+    );
+    assert.equal(res.resultado.salidasMovidas.length, 2);
+    assert.equal(res.resultado.salidasMovidas[0].turno, 'r0-verificador');
+    assert.equal(res.resultado.salidasMovidas[0].desde, 'salidas/a.log');
+    assert.equal(res.resultado.salidasMovidas[1].desde, 'salidas/sub/b.log');
+    assert.deepEqual(res.resultado.archivosVerificador, []);
+  });
+
+  test('V68 C3. log nuevo de salidas/ junto a src/x.js escala como hoy y no mueve nada', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'log\n', 'src/x.js': 'editado\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/a.log, src/x.js',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'log\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C3 pruebas. log nuevo junto a un archivo permitido en su carpeta y otro fuera escala con los de fuera', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: {
+            'salidas/a.log': 'log\n',
+            'tests/verif/ok.test.js': 'ok\n',
+            'src/y.js': 'no\n',
+          },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/a.log, src/y.js',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'log\n');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'tests', 'verif', 'ok.test.js'), 'utf8'), 'ok\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+  });
+
+  test('V68 C4a. archivo de salidas/ en HEAD y cambiado escala como hoy y no se mueve', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.mkdirSync(path.join(env.repo, 'salidas'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'inicial\n', 'utf8');
+    gitEn(env.repo, ['add', '-A']);
+    gitEn(env.repo, ['commit', '-m', 'log en head']);
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/en-head.log': 'cambiado\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/en-head.log',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'utf8'), 'cambiado\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C4b. archivo de salidas/ en HEAD y borrado escala como hoy y no se mueve', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.mkdirSync(path.join(env.repo, 'salidas'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'inicial\n', 'utf8');
+    gitEn(env.repo, ['add', '-A']);
+    gitEn(env.repo, ['commit', '-m', 'log en head']);
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          borrar: ['salidas/en-head.log'],
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/en-head.log',
+    );
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'en-head.log')), false);
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C4c. archivo sin seguimiento de salidas/ previo al turno y cambiado escala como hoy y no se mueve', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.mkdirSync(path.join(env.repo, 'salidas'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'previa.log'), 'antes\n', 'utf8');
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/previa.log': 'despues\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/previa.log',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'previa.log'), 'utf8'), 'despues\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  for (const ruta of ['salidas2/x.log', 'src/salidas/x.log', 'Salidas/x.log', 'salidas.log', 'salidas']) {
+    test(`V68 C5. ${ruta} escala como hoy y no se mueve`, (t) => {
+      const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+      const res = correrOpencode(env, {
+        opencode: [
+          pasoOpencodeImpl(),
+          {
+            escribir: { [ruta]: 'no\n' },
+            salida: [
+              eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+              eventoPaso('ses-v0'),
+            ],
+          },
+        ],
+      });
+      assert.equal(res.status, 1);
+      assert.equal(res.resultado.estado, 'ESCALADO');
+      assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+      assert.equal(res.resultado.motivo, `el verificador modifico archivos fuera de su carpeta: ${ruta}`);
+      assert.equal(fs.readFileSync(path.join(env.repo, ruta), 'utf8'), 'no\n');
+      assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+      assert.deepEqual(res.resultado.salidasMovidas, []);
+    });
+  }
+
+  test('V68 C6a. destino existente en la carpeta del bloque escala con el motivo y no sobrescribe ni mueve', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const destino = path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log');
+    fs.mkdirSync(path.dirname(destino), { recursive: true });
+    fs.writeFileSync(destino, 'otro contenido\n', 'utf8');
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'nuevo contenido\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    const hacia = rutaConBarras(destino);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      `el verificador modifico archivos fuera de su carpeta: salidas/a.log; no se pudieron mover a la carpeta del bloque: el destino ya existe: ${hacia}`,
+    );
+    assert.equal(fs.readFileSync(destino, 'utf8'), 'otro contenido\n');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'nuevo contenido\n');
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C6b. destino padre que es un archivo escala con el motivo, sin excepcion no atrapada', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const bloqueo = path.join(env.bloque, 'salidas', 'raiz-r0-verificador');
+    fs.mkdirSync(path.dirname(bloqueo), { recursive: true });
+    fs.writeFileSync(bloqueo, 'bloqueo\n', 'utf8');
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'nuevo contenido\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.ok(
+      res.resultado.motivo.startsWith(
+        'el verificador modifico archivos fuera de su carpeta: salidas/a.log; no se pudieron mover a la carpeta del bloque: ',
+      ),
+    );
+    assert.match(
+      res.resultado.motivo,
+      /no se pudieron mover a la carpeta del bloque: (EEXIST|ENOTDIR|ENOENT|no es una carpeta: )[^\n]*raiz-r0-verificador/,
+    );
+    assert.equal(res.resultado.motivo.includes('ya movidos'), false);
+    assert.equal(fs.readFileSync(bloqueo, 'utf8'), 'bloqueo\n');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'nuevo contenido\n');
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C6c. si falla una copia despues de mover otro archivo, el motivo dice cuales ya se movieron', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const raizDestino = path.join(env.bloque, 'salidas', 'raiz-r0-verificador');
+    const preload = path.join(env.raiz, 'preload-copia.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        const original = fs.copyFileSync;
+        fs.copyFileSync = function (desde, hacia) {
+          if (String(desde).replace(/\\\\/g, '/').endsWith('repo/salidas/sub/b.log')) {
+            throw Object.assign(new Error("EACCES: permission denied, copyfile '" + desde + "'"), { code: 'EACCES' });
+          }
+          return original.apply(this, arguments);
+        };
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'contenido a\n', 'salidas/sub/b.log': 'contenido b\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.match(
+      res.resultado.motivo,
+      /^el verificador modifico archivos fuera de su carpeta: salidas\/a\.log, salidas\/sub\/b\.log; no se pudieron mover a la carpeta del bloque: EACCES: permission denied, copyfile '[^\n]*[\\/]sub[\\/]b\.log'; ya movidos: salidas\/a\.log$/,
+    );
+    assert.equal(fs.readFileSync(path.join(raizDestino, 'a.log'), 'utf8'), 'contenido a\n');
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'a.log')), false);
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'sub', 'b.log'), 'utf8'), 'contenido b\n');
+    assert.deepEqual(res.resultado.archivosVerificador, ['salidas/sub/b.log']);
+    assert.deepEqual(res.resultado.salidasMovidas, [
+      {
+        turno: 'r0-verificador',
+        desde: 'salidas/a.log',
+        hacia: rutaConBarras(path.join(raizDestino, 'a.log')),
+      },
+    ]);
+  });
+
+  test('V68 C7a. dos rondas guardan los logs en raiz-r0-verificador y raiz-r1-verificador y acumulan salidasMovidas', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const r0 = hacerVeredicto('CAMBIOS', {
+      criterios: criteriosVeredicto({ C1: false, C2: true, C3: true }),
+      hallazgos: [{ archivo: 'src/app.js', linea: 1, criterio: 'C1', bloqueante: true, descripcion: 'Falta C1' }],
+    });
+    const r1 = hacerVeredicto('APROBADO', { criterios: criteriosVeredicto({ C1: true }, 'r1') });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'r0\n' },
+          salida: [eventoTexto('ses-v0', JSON.stringify(r0)), eventoPaso('ses-v0')],
+        },
+        pasoOpencodeImpl({ session: 'ses-i1', contenido: 'v1\n' }),
+        {
+          escribir: { 'salidas/a.log': 'r1\n' },
+          salida: [eventoTexto('ses-v1', JSON.stringify(r1)), eventoPaso('ses-v1')],
+        },
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.correcciones, 1);
+    const destino0 = rutaConBarras(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'));
+    const destino1 = rutaConBarras(path.join(env.bloque, 'salidas', 'raiz-r1-verificador', 'a.log'));
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'), 'utf8'),
+      'r0\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r1-verificador', 'a.log'), 'utf8'),
+      'r1\n',
+    );
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, [
+      { turno: 'r0-verificador', desde: 'salidas/a.log', hacia: destino0 },
+      { turno: 'r1-verificador', desde: 'salidas/a.log', hacia: destino1 },
+    ]);
+    assert.ok(
+      res.stderr.includes(
+        `r0 verificador: movi 1 archivos de salidas/ a ${rutaConBarras(path.join(env.bloque, 'salidas', 'raiz-r0-verificador'))}`,
+      ),
+    );
+    assert.ok(
+      res.stderr.includes(
+        `r1 verificador: movi 1 archivos de salidas/ a ${rutaConBarras(path.join(env.bloque, 'salidas', 'raiz-r1-verificador'))}`,
+      ),
+    );
+  });
+
+  test('V68 C7b. en el reintento por veredicto invalido los logs van a raiz-r0-verificador-reintento', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'primero\n' },
+          salida: [eventoTexto('ses-v0', 'esto no es JSON'), eventoPaso('ses-v0')],
+        },
+        {
+          escribir: { 'salidas/a.log': 'reintento\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    const destino0 = rutaConBarras(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'));
+    const destinoR = rutaConBarras(
+      path.join(env.bloque, 'salidas', 'raiz-r0-verificador-reintento', 'a.log'),
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'), 'utf8'),
+      'primero\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador-reintento', 'a.log'), 'utf8'),
+      'reintento\n',
+    );
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, [
+      { turno: 'r0-verificador', desde: 'salidas/a.log', hacia: destino0 },
+      { turno: 'r0-verificador-reintento', desde: 'salidas/a.log', hacia: destinoR },
+    ]);
+  });
+
+  test('V68 C8. deja las carpetas que conservan archivos ignorados y borra las que quedaron vacias', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.writeFileSync(path.join(env.repo, '.gitignore'), '*.tmp\n', 'utf8');
+    gitEn(env.repo, ['add', '.gitignore']);
+    gitEn(env.repo, ['commit', '-m', 'ignora tmp']);
+    fs.mkdirSync(path.join(env.repo, 'salidas', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'viejo.tmp'), 'viejo\n', 'utf8');
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'sub', 'viejo2.tmp'), 'viejo2\n', 'utf8');
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: {
+            'salidas/a.log': 'a\n',
+            'salidas/otra/c.log': 'c\n',
+            'salidas/vacia/d.log': 'd\n',
+          },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'viejo.tmp'), 'utf8'), 'viejo\n');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'sub', 'viejo2.tmp'), 'utf8'), 'viejo2\n');
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'otra')), false);
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'vacia')), false);
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'a.log')), false);
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log'), 'utf8'),
+      'a\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'otra', 'c.log'), 'utf8'),
+      'c\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'vacia', 'd.log'), 'utf8'),
+      'd\n',
+    );
+    assert.deepEqual(
+      res.resultado.salidasMovidas.map((m) => m.desde),
+      ['salidas/a.log', 'salidas/otra/c.log', 'salidas/vacia/d.log'],
+    );
+  });
+
+  test('V68 C9. si el implementador escribe salidas/a.log escala FUERA_DE_PERMITIDOS y no se mueve nada', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl({ archivo: 'salidas/a.log', contenido: 'impl\n' })],
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'FUERA_DE_PERMITIDOS');
+    assert.equal(
+      res.resultado.motivo,
+      'el implementador modifico archivos fuera de permitidos: salidas/a.log',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'impl\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C10. resultado.json trae salidasMovidas siempre y el log dice cuantos archivos movio y adonde', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const res = correrOpencode(env, {
+      opencode: [pasoOpencodeImpl(), pasoOpencodeVerif(hacerVeredicto('APROBADO'))],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+
+    const envConfig = crearEntorno(t, { escribirCiclo: false, ciclo: cicloOpencode(), pasos: [] });
+    const resConfig = correrOpencode(envConfig, { opencode: [] });
+    assert.equal(resConfig.status, 2);
+    assert.equal(resConfig.resultado.codigo, 'CONFIGURACION');
+    assert.deepEqual(resConfig.resultado.salidasMovidas, []);
+
+    const envEsc = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const resEsc = correrOpencode(envEsc, {
+      opencode: [pasoOpencodeImpl({ archivo: 'otro/x.js' })],
+    });
+    assert.equal(resEsc.status, 1);
+    assert.equal(resEsc.resultado.estado, 'ESCALADO');
+    assert.deepEqual(resEsc.resultado.salidasMovidas, []);
+
+    const sinArg = spawnSync(process.execPath, [RUTA_CICLO], { encoding: 'utf8', windowsHide: true });
+    assert.deepEqual(JSON.parse(sinArg.stdout).salidasMovidas, []);
+
+    const envLog = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const resLog = correrOpencode(envLog, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'a\n', 'salidas/sub/b.log': 'b\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(resLog.status, 0, resLog.stderr);
+    const carpetaDestino = rutaConBarras(
+      path.join(envLog.bloque, 'salidas', 'raiz-r0-verificador'),
+    );
+    const lineasMovi = resLog.stderr
+      .split(/\r?\n/)
+      .filter((linea) => linea.includes('verificador: movi '));
+    assert.equal(lineasMovi.length, 1);
+    assert.ok(
+      lineasMovi[0].endsWith(`r0 verificador: movi 2 archivos de salidas/ a ${carpetaDestino}`),
+    );
+  });
+
+  test('V68 C4d. si git status falla no se mueve un archivo con seguimiento y el motivo dice que git fallo', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.mkdirSync(path.join(env.repo, 'salidas'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'inicial\n', 'utf8');
+    gitEn(env.repo, ['add', '-A']);
+    gitEn(env.repo, ['commit', '-m', 'log en head']);
+    const preload = path.join(env.raiz, 'preload-ls.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import cp from 'node:child_process';
+        import { syncBuiltinESMExports } from 'node:module';
+        const original = cp.spawnSync;
+        cp.spawnSync = function (cmd, args, opts) {
+          if (cmd === 'git' && args.includes('status') && args.includes('salidas/')) {
+            return { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: fallo simulado') };
+          }
+          return original.apply(this, arguments);
+        };
+        syncBuiltinESMExports();
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/en-head.log': 'cambiado\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/en-head.log; no se pudo consultar git status (codigo 128), asi que no se movio nada',
+    );
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'en-head.log')), true);
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'utf8'), 'cambiado\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C4e. un archivo de salidas/ quitado con git rm en el turno escala con el motivo de siempre', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.mkdirSync(path.join(env.repo, 'salidas'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'inicial\n', 'utf8');
+    gitEn(env.repo, ['add', '-A']);
+    gitEn(env.repo, ['commit', '-m', 'log en head']);
+    const preload = path.join(env.raiz, 'preload-git-rm.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        import { spawnSync } from 'node:child_process';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/en-head.log') && fs.readFileSync('salidas/en-head.log', 'utf8') === 'marca\\n') {
+              spawnSync('git', ['rm', '-f', '-q', 'salidas/en-head.log']);
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/en-head.log': 'marca\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/en-head.log',
+    );
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'en-head.log')), false);
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C4f. un archivo de HEAD sacado del indice con git rm --cached en el turno escala y no se mueve', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.mkdirSync(path.join(env.repo, 'salidas'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'inicial\n', 'utf8');
+    gitEn(env.repo, ['add', '-A']);
+    gitEn(env.repo, ['commit', '-m', 'log en head']);
+    const preload = path.join(env.raiz, 'preload-git-rm-cached.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        import { spawnSync } from 'node:child_process';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/en-head.log') && fs.readFileSync('salidas/en-head.log', 'utf8') === 'marca\\n') {
+              spawnSync('git', ['rm', '--cached', '-q', 'salidas/en-head.log']);
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/en-head.log': 'marca\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/en-head.log',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'en-head.log'), 'utf8'), 'marca\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C5f. una carpeta con su propio repositorio dentro de salidas/ junto a un log escala y no mueve nada', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const preload = path.join(env.raiz, 'preload-subrepo.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        import { spawnSync } from 'node:child_process';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/a.log') && !fs.existsSync('salidas/subrepo')) {
+              fs.mkdirSync('salidas/subrepo', { recursive: true });
+              spawnSync('git', ['init', '-q', 'salidas/subrepo']);
+              fs.writeFileSync('salidas/subrepo/b.txt', 'b\\n', 'utf8');
+              spawnSync('git', ['-C', 'salidas/subrepo', 'add', '-A']);
+              spawnSync('git', ['-C', 'salidas/subrepo', '-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-q', '-m', 'x']);
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'log\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/a.log, salidas/subrepo/; solo se mueven nombres con letras sin tilde, numeros, punto, guion y guion bajo, y no cumplen: "salidas/subrepo/"',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'log\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C5g. un enlace simbolico nuevo en salidas/ escala y no copia su destino', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const objetivo = path.join(env.raiz, 'secreto.txt');
+    fs.writeFileSync(objetivo, 'secreto\n', 'utf8');
+    try {
+      fs.symlinkSync(objetivo, path.join(env.raiz, 'prueba-enlace'), 'file');
+    } catch (err) {
+      t.skip(`este sistema no deja crear enlaces simbolicos (${err.code})`);
+      return;
+    }
+    const preload = path.join(env.raiz, 'preload-enlace.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/marca.txt')) {
+              fs.rmSync('salidas/marca.txt');
+              fs.symlinkSync(${JSON.stringify(objetivo)}, 'salidas/fuga.log', 'file');
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/marca.txt': 'x\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/fuga.log',
+    );
+    assert.equal(fs.lstatSync(path.join(env.repo, 'salidas', 'fuga.log')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C8c. una carpeta vacia de salidas/ que ya existia y no es de los archivos movidos se deja', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.mkdirSync(path.join(env.repo, 'salidas', 'ajena'), { recursive: true });
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/sub/a.log': 'log\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'sub', 'a.log'), 'utf8'),
+      'log\n',
+    );
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'sub')), false);
+    assert.equal(fs.statSync(path.join(env.repo, 'salidas', 'ajena')).isDirectory(), true);
+  });
+
+  test('V68 C6d. si falla el borrado del original el motivo nombra la copia que quedo en el destino', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const preload = path.join(env.raiz, 'preload-unlink.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        const original = fs.unlinkSync;
+        fs.unlinkSync = function (ruta) {
+          if (String(ruta).replace(/\\\\/g, '/').endsWith('repo/salidas/a.log')) {
+            throw Object.assign(new Error("EPERM: operation not permitted, unlink '" + ruta + "'"), { code: 'EPERM' });
+          }
+          return original.apply(this, arguments);
+        };
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/a.log': 'a\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    const destino = path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'a.log');
+    const hacia = rutaConBarras(destino);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.ok(
+      res.resultado.motivo.startsWith(
+        'el verificador modifico archivos fuera de su carpeta: salidas/a.log; no se pudieron mover a la carpeta del bloque: ',
+      ),
+    );
+    assert.ok(res.resultado.motivo.includes('EPERM'));
+    assert.ok(res.resultado.motivo.includes(`quedo copia en ${hacia}`));
+    assert.equal(fs.readFileSync(destino, 'utf8'), 'a\n');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'a.log'), 'utf8'), 'a\n');
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C8b. salidas/ con solo una subcarpeta que conserva un ignorado se deja y el ciclo aprueba', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    fs.writeFileSync(path.join(env.repo, '.gitignore'), '*.tmp\n', 'utf8');
+    gitEn(env.repo, ['add', '.gitignore']);
+    gitEn(env.repo, ['commit', '-m', 'ignora tmp']);
+    fs.mkdirSync(path.join(env.repo, 'salidas', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(env.repo, 'salidas', 'sub', 'viejo.tmp'), 'v\n', 'utf8');
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/sub/a.log': 'a\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'sub', 'viejo.tmp'), 'utf8'), 'v\n');
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas', 'sub', 'a.log')), false);
+    assert.equal(fs.existsSync(path.join(env.repo, 'salidas')), true);
+    assert.equal(
+      fs.readFileSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'sub', 'a.log'), 'utf8'),
+      'a\n',
+    );
+    assert.deepEqual(res.resultado.salidasMovidas, [
+      {
+        turno: 'r0-verificador',
+        desde: 'salidas/sub/a.log',
+        hacia: rutaConBarras(
+          path.join(env.bloque, 'salidas', 'raiz-r0-verificador', 'sub', 'a.log'),
+        ),
+      },
+    ]);
+  });
+  test('V68 C4g. si git status falla y lista un log nuevo sin seguimiento, no se mueve y el motivo dice que git fallo', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const preload = path.join(env.raiz, 'preload-status.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import cp from 'node:child_process';
+        import { syncBuiltinESMExports } from 'node:module';
+        const original = cp.spawnSync;
+        cp.spawnSync = function (cmd, args, opts) {
+          if (cmd === 'git' && args.includes('status') && args.includes('salidas/')) {
+            return { status: 128, stdout: Buffer.from('?? salidas/nuevo.log\\0'), stderr: Buffer.from('fatal: fallo simulado') };
+          }
+          return original.apply(this, arguments);
+        };
+        syncBuiltinESMExports();
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/nuevo.log': 'log\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador modifico archivos fuera de su carpeta: salidas/nuevo.log; no se pudo consultar git status (codigo 128), asi que no se movio nada',
+    );
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'nuevo.log'), 'utf8'), 'log\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C4h. un log nuevo de salidas/ agregado al indice con git add en el turno escala y no se mueve', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const preload = path.join(env.raiz, 'preload-git-add.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        import { spawnSync } from 'node:child_process';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/nuevo.log')) {
+              spawnSync('git', ['add', 'salidas/nuevo.log']);
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/nuevo.log': 'log\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.equal(res.resultado.motivo, 'el verificador modifico archivos fuera de su carpeta: salidas/nuevo.log');
+    assert.equal(fs.readFileSync(path.join(env.repo, 'salidas', 'nuevo.log'), 'utf8'), 'log\n');
+    const indice = spawnSync('git', ['-C', env.repo, 'diff', '--cached', '--name-only'], { encoding: 'utf8' });
+    assert.equal(indice.stdout.trim(), 'salidas/nuevo.log');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+
+  test('V68 C5h. una carpeta de salidas/ que es un junction o enlace hacia fuera escala y no mueve lo de afuera', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const objetivo = path.join(env.raiz, 'afuera');
+    fs.mkdirSync(objetivo, { recursive: true });
+    fs.writeFileSync(path.join(objetivo, 'secreto.log'), 'secreto\n', 'utf8');
+    try {
+      fs.symlinkSync(objetivo, path.join(env.raiz, 'prueba-junction'), 'junction');
+    } catch (err) {
+      t.skip(`este sistema no deja crear junctions ni enlaces de carpeta (${err.code})`);
+      return;
+    }
+    const preload = path.join(env.raiz, 'preload-junction.mjs');
+    fs.writeFileSync(
+      preload,
+      `
+        import fs from 'node:fs';
+        if (process.argv[1]?.endsWith('opencode-falso.mjs')) {
+          process.on('exit', () => {
+            if (fs.existsSync('salidas/marca.txt')) {
+              fs.rmSync('salidas/marca.txt');
+              fs.symlinkSync(${JSON.stringify(objetivo)}, 'salidas/enlace', 'junction');
+            }
+          });
+        }
+      `,
+      'utf8',
+    );
+    const res = correrOpencode(env, {
+      opencode: [
+        pasoOpencodeImpl(),
+        {
+          escribir: { 'salidas/marca.txt': 'x\n' },
+          salida: [
+            eventoTexto('ses-v0', JSON.stringify(hacerVeredicto('APROBADO'))),
+            eventoPaso('ses-v0'),
+          ],
+        },
+      ],
+      extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    });
+    t.diagnostic(`motivo: ${res.resultado.motivo}`);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VERIFICADOR_FUERA_DE_CARPETA');
+    assert.ok(res.resultado.motivo.startsWith('el verificador modifico archivos fuera de su carpeta: salidas/enlace'));
+    assert.equal(fs.readFileSync(path.join(objetivo, 'secreto.log'), 'utf8'), 'secreto\n');
+    assert.equal(fs.existsSync(path.join(env.bloque, 'salidas', 'raiz-r0-verificador')), false);
+    assert.deepEqual(res.resultado.salidasMovidas, []);
+  });
+});
+
