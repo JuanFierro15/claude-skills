@@ -1,6 +1,6 @@
 ---
 name: ciclo-verificado
-description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet y Opus en Claude Code sin cupo de NaN) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
+description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet verificando sin cupo de GLM; Sonnet y Opus en Claude Code sin cupo de DeepSeek) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
 ---
 
 # Ciclo verificado
@@ -55,7 +55,7 @@ Anexos, que se leen solo cuando hacen falta:
 | Rol | Quién | Qué hace |
 |---|---|---|
 | Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, commits |
-| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
+| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de DeepSeek | Implementa con `instruccion.md`; corrige con los hallazgos |
 | Verificador | GLM 5.3 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de GLM, cuando implementa DeepSeek; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
 | Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
 
