@@ -168,7 +168,7 @@ Las pruebas del script del ciclo se corren desde la raíz del repositorio de
 skills, y tardan unos 40 minutos (37 el 14-12-2026):
 
 ```sh
-node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/salidas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
 ```
 
 La salida de siempre sigue en pantalla, y el `.tap` guarda además el código
