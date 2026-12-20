@@ -139,32 +139,85 @@ function textoImplementador(valor) {
   return resto.length > 0 ? resto : null;
 }
 
+function acumularConsumo(porModelo, totales, clave, turno) {
+  totales.tokensEntrada += sumarTokens(turno, 'tokensEntrada');
+  totales.tokensCache += sumarTokens(turno, 'tokensCache');
+  totales.tokensSalida += sumarTokens(turno, 'tokensSalida');
+  const costo = numeroOnull(turno.costoUsd);
+  if (costo !== null) totales.costoUsd = (totales.costoUsd ?? 0) + costo;
+  acumularModelo(porModelo, clave, turno);
+}
+
 function construirBloque(nombre, validos) {
   const final = elegirFinal(validos);
   const datosFinal = final ? final.datos : {};
   const ordenados = ordenarIntentos(validos, final);
   const anteriores = ordenados.filter((archivo) => archivo !== final);
   const porModelo = new Map();
-  let tokensEntrada = 0;
-  let tokensCache = 0;
-  let tokensSalida = 0;
-  let costoUsd = null;
+  const totalesConsumo = { tokensEntrada: 0, tokensCache: 0, tokensSalida: 0, costoUsd: null };
   let duracionSegundos = 0;
+  let tieneSupervisor = false;
+  const resumenSup = {
+    llamadas: 0,
+    fallas: 0,
+    extensiones: 0,
+    cancelaciones: 0,
+    relanzamientos: 0,
+    avisos: 0,
+    costoUsd: null,
+  };
 
   for (const archivo of validos) {
     const datos = archivo.datos;
     const consumo = Array.isArray(datos.consumo) ? datos.consumo : [];
     for (const crudo of consumo) {
       if (!esObjetoPlano(crudo)) continue;
-      const turno = crudo;
-      tokensEntrada += sumarTokens(turno, 'tokensEntrada');
-      tokensCache += sumarTokens(turno, 'tokensCache');
-      tokensSalida += sumarTokens(turno, 'tokensSalida');
-      const costo = numeroOnull(turno.costoUsd);
-      if (costo !== null) costoUsd = (costoUsd ?? 0) + costo;
-      acumularModelo(porModelo, claveModelo(turno), turno);
+      acumularConsumo(porModelo, totalesConsumo, claveModelo(crudo), crudo);
+    }
+    if (esObjetoPlano(datos.supervisor)) {
+      tieneSupervisor = true;
+      const llamadas = Array.isArray(datos.supervisor.llamadas) ? datos.supervisor.llamadas : [];
+      const fallas = Array.isArray(datos.supervisor.fallas) ? datos.supervisor.fallas : [];
+      for (const llamada of llamadas) {
+        if (!esObjetoPlano(llamada)) continue;
+        resumenSup.llamadas += 1;
+        const accion = textoNoVacioOnull(llamada.accionAplicada) ?? textoNoVacioOnull(llamada.accion);
+        if (accion === 'extender') resumenSup.extensiones += 1;
+        else if (accion === 'cancelar') resumenSup.cancelaciones += 1;
+        else if (accion === 'relanzar') resumenSup.relanzamientos += 1;
+        else if (accion === 'avisar') resumenSup.avisos += 1;
+        if (esObjetoPlano(llamada.consumo)) {
+          acumularConsumo(porModelo, totalesConsumo, `supervisor ${claveModelo(llamada.consumo)}`, llamada.consumo);
+          const costo = numeroOnull(llamada.consumo.costoUsd);
+          if (costo !== null) resumenSup.costoUsd = (resumenSup.costoUsd ?? 0) + costo;
+        }
+      }
+      for (const falla of fallas) {
+        if (!esObjetoPlano(falla)) continue;
+        resumenSup.fallas += 1;
+        if (esObjetoPlano(falla.consumo)) {
+          acumularConsumo(porModelo, totalesConsumo, `supervisor ${claveModelo(falla.consumo)}`, falla.consumo);
+          const costo = numeroOnull(falla.consumo.costoUsd);
+          if (costo !== null) resumenSup.costoUsd = (resumenSup.costoUsd ?? 0) + costo;
+        }
+      }
     }
     duracionSegundos += esNumero(datos.duracionSegundos) ? datos.duracionSegundos : 0;
+  }
+
+  const relanzamientos = [];
+  for (let i = 0; i < ordenados.length - 1; i += 1) {
+    const actual = ordenados[i];
+    const siguiente = ordenados[i + 1];
+    if (actual.datos?.estado !== 'ESCALADO') continue;
+    const horaEscalado = textoNoVacioOnull(actual.datos.horaEscalado);
+    const horaInicio = textoNoVacioOnull(siguiente.datos?.horaInicio);
+    if (!horaEscalado || !horaInicio) continue;
+    const tEsc = Date.parse(horaEscalado);
+    const tIni = Date.parse(horaInicio);
+    if (!Number.isFinite(tEsc) || !Number.isFinite(tIni) || tIni < tEsc) continue;
+    const minutos = Math.round(((tIni - tEsc) / 60000) * 10) / 10;
+    relanzamientos.push({ intento: actual.intento ?? i + 1, minutos });
   }
 
   let correccionesAnteriores = 0;
@@ -187,12 +240,14 @@ function construirBloque(nombre, validos) {
     modelos: esObjetoPlano(datosFinal.modelos) ? datosFinal.modelos : null,
     implementadores: ordenados.map((archivo) => implementadorCompleto(archivo.datos)),
     intentos: validos.length,
-    tokensEntrada,
-    tokensCache,
-    tokensSalida,
-    costoUsd,
+    tokensEntrada: totalesConsumo.tokensEntrada,
+    tokensCache: totalesConsumo.tokensCache,
+    tokensSalida: totalesConsumo.tokensSalida,
+    costoUsd: totalesConsumo.costoUsd,
     duracionSegundos,
     porModelo: Object.fromEntries(porModelo),
+    ...(tieneSupervisor ? { supervisor: resumenSup } : {}),
+    ...(relanzamientos.length > 0 ? { relanzamientos } : {}),
   };
 }
 
@@ -218,6 +273,17 @@ function calcularTotales(bloques) {
     porModelo: {},
   };
 
+  const supTotales = {
+    llamadas: 0,
+    fallas: 0,
+    extensiones: 0,
+    cancelaciones: 0,
+    relanzamientos: 0,
+    avisos: 0,
+    costoUsd: null,
+  };
+  let huboSupervisor = false;
+
   for (const bloque of bloques) {
     if (bloque.estado === 'APROBADO') {
       totales.aprobados += 1;
@@ -239,12 +305,25 @@ function calcularTotales(bloques) {
     if (bloque.costoUsd !== null) totales.costoUsd = (totales.costoUsd ?? 0) + bloque.costoUsd;
     totales.duracionSegundos += bloque.duracionSegundos;
     fusionarPorModelo(porModelo, bloque.porModelo);
+    if (esObjetoPlano(bloque.supervisor)) {
+      huboSupervisor = true;
+      supTotales.llamadas += bloque.supervisor.llamadas;
+      supTotales.fallas += bloque.supervisor.fallas;
+      supTotales.extensiones += bloque.supervisor.extensiones;
+      supTotales.cancelaciones += bloque.supervisor.cancelaciones;
+      supTotales.relanzamientos += bloque.supervisor.relanzamientos;
+      supTotales.avisos += bloque.supervisor.avisos;
+      if (bloque.supervisor.costoUsd !== null) {
+        supTotales.costoUsd = (supTotales.costoUsd ?? 0) + bloque.supervisor.costoUsd;
+      }
+    }
   }
 
   totales.aprobadosPorRonda = Object.fromEntries(aprobadosPorRonda);
   totales.aprobadosTrasRelanzarPorRonda = Object.fromEntries(aprobadosTrasRelanzarPorRonda);
   totales.escalados = Object.fromEntries(escalados);
   totales.porModelo = Object.fromEntries(porModelo);
+  if (huboSupervisor) totales.supervisor = supTotales;
   return totales;
 }
 
@@ -421,6 +500,38 @@ export function formatearMetricasMd(metricas) {
   partes.push(`- USD: ${formatearUsd(totales.costoUsd)}`);
   partes.push(`- Duración: ${formatearDuracion(totales.duracionSegundos)}`);
   partes.push('', '### Por modelo', '', tablaModelos(totales.porModelo));
+
+  if (totales.supervisor) {
+    const s = totales.supervisor;
+    partes.push(
+      '',
+      '### Supervisor',
+      '',
+      `- Llamadas: ${s.llamadas} (${s.fallas} fallas)`,
+      `- Extensiones: ${s.extensiones}`,
+      `- Cancelaciones: ${s.cancelaciones}`,
+      `- Relanzamientos: ${s.relanzamientos}`,
+      `- Avisos: ${s.avisos}`,
+      `- USD: ${formatearUsd(s.costoUsd)}`,
+    );
+  }
+
+  const tiemposRelanzar = [];
+  for (const bloque of bloques) {
+    if (!Array.isArray(bloque.relanzamientos)) continue;
+    for (const rel of bloque.relanzamientos) {
+      tiemposRelanzar.push({ bloque: bloque.bloque, intento: rel.intento, minutos: rel.minutos });
+    }
+  }
+  if (tiemposRelanzar.length > 0) {
+    const sumaMin = tiemposRelanzar.reduce((acc, item) => acc + item.minutos, 0);
+    const promedio = Math.round((sumaMin / tiemposRelanzar.length) * 10) / 10;
+    partes.push('', '### Tiempo hasta relanzar', '');
+    for (const item of tiemposRelanzar) {
+      partes.push(`- ${item.bloque}, intento ${item.intento}: ${item.minutos} min`);
+    }
+    partes.push(`- Promedio: ${promedio} min`);
+  }
 
   if (errores.length > 0) {
     partes.push('', '### Archivos que no se pudieron leer', '', listaErrores(errores));

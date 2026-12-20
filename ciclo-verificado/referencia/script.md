@@ -274,7 +274,9 @@ relanzado):
   consumo, `HEAD`, `permitidos`, carpeta del verificador y negaciones de agy);
   si ninguno escala antes, el bloque termina `ESCALADO` con código `SUPERVISOR`,
   motivo `supervisor: <causa>` y código de salida `1`, sin correr
-  `comandoPrueba` ni más turnos y sin escalar `TIEMPO_AGOTADO`.
+  `comandoPrueba` ni más turnos y sin escalar `TIEMPO_AGOTADO`. Si falla
+  escribir `avisos.md`, anota la falla en `supervisor.fallas` y el log, pero
+  igual corta el turno y termina en `SUPERVISOR` (como en `negacion`).
 - `relanzar`: la primera vez en ese turno lógico corta el turno (`cortar`), pasa
   los controles y relanza el mismo turno con log `<logBase>-relanzado`,
   continuando la conversación conocida (por su salida o por el lector de
@@ -287,10 +289,72 @@ relanzado):
   devuelve `ok: false` o lanza, el turno sigue (`seguir`), se registra `supervisor:
   fallo en tiempo r<k> <rol>: <motivo>` en el log y se guarda la falla en
   `supervisor.fallas` sin escalar.
+- **Revisión tardía:** si el turno termina mientras el supervisor revisa el
+  evento `tiempo`, la decisión sigue sin aplicarse, pero si no falla queda en
+  `supervisor.llamadas` con `accionAplicada: "ignorada"` (sin aviso) y si
+  falla queda en `supervisor.fallas`.
 - **`avisos.md`:** se crea con el primer aviso con encabezados `## <hora ISO
-  8601> · tiempo · <accion aplicada>`, líneas `- Turno: ...`, `- Causa
+  8601> · <evento> · <accion aplicada>`, líneas `- Turno: ...`, `- Causa
   (<tipoCausa>): <causa>`, `- Evidencia: <elementos separados por " | ">` y,
   si hubo conversión, `- Nota: relanzar convertido en avisar: ya se relanzo una vez`.
+
+### Eventos `negacion` y `veredicto-invalido`
+
+Con `supervisor` configurado, antes de escalar por una negación de agy o por
+un veredicto inválido:
+
+- **`negacion`:** después de los controles de `HEAD`, `permitidos` y la
+  carpeta del verificador (si uno escala, gana ese escalado) y solo si el
+  turno no fue cortado en `tiempo`, el script arma la foto en
+  `<carpeta del bloque>/supervisor/negacion-r<ronda>-<rol>-<n>/` (con `<n>`
+  contando las negaciones del turno lógico; vacía antes si existía):
+  `foto.json` (con `revisionAnterior`, las últimas 30 llamadas y
+  `detalleEvento` con el motivo de `PERMISO_NEGADO`, la frase sobre `-p` y el
+  prompt del turno), `diff.txt`, `log-cola.txt`, `agy-settings.json` (si el
+  turno usó permisos) y copias de `ciclo.json` y `instruccion.md`.
+  - `relanzar`: la primera vez en ese turno lógico (tope compartido con
+    `tiempo`: un segundo `relanzar` en el mismo turno lógico se convierte en
+    `avisar` con la nota en `avisos.md`) relanza el mismo turno (`<logBase>-relanzado`,
+    continuando la conversación si se conoce) con `[MODO EJECUTOR] agy nego una
+    accion de tu turno anterior y el supervisor lo relanza: <causa>.`,
+    `mensajeAgente` si lo hay y el prompt original.
+  - `cancelar`: deja aviso y termina `ESCALADO` con `SUPERVISOR` y motivo
+    `supervisor: <causa>`. Si falla escribir `avisos.md`, anota la falla en
+    `supervisor.fallas` pero igual escala `SUPERVISOR`.
+  - `avisar` (o `relanzar` convertido): deja aviso y escala `PERMISO_NEGADO`.
+  - Si el supervisor falla (armando la foto, `ok: false` o escribiendo
+    `avisos.md`), guarda la falla en `supervisor.fallas` y escala
+    `PERMISO_NEGADO`.
+- **`veredicto-invalido`:** después de que el reintento automático
+  (`r<k>-verificador-reintento`) también devuelve un veredicto inválido, arma
+  la foto en `<carpeta del bloque>/supervisor/veredicto-invalido-r<ronda>/`
+  (vaciándola antes): `foto.json` (`revisionAnterior: null`, últimas 30
+  llamadas del reintento y `detalleEvento` con el motivo y el prompt del
+  reintento), `diff.txt`, `log-cola.txt` y `salida-turno.txt` (salida
+  estándar del reintento cortada a 200.000 caracteres con `[salida cortada]`
+  si pasa).
+  - `relanzar`: pide el veredicto una vez más en un turno lógico nuevo
+    (`r<k>-verificador-supervisor`), continuando la conversación si se conoce
+    con `[MODO EJECUTOR] El supervisor pide de nuevo tu veredicto: <causa>.`,
+    `mensajeAgente` si lo hay y el prompt del reintento (o iniciando nueva
+    con el prompt original de la ronda si no se conoce). Si vuelve a ser
+    inválido, escala `VEREDICTO_INVALIDO` con el motivo seguido de
+    ` (tambien tras el pedido del supervisor)` sin llamar otra vez al
+    supervisor.
+  - `avisar` o falla del supervisor: deja aviso (si `avisar`) y escala
+    `VEREDICTO_INVALIDO` (en falla, anota en `supervisor.fallas`).
+
+### Auditoría de la sesión del supervisor
+
+Tras cada llamada al supervisor (revisión previa y los tres eventos), con o
+sin éxito, el script audita su sesión de Claude Code (`sessionId` devuelto por
+`ejecutarSupervisor`) con `rutaSesionClaude`, `eventosDesdeSesionClaude` y
+`auditarAccesosOpencode`, usando la carpeta de la foto como única zona
+permitida (en lugar del `repo` y de la carpeta del bloque): los accesos de
+clase `fuera` van en `supervisor.accesosFuera` (con `foto` y los campos del
+acceso, y log `supervisor: auditoria <foto>: accesos fuera <n>` si hay
+alguno) y los fallos de lectura van en `supervisor.sinAuditar` (`{ foto,
+motivo }`). Nunca tumba el ciclo ni escala.
 
 ## Paso a paso
 
@@ -690,14 +754,42 @@ prueba final y los ids de conversación:
   cadena se corta y el proceso ajeno no se cierra.
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
+- `horaInicio` y `horaEscalado`: `horaInicio` va en todos los `resultado.json`
+  justo después de `duracionSegundos` con la hora ISO 8601 de arranque del
+  ciclo; `horaEscalado` va justo después de `horaInicio` solo cuando
+  `estado` es `ESCALADO`, con la hora ISO 8601 en que se decidió el escalado.
 - `supervisor`: presente solo si `ciclo.json` trae `supervisor`. Objeto
-  `{ modelo, effort, llamadas, fallas }`: `llamadas` guarda las llamadas
-  válidas (`evento`, `accion`, `tipoCausa`, `causa`, `evidencia`, `segundos`,
-  `consumo`; en el evento `tiempo` agrega `turno` como `r<k>-<rol>` y, si
-  difirió de `accion`, `accionAplicada`), y `fallas` guarda solo las llamadas
-  que fallaron (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en el
-  evento `tiempo`, `turno` como `r<k>-<rol>`). El consumo del supervisor no
-  se suma a `consumo`.
+  `{ modelo, effort, llamadas, fallas, accesosFuera, sinAuditar }`: `llamadas`
+  guarda las llamadas válidas (`evento`, `accion`, `tipoCausa`, `causa`,
+  `evidencia`, `segundos`, `consumo`; en `tiempo`, `negacion` y
+  `veredicto-invalido` agrega `turno` como `r<k>-<rol>` y, si difirió de
+  `accion`, `accionAplicada`, incluyendo `"ignorada"` cuando una revisión de
+  `tiempo` llega tras terminar el turno), `fallas` guarda solo las llamadas
+  que fallaron (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en
+  `tiempo`, `negacion` y `veredicto-invalido`, `turno` como `r<k>-<rol>`),
+  `accesosFuera` guarda los accesos de clase `fuera` del supervisor (con
+  `foto`) y `sinAuditar` guarda `{ foto, motivo }` cuando no se pudo auditar
+  su sesión. El consumo del supervisor no se suma a `consumo`.
+
+## Métricas (`--metricas`)
+
+`lib/metricas.mjs` junta los `resultado.json` y `resultado-intento<N>.json` de
+una carpeta:
+
+- **Supervisor:** si algún resultado tiene `supervisor`, los consumos de
+  `supervisor.llamadas` y `supervisor.fallas` suman a los tokens y al USD del
+  bloque y de los totales, y aparecen en la tabla por modelo en una fila
+  aparte `supervisor <motor>:<modelo>`. Cada bloque con supervisor y los
+  totales incluyen `supervisor` (`{ llamadas, fallas, extensiones,
+  cancelaciones, relanzamientos, avisos, costoUsd }`, contando cada llamada
+  por su acción aplicada); en Markdown sale `### Supervisor` después de
+  `### Por modelo`.
+- **Tiempo hasta relanzar:** en bloques con intentos, para cada intento
+  escalado con `horaEscalado` y un intento siguiente con `horaInicio` (con
+  diferencia >= 0 y fechas válidas), calcula los minutos redondeados a un
+  decimal. Si hay al menos uno, cada bloque incluye `relanzamientos: [{
+  intento, minutos }]` y en Markdown sale `### Tiempo hasta relanzar` con el
+  detalle y el promedio.
 
 ## Cambiar el script
 

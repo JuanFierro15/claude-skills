@@ -514,6 +514,7 @@ describe('Verificacion independiente C3..C13', () => {
       'duracionSegundos',
       'estado',
       'hallazgosPendientes',
+      'horaInicio',
       'modelos',
       'motivo',
       'parUsado',

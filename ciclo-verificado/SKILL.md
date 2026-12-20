@@ -423,7 +423,9 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
 Escala de inmediato, sin gastar rondas, si `HEAD` cambia, si un agente toca
 archivos que no le tocan, si se acaba la cuota, si agy niega una acción, si un
 turno termina con error, sin salida y sin cambios, o si el verificador no
-devuelve un veredicto válido tras un reintento.
+devuelve un veredicto válido tras un reintento. Con `supervisor`
+configurado, una negación de agy y un veredicto inválido pasan primero por él
+antes de escalar.
 
 ## 5. Leer el resultado
 
@@ -432,9 +434,10 @@ devuelve un veredicto válido tras un reintento.
 `hallazgosPendientes`, los archivos que cambió cada agente, la prueba final,
 los ids de conversación y los campos de gasto y de los controles (todos
 descritos en [referencia/script.md](referencia/script.md)). Aunque el bloque
-haya aprobado, leer siempre `accesosFuera` y `senalesDebilitamiento`;
-`turnosSinAuditar`, si el bloque toca algo sensible; `procesosCerrados`, solo
-si algo de otra tarea se cayó:
+haya aprobado, leer siempre `accesosFuera`, `supervisor.accesosFuera` (si hay
+`supervisor`, con el mismo criterio que `accesosFuera`) y
+`senalesDebilitamiento`; `turnosSinAuditar`, si el bloque toca algo sensible;
+`procesosCerrados`, solo si algo de otra tarea se cayó:
 
 - `accesosFuera`, empezando por las escrituras: un acceso a otro repositorio
   o a la web merece una mirada al diff, y lo que se encuentre se anota en el
@@ -511,7 +514,8 @@ las líneas `AVISO supervisor:` con `Monitor`):
     - La de agy: [referencia/agy.md](referencia/agy.md).
     - La del plan de Claude: avisar a Juan.
   - `PERMISO_NEGADO`: agy intentó una acción fuera de su lista
-    ([referencia/agy.md](referencia/agy.md)).
+    ([referencia/agy.md](referencia/agy.md)). Con `supervisor`, ya pasó por él
+    (leer `avisos.md`).
   - `AGY_NO_DISPONIBLE`, `CLAUDE_NO_DISPONIBLE`, `OPENCODE_NO_DISPONIBLE`:
     el motor no arrancó, o arrancó y se cayó sin salida y sin cambios (un
     envoltorio que no está, un modelo que no existe, la sesión cerrada). En
@@ -519,7 +523,8 @@ las líneas `AVISO supervisor:` con `Monitor`):
     error y la ruta del log del turno. Corregir eso antes de relanzar:
     relanzar igual vuelve a fallar.
   - `VEREDICTO_INVALIDO`, `TIEMPO_AGOTADO`, `SIN_CONVERSACION`: relanzar
-    una vez; si se repite, verificar a mano o avisar a Juan.
+    una vez; si se repite, verificar a mano o avisar a Juan. En
+    `VEREDICTO_INVALIDO` con `supervisor`, ya pasó por él (leer `avisos.md`).
   - `ERROR_INTERNO`: el script falló (por ejemplo, git dejó de responder).
     Revisar `git status` y el diff antes de relanzar.
 
@@ -563,7 +568,10 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   sus intentos (suma los `resultado-intento<N>.json`), sus tokens, su costo
   en USD y su duración; un resumen (aprobados por ronda, aparte los que
   aprobaron tras relanzar; escalados por código; relanzados) y una tabla por
-  modelo. Con `--json` da los mismos datos
+  modelo (con una fila aparte `supervisor <motor>:<modelo>` cuando hubo
+  supervisor, más un resumen `### Supervisor` con llamadas, fallas, acciones y
+  USD, y `### Tiempo hasta relanzar` con los minutos entre intentos escalados
+  y su siguiente intento). Con `--json` da los mismos datos
   crudos. Solo lee: no escribe ni lanza nada. Un `resultado.json` roto sale
   en "Archivos que no se pudieron leer", sin cortar el resto; una carpeta
   sin ningún resultado válido no cuenta como bloque. Los bloques sin estado

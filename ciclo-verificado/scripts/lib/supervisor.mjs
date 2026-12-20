@@ -344,6 +344,36 @@ function correrGitFoto(repo, args) {
   return res.stdout.toString('utf8').trimEnd();
 }
 
+function escribirDiffYLogCola({ fotoDir, repo, salidaParcial }) {
+  const statusTxt = correrGitFoto(repo, ['status', '--short']);
+  const diffHeadTxt = correrGitFoto(repo, ['diff', 'HEAD']);
+  const statActual = correrGitFoto(repo, ['diff', 'HEAD', '--stat']);
+
+  let diffTexto = [
+    '## git status --short',
+    statusTxt || '(sin cambios)',
+    '',
+    '## git diff HEAD',
+    diffHeadTxt || '(sin cambios)',
+    '',
+  ].join('\n');
+  if (diffTexto.length > LIMITE_DIFF_CARACTERES) {
+    const sufijo = '\n[diff cortado]\n';
+    diffTexto = `${diffTexto.slice(0, LIMITE_DIFF_CARACTERES - sufijo.length)}${sufijo}`;
+  }
+  fs.writeFileSync(path.join(fotoDir, 'diff.txt'), diffTexto, 'utf8');
+  fs.writeFileSync(path.join(fotoDir, 'log-cola.txt'), ultimasLineasTexto(salidaParcial, LIMITE_LINEAS_LOG_COLA), 'utf8');
+  return statActual;
+}
+
+function construirLlamadasYDetalle(detalleBase, lecturaLlamadas) {
+  const llamadas = lecturaLlamadas.llamadas.slice(-LIMITE_LLAMADAS_FOTO);
+  const detalleEvento = lecturaLlamadas.disponible
+    ? detalleBase
+    : `${detalleBase}\n\nLlamadas no disponibles: ${lecturaLlamadas.motivo}`;
+  return { llamadas, detalleEvento };
+}
+
 /**
  * Arma la foto del evento `tiempo` en `<bloqueDir>/supervisor/tiempo-r<ronda>-<rol>-<revision>/`,
  * vaciandola antes si existia.
@@ -370,23 +400,7 @@ export function armarFotoTiempo({
   fs.rmSync(fotoDir, { recursive: true, force: true });
   fs.mkdirSync(fotoDir, { recursive: true });
 
-  const statusTxt = correrGitFoto(repo, ['status', '--short']);
-  const diffHeadTxt = correrGitFoto(repo, ['diff', 'HEAD']);
-  const statActual = correrGitFoto(repo, ['diff', 'HEAD', '--stat']);
-
-  let diffTexto = [
-    '## git status --short',
-    statusTxt || '(sin cambios)',
-    '',
-    '## git diff HEAD',
-    diffHeadTxt || '(sin cambios)',
-    '',
-  ].join('\n');
-  if (diffTexto.length > LIMITE_DIFF_CARACTERES) {
-    const sufijo = '\n[diff cortado]\n';
-    diffTexto = `${diffTexto.slice(0, LIMITE_DIFF_CARACTERES - sufijo.length)}${sufijo}`;
-  }
-  fs.writeFileSync(path.join(fotoDir, 'diff.txt'), diffTexto, 'utf8');
+  const statActual = escribirDiffYLogCola({ fotoDir, repo, salidaParcial });
 
   if (revision >= 2 && typeof statAnterior === 'string') {
     const diffRevision = [
@@ -400,12 +414,7 @@ export function armarFotoTiempo({
     fs.writeFileSync(path.join(fotoDir, 'diff-desde-revision.txt'), diffRevision, 'utf8');
   }
 
-  fs.writeFileSync(path.join(fotoDir, 'log-cola.txt'), ultimasLineasTexto(salidaParcial, LIMITE_LINEAS_LOG_COLA), 'utf8');
-
-  const llamadas = lecturaLlamadas.llamadas.slice(-LIMITE_LLAMADAS_FOTO);
-  const detalleEvento = lecturaLlamadas.disponible
-    ? prompt
-    : `${prompt}\n\nLlamadas no disponibles: ${lecturaLlamadas.motivo}`;
+  const { llamadas, detalleEvento } = construirLlamadasYDetalle(prompt, lecturaLlamadas);
 
   const foto = {
     version: 1,
@@ -426,6 +435,128 @@ export function armarFotoTiempo({
   };
   fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
   return { fotoDir, foto, statActual };
+}
+
+/**
+ * Arma la foto del evento `negacion` en `<bloqueDir>/supervisor/negacion-r<ronda>-<rol>-<revision>/`,
+ * vaciandola antes si existia.
+ */
+export function armarFotoNegacion({
+  bloqueDir,
+  bloque,
+  repo,
+  rol,
+  motor,
+  modelo,
+  ronda,
+  revision,
+  minutosTranscurridos,
+  timeoutMinutos,
+  extensiones,
+  motivoNegacion,
+  prompt,
+  salidaParcial = '',
+  revisionAnterior = null,
+  lecturaLlamadas,
+  ajustesAgy = null,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', `negacion-r${ronda}-${rol}-${revision}`);
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  const statActual = escribirDiffYLogCola({ fotoDir, repo, salidaParcial });
+  fs.copyFileSync(path.join(bloqueDir, 'ciclo.json'), path.join(fotoDir, 'ciclo.json'));
+  fs.copyFileSync(path.join(bloqueDir, 'instruccion.md'), path.join(fotoDir, 'instruccion.md'));
+  if (ajustesAgy) {
+    fs.writeFileSync(path.join(fotoDir, 'agy-settings.json'), `${JSON.stringify(ajustesAgy, null, 2)}\n`, 'utf8');
+  }
+
+  const detalleBase = [
+    motivoNegacion,
+    'En -p, agy cancela el turno entero al negar.',
+    `Prompt con que se lanzo el turno: ${prompt}`,
+  ].join('\n');
+  const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
+
+  const foto = {
+    version: 1,
+    evento: 'negacion',
+    bloque,
+    turno: {
+      rol,
+      motor,
+      modelo,
+      ronda,
+      minutosTranscurridos: Math.max(0, Math.floor(minutosTranscurridos)),
+      timeoutMinutos,
+      extensiones,
+    },
+    llamadas,
+    revisionAnterior: revisionAnterior ?? null,
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  return { fotoDir, foto, statActual };
+}
+
+/**
+ * Arma la foto del evento `veredicto-invalido` en `<bloqueDir>/supervisor/veredicto-invalido-r<ronda>/`,
+ * vaciandola antes si existia.
+ */
+export function armarFotoVeredictoInvalido({
+  bloqueDir,
+  bloque,
+  repo,
+  motor,
+  modelo,
+  ronda,
+  minutosTranscurridos,
+  timeoutMinutos,
+  extensiones,
+  motivo,
+  prompt,
+  salidaParcial = '',
+  stdoutTurno = '',
+  lecturaLlamadas,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', `veredicto-invalido-r${ronda}`);
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  escribirDiffYLogCola({ fotoDir, repo, salidaParcial });
+
+  let salidaTexto = String(stdoutTurno ?? '');
+  if (salidaTexto.length > LIMITE_DIFF_CARACTERES) {
+    const sufijo = '\n[salida cortada]\n';
+    salidaTexto = `${salidaTexto.slice(0, LIMITE_DIFF_CARACTERES - sufijo.length)}${sufijo}`;
+  }
+  fs.writeFileSync(path.join(fotoDir, 'salida-turno.txt'), salidaTexto, 'utf8');
+
+  const detalleBase = [
+    `el verificador no devolvio un veredicto valido: ${motivo} (tambien en el reintento)`,
+    `Prompt con que se lanzo el turno: ${prompt}`,
+  ].join('\n');
+  const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
+
+  const foto = {
+    version: 1,
+    evento: 'veredicto-invalido',
+    bloque,
+    turno: {
+      rol: 'verificador',
+      motor,
+      modelo,
+      ronda,
+      minutosTranscurridos: Math.max(0, Math.floor(minutosTranscurridos)),
+      timeoutMinutos,
+      extensiones,
+    },
+    llamadas,
+    revisionAnterior: null,
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  return { fotoDir, foto };
 }
 
 /**
@@ -541,6 +672,7 @@ async function supervisarFoto(opciones) {
 
   const crudo = parsearSalidaAgy(proc.stdout);
   const normalizada = normalizarSalidaClaude(crudo);
+  const sessionId = typeof crudo?.session_id === 'string' && crudo.session_id.length > 0 ? crudo.session_id : null;
   const consumo = crudo
     ? extraerConsumo({
         turno: 'supervisor',
@@ -552,7 +684,7 @@ async function supervisarFoto(opciones) {
         costosPorSesion: new Map(),
       })
     : null;
-  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos });
+  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos, sessionId });
 
   if (proc.exitCode !== 0) return fallo(`claude salio con codigo ${proc.exitCode}`);
   if (!crudo) return fallo('la salida del supervisor no es JSON');
@@ -562,7 +694,7 @@ async function supervisarFoto(opciones) {
   }
   const validacion = validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
   if (!validacion.valido) return fallo(validacion.motivo);
-  return { ok: true, veredicto: validacion.veredicto, consumo, segundos };
+  return { ok: true, veredicto: validacion.veredicto, consumo, segundos, sessionId };
 }
 
 // Lee `--modelo`, `--effort` y `--timeout` de `args`; devuelve null si falta

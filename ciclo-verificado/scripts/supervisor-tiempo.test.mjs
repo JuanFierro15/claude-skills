@@ -1817,7 +1817,7 @@ describe('C11. fallas del supervisor en tiempo', () => {
     assert.match(fallaTiempo.motivo, /^no se pudo armar la foto:/);
     assert.match(r1.stderr, /supervisor: fallo en tiempo r0 implementador: no se pudo armar la foto:/);
 
-    // 2) avisos.md como carpeta con cancelar -> no se traga en silencio: registra falla en supervisor.fallas y sigue.
+    // 2) avisos.md como carpeta con cancelar -> registra la falla en supervisor.fallas y el cancelar igual corta: SUPERVISOR.
     const env2 = crearEntorno(t, { supervisor: {} });
     fs.mkdirSync(path.join(env2.bloque, 'avisos.md'));
     const r2 = correr(env2, {
@@ -1833,8 +1833,11 @@ describe('C11. fallas del supervisor en tiempo', () => {
       agy: [implAgy({ esperarMs: 1400 }), verifAgy({ esperarMs: 20 })],
       extraEnv: { CICLO_AVISO_TIEMPO_MS: '550', CICLO_TIMEOUT_AGY_MS: '5000' },
     });
-    assert.equal(r2.status, 0, r2.stderr);
-    assert.equal(r2.resultado.estado, 'APROBADO');
+    assert.equal(r2.status, 1, r2.stderr);
+    assert.equal(r2.resultado.estado, 'ESCALADO');
+    assert.equal(r2.resultado.codigo, 'SUPERVISOR');
+    assert.equal(r2.resultado.motivo, 'supervisor: error');
+    assert.equal(r2.agy.length, 1);
     assert.equal(r2.resultado.supervisor.fallas.length, 1);
     const fallaAviso = r2.resultado.supervisor.fallas[0];
     assert.equal(fallaAviso.evento, 'tiempo');
@@ -1865,10 +1868,10 @@ describe('C11. fallas del supervisor en tiempo', () => {
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
-    assert.equal(
-      r.resultado.supervisor.llamadas.some((l) => l.evento === 'tiempo'),
-      false,
-    );
+    const tardias = r.resultado.supervisor.llamadas.filter((l) => l.evento === 'tiempo');
+    assert.equal(tardias.length, 1);
+    assert.equal(tardias[0].accion, 'cancelar');
+    assert.equal(tardias[0].accionAplicada, 'ignorada');
     assert.equal(fs.existsSync(path.join(env.bloque, 'avisos.md')), false);
   });
 });

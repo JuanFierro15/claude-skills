@@ -2130,6 +2130,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       'pruebaFinal',
       'conversaciones',
       'duracionSegundos',
+      'horaInicio',
       'consumo',
       'cuotaGemini',
       'modelos',
