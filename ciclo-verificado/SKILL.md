@@ -533,7 +533,9 @@ Según el estado:
     relanzar.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
-    avisar a Juan.
+    avisar a Juan. Los archivos nuevos del verificador en `salidas/` de la
+    raíz no escalan: el script los mueve a la carpeta del bloque y lo anota en
+    `salidasMovidas`.
   - `PRUEBAS_ENFOCADAS`: el verificador dejó un `fit`, `fdescribe` o
     `.only` en su carpeta (el `motivo` dice dónde), así que su prueba no
     probó todo. Quitarlo y relanzar la verificación con un `retoma.md`.

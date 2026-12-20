@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje } from './lib/comun.mjs';
-import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
+import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, ejecutarGit, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
 import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
 import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
@@ -75,6 +75,54 @@ function guardarLogsTurno(logsDir, baseNombre, stdout, stderr) {
   }
 }
 
+function borrarCarpetasVacias(dir) {
+  const entradas = fs.readdirSync(dir, { withFileTypes: true });
+  let vacia = true;
+  for (const entrada of entradas) {
+    if (entrada.isDirectory()) {
+      if (!borrarCarpetasVacias(path.join(dir, entrada.name))) vacia = false;
+    } else {
+      vacia = false;
+    }
+  }
+  if (vacia) {
+    fs.rmdirSync(dir);
+    return true;
+  }
+  return false;
+}
+
+function moverLogsRaiz({ repo, bloqueDir, logBase, rutas }) {
+  const destinoCarpeta = path.join(bloqueDir, 'salidas', `raiz-${logBase}`);
+  const planes = rutas.map((desde) => {
+    const debajo = desde.slice('salidas/'.length);
+    const destino = path.join(destinoCarpeta, ...debajo.split('/'));
+    return { desde, destino, hacia: destino.replace(/\\/g, '/') };
+  });
+  const movidas = [];
+  try {
+    for (const plan of planes) {
+      if (fs.existsSync(plan.destino)) {
+        throw new Error(`el destino ya existe: ${plan.hacia}`);
+      }
+    }
+    for (const plan of planes) {
+      fs.mkdirSync(path.dirname(plan.destino), { recursive: true });
+      fs.copyFileSync(path.join(repo, plan.desde), plan.destino, fs.constants.COPYFILE_EXCL);
+      try {
+        fs.unlinkSync(path.join(repo, plan.desde));
+      } catch (err) {
+        throw new Error(`${err.message}; quedo copia en ${plan.hacia}`);
+      }
+      movidas.push({ turno: logBase, desde: plan.desde, hacia: plan.hacia });
+    }
+    borrarCarpetasVacias(path.join(repo, 'salidas'));
+    return { ok: true, movidas, destinoCarpeta: destinoCarpeta.replace(/\\/g, '/') };
+  } catch (err) {
+    return { ok: false, movidas, causa: err.message };
+  }
+}
+
 // Linea del stderr que resume el error de un turno: la primera que contiene
 // "error" sin distinguir mayusculas; si no hay, la ultima linea no vacia.
 function lineaDeErrorStderr(stderr) {
@@ -141,6 +189,7 @@ export async function main() {
       turnosSinAuditar: [],
       procesosCerrados: [],
       cupoNan: null,
+      salidasMovidas: [],
       senalesDebilitamiento: [],
     };
     process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
@@ -178,6 +227,7 @@ export async function main() {
     turnosSinAuditar: [],
     procesosCerrados: [],
     cupoNan: null,
+    salidasMovidas: [],
     senalesDebilitamiento: [],
     supervisor: null,
   };
@@ -218,6 +268,7 @@ export async function main() {
     turnosSinAuditar: estadoCiclo.turnosSinAuditar,
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
+    salidasMovidas: estadoCiclo.salidasMovidas,
     senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
     ...(estadoCiclo.supervisor ? { supervisor: estadoCiclo.supervisor } : {}),
   });
@@ -950,7 +1001,7 @@ export async function main() {
       }
 
       const snapDespues = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
-      const cambios = diferenciaInstantaneas(snapAntes, snapDespues);
+      let cambios = diferenciaInstantaneas(snapAntes, snapDespues);
       const destinoSet = esVerificador ? estadoCiclo.archivosVerificador : estadoCiclo.archivosImplementador;
       for (const c of cambios) destinoSet.add(c);
 
@@ -975,9 +1026,44 @@ export async function main() {
             ? cambios.filter((r) => !estaEnCarpeta(r, cfg.pruebasVerificador))
             : cambios;
         if (fuera.length > 0) {
-          const motivo = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}`;
-          log(`r${ronda} ${rol}: ${motivo}`);
-          return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
+          const lsFiles = ejecutarGit(cfg.repo, ['ls-files', '-z', '--', 'salidas/']);
+          const seguidos = new Set((lsFiles.stdout ?? '').toString('utf8').split('\0'));
+          const todosLogsNuevos =
+            lsFiles.status === 0 &&
+            fuera.every(
+              (r) =>
+                r.startsWith('salidas/') &&
+                !snapAntes.has(r) &&
+                fs.existsSync(path.join(cfg.repo, r)) &&
+                !seguidos.has(r),
+            );
+          if (todosLogsNuevos) {
+            const mov = moverLogsRaiz({ repo: cfg.repo, bloqueDir, logBase, rutas: fuera });
+            for (const m of mov.movidas) {
+              estadoCiclo.salidasMovidas.push(m);
+              estadoCiclo.archivosVerificador.delete(m.desde);
+            }
+            if (!mov.ok) {
+              const base = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}`;
+              const ya =
+                mov.movidas.length > 0
+                  ? `; ya movidos: ${mov.movidas.map((m) => m.desde).join(', ')}`
+                  : '';
+              const motivo = `${base}; no se pudieron mover a la carpeta del bloque: ${mov.causa}${ya}`;
+              log(`r${ronda} ${rol}: ${motivo}`);
+              return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
+            }
+            cambios = cambios.filter((r) => !fuera.includes(r));
+            log(`r${ronda} ${rol}: movi ${mov.movidas.length} archivos de salidas/ a ${mov.destinoCarpeta}`);
+          } else {
+            const sinGit =
+              lsFiles.status !== 0 && fuera.some((r) => r.startsWith('salidas/'))
+                ? `; no se pudo consultar git ls-files (codigo ${lsFiles.status ?? 'sin codigo'}), asi que no se movio nada`
+                : '';
+            const motivo = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}${sinGit}`;
+            log(`r${ronda} ${rol}: ${motivo}`);
+            return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
+          }
         }
       }
 

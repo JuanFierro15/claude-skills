@@ -325,7 +325,21 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    Juan. `--tools` deja solo las herramientas que la auditoría lee (`Bash`,
    `Read`, `Write`, `Edit`, `Glob`, `Grep`, `NotebookEdit` y `WebSearch`):
    sin `Task` no hay subagentes, sin `Skill` no carga skills.
-7. Controla que el verificador solo tocó su carpeta.
+7. Controla que el verificador solo tocó su carpeta. Si lo único que tocó
+   fuera de su carpeta son logs nuevos de la raíz (rutas que empiezan
+   exactamente por `salidas/`, sin seguimiento en git, que no estaban en la
+   instantánea previa y existen en disco después del turno), los mueve a
+   `<carpeta del bloque>/salidas/raiz-<turno>/<ruta debajo de salidas/>`
+   (copia y borra el original, crea las carpetas y luego borra las carpetas
+   vacías que quedaron dentro de `salidas/`, incluida `salidas/` si quedó
+   vacía). Quita esos archivos de los archivos del verificador y de los
+   cambios del turno, los anota en `salidasMovidas`, escribe
+   `r<ronda> verificador: movi <n> archivos de salidas/ a <carpeta>` en el log
+   y sigue con el veredicto. Si algún destino ya existe o falla una copia o un
+   borrado, escala `VERIFICADOR_FUERA_DE_CARPETA` con el motivo de siempre más
+   `no se pudieron mover a la carpeta del bloque: <causa>` (y, si alguno ya se
+   había movido, cuáles), sin sobrescribir nada. Si hay cualquier otro archivo
+   fuera, escala como antes y no mueve nada.
 8. Después de cada turno del implementador y del verificador busca las
    señales de pruebas debilitadas (ver "Señales"). Decide `CAMBIOS` si el
    veredicto es `CAMBIOS`, si algún criterio no se cumple o si hay un
@@ -628,6 +642,11 @@ prueba final y los ids de conversación:
   `huerfano`). Un descendiente enlaza con su padre solo si el observador lo
   vio vivo cuando nació (o está en la foto final); con un PID reutilizado la
   cadena se corta y el proceso ajeno no se cierra.
+- `salidasMovidas`: los logs nuevos del verificador que el script movió de
+  `salidas/` de la raíz a la carpeta del bloque, uno por archivo con
+  `turno` (por ejemplo `r0-verificador`), `desde` (la ruta relativa, como
+  `salidas/a.log`) y `hacia` (la ruta absoluta con `/` de su destino). Lista
+  vacía si no se movió ninguno.
 - `senalesDebilitamiento`: las señales de la última revisión, cada una con
   `tipo`, `archivo`, `linea` (`null` si es del archivo entero) y `detalle`.
 - `supervisor`: presente solo si `ciclo.json` trae `supervisor`. Objeto
