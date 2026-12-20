@@ -84,6 +84,101 @@ export function parsearSalidaAgy(stdout) {
   return ultimoObjetoJsonConSpan(stdout)?.objeto ?? null;
 }
 
+const ESCAPES_JSON_VALIDOS = '"\\/bfnrt';
+const CUATRO_HEXADECIMALES = /^[0-9a-fA-F]{4}$/;
+
+/**
+ * Duplica las barras invertidas que no inician un escape JSON valido dentro de
+ * las cadenas de un texto JSON; fuera de las cadenas no cambia nada.
+ */
+export function repararBarrasJson(texto) {
+  let salida = '';
+  let enCadena = false;
+  let i = 0;
+  while (i < texto.length) {
+    const ch = texto[i];
+    if (!enCadena) {
+      if (ch === '"') enCadena = true;
+      salida += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      enCadena = false;
+      salida += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      const siguiente = texto[i + 1];
+      if (siguiente !== undefined && ESCAPES_JSON_VALIDOS.includes(siguiente)) {
+        salida += ch + siguiente;
+        i += 2;
+        continue;
+      }
+      if (siguiente === 'u' && CUATRO_HEXADECIMALES.test(texto.slice(i + 2, i + 6))) {
+        salida += texto.slice(i, i + 6);
+        i += 6;
+        continue;
+      }
+      salida += '\\\\';
+      i += 1;
+      continue;
+    }
+    salida += ch;
+    i += 1;
+  }
+  return salida;
+}
+
+function ultimoObjetoJsonReparado(texto) {
+  if (typeof texto !== 'string') return null;
+  const limpio = texto.trim();
+  if (!limpio) return null;
+
+  let directo = null;
+  try {
+    directo = JSON.parse(limpio);
+  } catch {
+    try {
+      directo = JSON.parse(repararBarrasJson(limpio));
+    } catch {
+      // Seguir buscando el ultimo bloque JSON
+    }
+  }
+  if (esObjetoPlano(directo)) return directo;
+
+  let ultimo = null;
+  let i = 0;
+  while (i < texto.length) {
+    if (texto[i] !== '{') {
+      i += 1;
+      continue;
+    }
+    const fin = encontrarFinObjetoJson(texto, i);
+    if (fin !== -1) {
+      const candidato = texto.slice(i, fin + 1);
+      let parsed = null;
+      try {
+        parsed = JSON.parse(candidato);
+      } catch {
+        try {
+          parsed = JSON.parse(repararBarrasJson(candidato));
+        } catch {
+          // Ignorar bloque no valido
+        }
+      }
+      if (esObjetoPlano(parsed)) {
+        ultimo = parsed;
+        i = fin + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return ultimo;
+}
+
 function extraerObjetoVeredicto(salidaAgy) {
   if (!esObjetoPlano(salidaAgy)) return null;
   if (salidaAgy.structured_output !== undefined && salidaAgy.structured_output !== null) {
@@ -98,8 +193,17 @@ function extraerObjetoVeredicto(salidaAgy) {
   return null;
 }
 
+function textoDeVeredicto(salidaAgy) {
+  if (!esObjetoPlano(salidaAgy)) return null;
+  if (salidaAgy.structured_output !== undefined && salidaAgy.structured_output !== null) {
+    return typeof salidaAgy.structured_output === 'string' ? salidaAgy.structured_output : null;
+  }
+  return typeof salidaAgy.response === 'string' ? salidaAgy.response : null;
+}
+
 function validarVeredictoCore(salidaAgy, requeridos, conocidos) {
-  const obj = extraerObjetoVeredicto(salidaAgy);
+  const texto = textoDeVeredicto(salidaAgy);
+  const obj = texto !== null ? ultimoObjetoJsonReparado(texto) : extraerObjetoVeredicto(salidaAgy);
   if (!obj) {
     return { valido: false, motivo: 'sin JSON' };
   }
