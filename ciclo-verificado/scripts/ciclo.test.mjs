@@ -12829,6 +12829,76 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
   });
 });
 
+
+describe('V67: veredicto con barras invertidas sin escapar', () => {
+  test('V67: veredicto APROBADO con \\d en un hallazgo no bloqueante aprueba sin reintentar', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const escenarioOpencode = path.join(env.raiz, 'opencode-v67.json');
+    const texto = `{
+  "veredicto": "APROBADO",
+  "criterios": [
+    { "id": "C1", "cumple": true, "evidencia": "ok" },
+    { "id": "C2", "cumple": true, "evidencia": "ok" },
+    { "id": "C3", "cumple": true, "evidencia": "ok" }
+  ],
+  "hallazgos": [
+    { "archivo": "src/app.js", "criterio": "C1", "bloqueante": false, "descripcion": "detalle con \\d roto" }
+  ],
+  "resumen": "listo"
+}`;
+    fs.writeFileSync(
+      escenarioOpencode,
+      JSON.stringify([pasoOpencodeImpl(), pasoOpencodeVerif(null, { texto })], null, 2),
+      'utf8',
+    );
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
+      OPENCODE_FALSO_ESCENARIO: escenarioOpencode,
+    });
+    const llamadasOpencode = leerJsonl(`${escenarioOpencode}.llamadas.jsonl`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.resultado.estado, 'APROBADO');
+    assert.equal(res.resultado.codigo, 'OK');
+    assert.equal(res.resultado.correcciones, 0);
+    assert.equal(llamadasOpencode.length, 2);
+    assert.equal(res.resultado.detalles.length, 1);
+    assert.equal(res.resultado.detalles[0].descripcion, 'detalle con \\d roto');
+  });
+
+  test('V67: un veredicto que sigue roto después de reparar escala VEREDICTO_INVALIDO tras el reintento', (t) => {
+    const env = crearEntorno(t, { ciclo: cicloOpencode(), pasos: [] });
+    const escenarioOpencode = path.join(env.raiz, 'opencode-v67.json');
+    const roto = (descripcion) =>
+      `{"veredicto":"CAMBIOS","criterios":[{"id":"C1","cumple":false,"evidencia":"falla"}] "hallazgos":[{"archivo":"src/app.js","criterio":"C1","bloqueante":true,"descripcion":"${descripcion}"}]} {"archivo":"src/app.js","criterio":"C1","bloqueante":true,"descripcion":"suelto"}`;
+    fs.writeFileSync(
+      escenarioOpencode,
+      JSON.stringify(
+        [
+          pasoOpencodeImpl(),
+          pasoOpencodeVerif(null, { session: 'ses-v0', texto: roto('falla \\d') }),
+          pasoOpencodeVerif(null, { session: 'ses-v1', texto: roto('sigue roto \\d') }),
+        ],
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_OPENCODE: RUTA_OPENCODE_FALSO,
+      OPENCODE_FALSO_ESCENARIO: escenarioOpencode,
+    });
+    const llamadasOpencode = leerJsonl(`${escenarioOpencode}.llamadas.jsonl`);
+    assert.equal(res.status, 1);
+    assert.equal(res.resultado.estado, 'ESCALADO');
+    assert.equal(res.resultado.codigo, 'VEREDICTO_INVALIDO');
+    assert.equal(
+      res.resultado.motivo,
+      'el verificador no devolvio un veredicto valido: veredicto ausente o invalido',
+    );
+    assert.equal(llamadasOpencode.length, 3);
+    assert.equal(valorFlag(llamadasOpencode[2].argv, '--session'), 'ses-v0');
+  });
+});
 describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
   test('V68 C1. verificacion.md trae la ruta absoluta de salidas/ del bloque con / y sin marcadores, tambien con pruebasVerificador null', (t) => {
     const env = crearEntorno(t, {

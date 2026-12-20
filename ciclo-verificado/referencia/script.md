@@ -367,7 +367,11 @@ máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, s
    veredicto es `CAMBIOS`, si algún criterio no se cumple o si hay un
    hallazgo bloqueante. Si aprueba, corre `comandoPrueba`: el "pasó" lo
    confirma el código de salida, no el modelo. Si la prueba falla o no
-   termina en `timeoutMinutos`, vuelve como hallazgo.
+   termina en `timeoutMinutos`, vuelve como hallazgo. Al leer cada bloque, si
+   no se puede leer tal cual, repite la lectura con las barras invertidas que
+   no inician un escape válido duplicadas, solo dentro de las cadenas; el
+   último objeto legible gana y se acepta solo si es un veredicto completo
+   (issue #67).
 9. Con `CAMBIOS` escribe `hallazgos-r<n>.md`, retoma al mismo implementador
    (`--session` en OpenCode, `--conversation` en agy) y después al mismo
    verificador (`--session` en OpenCode, `--resume` en Claude Code) con
@@ -686,15 +690,15 @@ prueba final y los ids de conversación:
   pruebas.
 - Las pruebas están en `scripts/ciclo.test.mjs`,
   `scripts/metricas.test.mjs`, `scripts/senales.test.mjs`, `scripts/supervisor.test.mjs`,
-  `scripts/supervisor-revision-previa.test.mjs`, `scripts/revision-previa.test.mjs` y
-  `scripts/salidas.test.mjs`, y las de los
+  `scripts/supervisor-revision-previa.test.mjs`, `scripts/revision-previa.test.mjs`,
+  `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
   carpeta por bloque). Se
   corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
   `con-limite` y la salida a un log, porque son una suite completa:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/salidas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/veredicto.test.mjs ciclo-verificado/scripts/salidas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código
