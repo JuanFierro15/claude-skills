@@ -15,7 +15,7 @@ Excepción: en un proyecto compartido, los documentos versionados pueden describ
 
 ```
 planificacion/
-├── README.md               índice corto: estructura, tabla de etapas, comando del ciclo y lo propio del proyecto
+├── README.md               índice corto: estructura, tabla de etapas, comando del ciclo, cómo clonar su repo y lo propio del proyecto
 ├── INDICE-BLOQUES.md       una fila por bloque (se consulta solo cuando hace falta)
 ├── DESIGN_SYSTEM.md        (si el proyecto lo tiene)
 ├── comun/
@@ -46,7 +46,7 @@ planificacion/
 └── herramientas/           scripts de apoyo y su venv
 ```
 
-En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los archivos de los agentes (`CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `AGENTS.md`, `.claude/`, `.mcp.json`) van en `.git/info/exclude`, que no se publica: así ningún archivo del repositorio, tampoco el `.gitignore`, nombra herramientas de IA. Si el proyecto versiona su `CLAUDE.md` para el equipo (como gestor-resmas), manda el proyecto.
+En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive dentro del repo), `.env` y `.env.*` (con `!.env.example`). Los archivos de los agentes (`CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `AGENTS.md`, `.claude/`, `.mcp.json`) van en `.git/info/exclude`, que no se publica: así ningún archivo del repositorio, tampoco el `.gitignore`, nombra herramientas de IA. Si el proyecto versiona su `CLAUDE.md` para el equipo (como gestor-resmas), manda el proyecto.
 
 ## El repo de la planificación
 
@@ -54,13 +54,13 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
 
 - **Quién lo ve:** se invita, con permiso de escritura, a los compañeros que trabajan en el proyecto, y a nadie más.
 - **Dónde se clona:** con el nombre `planificacion`, en el mismo lugar donde la busca el proyecto (dentro del repo de código, donde el `.gitignore` la deja fuera, o junto a los repos de código). Las rutas del ciclo dependen de eso.
-- **Qué no se sube:** su `.gitignore` deja fuera las salidas crudas de los agentes (`logs/`, toda subcarpeta dentro de un bloque, `*.log`, `*.orig`), `datos/`, `herramientas/` y `.env`. De cada bloque quedan sus archivos de arriba (`tarea.md`, `instruccion.md`, `criterios.md`, `ciclo.json`, `verificacion.md`, los `hallazgos-r<n>.md` y `resultado.json`). Su `.gitattributes` fija LF y marca las imágenes como binarias.
-- **Cómo se sincroniza:** `git pull` antes de trabajar en una etapa. Los cambios van en rama y PR, como en todo repo, y se suben al cerrar algo (un plan aprobado, un bloque terminado, un reporte), no en cada edición.
-- **Antes de la primera carga,** buscar con `git grep` llaves, tokens, contraseñas y archivos de configuración con datos reales en lo que se va a subir.
+- **Qué no se sube:** su `.gitignore` deja fuera las salidas crudas de los agentes (`logs/`, toda subcarpeta dentro de un bloque, `*.log`, `*.orig`), `datos/`, `herramientas/`, `.env` y `.env.*`. De cada bloque quedan todos sus archivos de arriba, los que lista la estructura (`tarea.md`, `criterios.md`, `resultado.json`, los del intento anterior, etc.). Su `.gitattributes` fija LF y marca las imágenes como binarias.
+- **Cómo se sincroniza:** `git pull` al empezar la sesión (paso 1 del flujo). Los cambios van en rama y PR, como en todo repo, y se suben al cerrar algo (un plan aprobado, un bloque terminado, un reporte), no en cada edición.
+- **Antes de la primera carga,** después de `git add` y antes del commit, buscar con `git grep --cached` llaves, tokens, contraseñas y archivos de configuración con datos reales en lo que se va a subir (sin `--cached`, `git grep` no mira lo que aún no está en un commit).
 
 ## Flujo de una etapa
 
-1. **Al empezar la sesión**, leer `planificacion/README.md` y el `REPORTE.md` de la última etapa. Si una etapa quedó a medias, retomar desde el primer bloque sin terminar. No depender de marcas en los commits.
+1. **Al empezar la sesión**, hacer `git pull` en `planificacion/` y leer `planificacion/README.md` y el `REPORTE.md` de la última etapa. Si una etapa quedó a medias, retomar desde el primer bloque sin terminar. No depender de marcas en los commits.
 2. **Plan.** Si el pedido deja decisiones abiertas, primero se interroga a Juan (skill `interrogar`). Crear `etapas/<n>-<nombre>/` y escribir `PLAN.md` antes de tocar código. Debe incluir:
    - qué se pidió y qué hay hoy (con rutas);
    - las decisiones, con su porqué;
@@ -105,7 +105,7 @@ En `.gitignore`: `planificacion/`, `.env` y `.env.*` (con `!.env.example`). Los 
 
 ## Mantener el README corto
 
-`README.md` se lee al empezar cada sesión, así que solo lleva la estructura, la tabla de etapas (una fila por etapa), el comando del ciclo y lo propio del proyecto (por ejemplo, Engram o el formato de los PR). No lleva modelos, cuotas ni comandos de agy: esos están en el `CLAUDE.md` global. El detalle de cada bloque (contenido, commits, log) va en `INDICE-BLOQUES.md`, que se abre solo cuando hace falta ubicar un bloque. Si la tabla de etapas pasa de unas 40 filas, mover las más antiguas a `ETAPAS-ANTERIORES.md` y dejar una línea que lo diga.
+`README.md` se lee al empezar cada sesión, así que solo lleva la estructura, la tabla de etapas (una fila por etapa), el comando del ciclo, cómo clonar y sincronizar su repo, y lo propio del proyecto (por ejemplo, Engram o el formato de los PR). No lleva modelos, cuotas ni comandos de agy: esos están en el `CLAUDE.md` global. El detalle de cada bloque (contenido, commits, log) va en `INDICE-BLOQUES.md`, que se abre solo cuando hace falta ubicar un bloque. Si la tabla de etapas pasa de unas 40 filas, mover las más antiguas a `ETAPAS-ANTERIORES.md` y dejar una línea que lo diga.
 
 ## Arrancar la estructura en un proyecto nuevo
 
