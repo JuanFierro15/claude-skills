@@ -1007,11 +1007,11 @@ test('C8: leerArgumentosSupervisar lee la carpeta, el modelo, el effort y el tim
   assert.equal(leerArgumentosSupervisar(['/f', '--modelo', 'm', '--timeout', ' 5']), null);
 });
 
-test('C9: ciclo.mjs solo toca supervisor.mjs por --supervisar y por la reexportacion', () => {
+test('C9: ciclo.mjs importa supervisor.mjs en una sola linea y lo reexporta en otra', () => {
   const texto = fs.readFileSync(RUTA_CICLO, 'utf8');
   const lineas = texto.split('\n').filter((linea) => linea.includes('supervisor.mjs'));
   assert.equal(lineas.length, 2, lineas.join('\n'));
-  assert.ok(lineas.some((linea) => linea.startsWith('import { mostrarSupervisor }')));
+  assert.ok(lineas.some((linea) => /^import \{[^}]*\bmostrarSupervisor\b[^}]*\} from '\.\/lib\/supervisor\.mjs';$/.test(linea.trim())));
   assert.ok(lineas.some((linea) => linea.startsWith('export {')));
   assert.equal(texto.match(/mostrarSupervisor/g).length, 2);
 });

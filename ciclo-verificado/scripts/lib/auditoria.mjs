@@ -428,8 +428,9 @@ function comandoSaleDelRepo(comando, alcance, base) {
 // ---------------------------------------------------------------------------
 // Terminales anidadas: `bash -c "..."`, `sh -c`, `powershell -c` y `cmd /c`
 // reciben un comando como texto. La auditoria de `main` se aplica al comando
-// de afuera tal cual, sin excepciones (`cmd /c` se sigue leyendo como la
-// raiz de `C:`, igual que en `main`: issue #42), y el analisis anidado solo
+// de afuera tal cual, sin excepciones (`cmd /c`, `/d`, `/q`... se siguen
+// leyendo como la raiz de su unidad, igual que en `main`: en Git Bash le
+// llegan asi a `cmd.exe`, issue #42), y el analisis anidado solo
 // suma: cada cadena interna se construye desde los valores de las palabras que
 // esa terminal recibe y se analiza como un comando suelto, sus rutas fuera del
 // alcance (comando entero y palabra por palabra) y, otra vez, sus terminales
@@ -439,8 +440,7 @@ function comandoSaleDelRepo(comando, alcance, base) {
 // simples intactas. Ante cualquier duda (lector que no puede leer el texto,
 // demasiada profundidad o demasiadas cadenas) se informa. Queda fuera
 // `-EncodedCommand` de PowerShell, el codigo de un interprete (`node -e`,
-// `python -c`), un script por archivo (`bash script.sh`) y las opciones de
-// `cmd` distintas de `/c` y `/k` (issue #42).
+// `python -c`) y un script por archivo (`bash script.sh`).
 // ---------------------------------------------------------------------------
 
 const DIALECTO_POSIX = 'posix';

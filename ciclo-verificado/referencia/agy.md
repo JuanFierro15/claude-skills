@@ -213,6 +213,15 @@ Cómo armar la lista:
 }
 ```
 
+La lista del bloque no necesita una regla para leer la carpeta del bloque
+(`instruccion.md`, `criterios.md`, `verificacion.md`): con `permisosAgy` el
+script agrega solo, al final de `permissions.allow` de `logs/agy-settings.json`,
+la regla `read_file(<carpeta del bloque absoluta, con / y sin / final>)`, por
+ejemplo `read_file(C:/Users/x/planificacion/etapas/6/bloques/B1)`. Sin ella,
+agy en `-p` no puede leer un archivo de una carpeta fuera del repo. Es de solo
+lectura (no deja escribir ahí), no lleva `/**` al final (con `/**` no
+funciona) y el archivo de `permisosAgy` no se modifica.
+
 Si agy niega algo, `consumo[].accionesNegadas` lo registra, el log de
 progreso lo anota y el ciclo escala `PERMISO_NEGADO`: agy canceló el turno en
 ese punto, aunque respondió `status: SUCCESS` sin texto. La lista es la de

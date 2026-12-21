@@ -147,15 +147,28 @@ test('C4-verificador: BOM en HEAD y hoy, y BOM en archivo nuevo', (t) => {
   escribir(repo, 'tests/viejo.spec.ts', "xit('a', () => {});\nconst a = 1;\n");
   confirmar(repo);
 
-  // Misma linea 1 pero con BOM: no da senal.
+  // Misma linea 1 pero con BOM: no da senal por el BOM, pero si por la linea 2.
   escribir(repo, 'tests/viejo.spec.ts', `\uFEFFxit('a', () => {});\nconst a = 2;\n`);
-  assert.deepEqual(detectar(repo), []);
+  assert.deepEqual(detectar(repo), [
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/viejo.spec.ts',
+      linea: 2,
+      detalle: 'HEAD 2: antes: const a = 1; | ahora: const a = 2;',
+    },
+  ]);
 
   // Archivo nuevo con BOM y xit en la linea 1: omitida en linea 1 sin el caracter BOM.
   escribir(repo, 'tests/nuevo.spec.ts', `\uFEFFxit('b', () => {});\nconst a = 3;\n`);
   const senales = detectar(repo);
   assert.deepEqual(senales, [
     { tipo: 'omitida', archivo: 'tests/nuevo.spec.ts', linea: 1, detalle: "xit('b', () => {});" },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/viejo.spec.ts',
+      linea: 2,
+      detalle: 'HEAD 2: antes: const a = 1; | ahora: const a = 2;',
+    },
   ]);
   assert.ok(!senales[0].detalle.includes('\uFEFF'));
 });
