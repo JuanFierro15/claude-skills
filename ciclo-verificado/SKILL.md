@@ -233,6 +233,13 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   de mutación (más abajo) cubre cada guardia de la forma: si la forma es una
   expresión regular, cada ancla y cada clase de caracteres cuenta como una
   rama.
+- Un bloque que escribe un dato que lee otro programa del repositorio (un
+  JSON que lee el servidor, una configuración que carga otro script) no
+  inventa la forma de ese dato: el plan copia entera la validación del
+  lector (cada campo, sus límites y los caracteres que rechaza), y un
+  criterio prueba que lo que el lector rechaza el bloque tampoco lo escribe,
+  con los casos del lector escritos a mano. Si el lector cambia después, su
+  validación y la del bloque cambian juntas.
 - Un bloque que agrega o cambia un control (código que vigila algo y avisa,
   como las señales del ciclo, una auditoría de accesos o un hook) lleva un
   criterio que responde dos preguntas:

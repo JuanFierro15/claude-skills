@@ -187,6 +187,16 @@ reglas de delegación y de cuotas está en
   le faltó un archivo en `permitidos`, escaló `FUERA_DE_PERMITIDOS` después
   de hacer todo el trabajo y la pasada se pagó dos veces.
 
+- **El que escribe valida como el que lee** (21-12-2026, decisión de Juan):
+  dos escapes del mismo tipo en la etapa 1 de los sitios. En A3a
+  la etiqueta de un servicio aceptaba controles C1
+  y U+2028 que el servidor ya rechazaba; en A3b `vigentes.mjs`
+  aceptaba una casilla con un sustituto UTF-16 suelto, `version: 0` y
+  versiones que no caben en un entero seguro, que `leerVigentes` del
+  servidor rechaza: cada envío del formulario habría dado 500. En los dos,
+  el plan fijó una forma propia del dato, más débil que la del lector, y el
+  verificador probó contra esa forma.
+
 ## Preparar y lanzar (secciones 2 y 3)
 
 - **El implementador corre solo las pruebas de sus archivos** (08-12-2026):
