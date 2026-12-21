@@ -1,6 +1,6 @@
 ---
 name: ciclo-verificado
-description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet y Opus en Claude Code sin cupo de NaN) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
+description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet verificando sin cupo de GLM; Sonnet y Opus en Claude Code sin cupo de DeepSeek) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
 ---
 
 # Ciclo verificado
@@ -37,7 +37,10 @@ Anexos, que se leen solo cuando hacen falta:
   (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
 - Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
   fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
-  que sea un cambio trivial de una o dos líneas que hace Opus:
+  que hacerlo directamente le cueste a Opus menos que preparar el encargo y
+  lanzar el ciclo (se evalúa en cada caso, sin un número fijo de líneas).
+  El arreglo directo también lleva la prueba de regresión que propuso
+  `depurar`, y Opus comprueba que falla sin el arreglo. Como bloque:
   - el bloque escribe primero la prueba de regresión que propuso `depurar`,
     y su criterio es que falla sin el arreglo y pasa con él (se comprueba
     como el criterio de mutación de la sección 1, quitando el arreglo en vez
@@ -52,8 +55,8 @@ Anexos, que se leen solo cuando hacen falta:
 | Rol | Quién | Qué hace |
 |---|---|---|
 | Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, commits |
-| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de NaN | Implementa con `instruccion.md`; corrige con los hallazgos |
-| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
+| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de DeepSeek | Implementa con `instruccion.md`; corrige con los hallazgos |
+| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de GLM, cuando implementa DeepSeek; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
 | Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
 
 ### Modelos del par
@@ -79,9 +82,21 @@ Anexos, que se leen solo cuando hacen falta:
   con la caché incluida, y se renueva el día 6 de cada mes a las 19:33 UTC.
   Sin límite diario (decisión de Juan). Todo bloque lleva `respaldo` en
   `ciclo.json`: el script consulta el uso de NaN al empezar el bloque y lo
-  corre entero con el respaldo solo si a un modelo del par le queda menos del 5 %
-  de su cupo, o si no pudo leerlo. Sin `respaldo`, corre con el par principal
-  aunque no haya cupo (el log lo dice).
+  corre entero con el respaldo solo si a un modelo del par le queda menos del 2 %
+  de su cupo (el `margen` de `estado/cupo-nan.json`; decisión de Juan), o si
+  no pudo leerlo. Sin `respaldo`, corre con el par principal aunque no haya
+  cupo (el log lo dice).
+  - **Sin cupo de GLM, con cupo de DeepSeek** (decisión de Juan): DeepSeek
+    sigue implementando y Sonnet `high` verifica en Claude Code (`medium` en
+    los bloques mecánicos). Todo bloque con GLM de verificador lleva ese
+    Sonnet en `respaldoVerificador`: si al empezar a GLM le queda menos del
+    margen y a DeepSeek no, el script cambia solo el verificador
+    (`parUsado` `"respaldoVerificador"`); si el que no tiene cupo es
+    DeepSeek, usa el `respaldo` entero. Cuando a GLM le queda más del
+    margen pero tan poco que el bloque no alcanzaría (un turno del
+    verificador puede gastar unos 6 M de tokens), el orquestador pone
+    DeepSeek y Sonnet como par principal, con el `respaldo` de siempre. El
+    revisor del PR de esos bloques no puede ser Sonnet (sección 6).
   - `node scripts/ciclo.mjs --presupuesto` muestra el cupo de cada modelo
     (campo `cupoNan`) sin lanzar nada; un hook lo corre al abrir cada sesión.
   - La key de NaN la lee el script de `opencode auth export`, solo la
@@ -161,8 +176,11 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
   El script marca solo las señales que puede ver en el texto (sección 4); el
   criterio sigue haciendo falta para lo demás, como una dependencia nueva,
-  una prueba que ya no llega a su rama o una línea cambiada en una prueba
-  que ya existía (issue #45).
+  una prueba que ya no llega a su rama o un dato de prueba cambiado en un
+  archivo que no es código (un `.json`, un `.snap`). Las líneas cambiadas o
+  borradas de una prueba que ya existía sí las marca (`pruebaCambiada`), pero
+  no sabe cuáles son ajustables: eso lo compara el verificador con la
+  instrucción.
 
 - **Pruebas viejas que el cambio deja desactualizadas:** la instrucción las
   lista como ajustables, cada una con el cambio exacto que necesita, y su
@@ -215,6 +233,36 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   de mutación (más abajo) cubre cada guardia de la forma: si la forma es una
   expresión regular, cada ancla y cada clase de caracteres cuenta como una
   rama.
+- Un bloque que escribe un dato que lee otro programa del repositorio (un
+  JSON que lee el servidor, una configuración que carga otro script) no
+  inventa la forma de ese dato: el plan copia entera la validación del
+  lector (cada campo, sus límites y los caracteres que rechaza), y un
+  criterio prueba que lo que el lector rechaza el bloque tampoco lo escribe,
+  con los casos del lector escritos a mano. Si el lector cambia después, su
+  validación y la del bloque cambian juntas.
+- Un bloque que agrega o cambia un control (código que vigila algo y avisa,
+  como las señales del ciclo, una auditoría de accesos o un hook) lleva un
+  criterio que responde dos preguntas:
+  1. Qué pasa con la entrada que el control no puede revisar (un archivo
+     binario, demasiado grande, que no se puede leer o en una codificación
+     que no entiende): tiene que avisar, nunca saltársela en silencio.
+  2. Qué otros avisos da el mismo control: tienen que seguir saliendo
+     aunque falle una parte.
+
+  Un `continue` o un `return` que ya existía para otro caso es justo por
+  donde se escapa la entrada sin aviso. Para la señal `pruebaCambiada` (PR
+  #61) habría sido:
+
+  ```
+  - Cn: Toda prueba que existía y cambió se compara o avisa que no se pudo
+    comparar (binaria, de más de 2 MB, que no es UTF-8, que git no lee).
+    No debe: perder el `foco` ni las demás señales de ese archivo si la
+    comparación falla.
+  ```
+
+  Solo va en los bloques que tocan un control; en los demás sería ruido.
+  La regla obliga a hacerse la pregunta, pero no da la lista de lo que no
+  se puede revisar: esa lista la arma el plan para cada control.
 - Un bloque de alto riesgo (datos persistidos, migraciones, concurrencia,
   despliegue) lleva criterios para ese riesgo: qué pasa con los datos que ya
   existen, con dos operaciones a la vez, al desplegar o al deshacerlo. Antes
@@ -313,6 +361,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
     "implementador": { "motor": "claude", "modelo": "sonnet", "effort": "high" },
     "verificador": { "motor": "claude", "modelo": "opus", "effort": "high" }
   },
+  "respaldoVerificador": { "motor": "claude", "modelo": "sonnet", "effort": "high" },
   "permitidos": ["src/auth/**", "tests/auth/**"],
   "pruebasVerificador": "tests/verificacion/login-back",
   "comandoPrueba": "npm test -- tests/auth tests/verificacion/login-back",
@@ -327,6 +376,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `implementador` | sí | Rol según "Modelos del par": `{ motor, modelo, effort }` con `motor` `opencode`, `claude` o `agy`. Con `opencode`, `modelo` es `<proveedor>/<modelo>#<variante>`; `effort` solo vale con `claude`. Un texto suelto es un modelo de agy |
 | `verificador` | sí | Igual que `implementador`. Nunca el mismo motor y modelo que el implementador |
 | `respaldo` | no (sin respaldo) | Par de Claude Code para cuando no hay cupo de NaN (o presupuesto de Gemini, si el par principal usa agy): `{ "implementador": <rol>, "verificador": <rol> }`, los dos con `motor` `claude` y modelos distintos. Todo bloque lo lleva |
+| `respaldoVerificador` | no (sin él) | Rol de Claude Code (`motor` `claude`) que reemplaza solo al verificador cuando al empezar el bloque el verificador de NaN está bajo el margen y el implementador no. No puede ser el mismo modelo que el implementador. Todo bloque con verificador de NaN lo lleva |
 | `permitidos` | sí | Globs relativos al repo (`*` dentro de una carpeta, `**` a cualquier profundidad). Incluye todo archivo que un criterio obliga a tocar, como una prueba existente que hay que ajustar: si falta, el bloque escala `FUERA_DE_PERMITIDOS` después de hacer todo el trabajo, y la pasada se paga dos veces |
 | `pruebasVerificador` | no (`null`) | Carpeta del verificador. El implementador no la puede tocar y el verificador no puede tocar nada fuera de ella |
 | `comandoPrueba` | sí | Lo corre el script cuando el verificador aprueba. Debe incluir las pruebas del verificador y terminar solo (nada de modo watch). En Python, con el intérprete del entorno virtual por ruta absoluta y entre comillas, nunca `pytest` suelto: el script no activa el entorno (`"\"C:/ruta/.venv/Scripts/python.exe\" -m pytest tests"`, o `-m unittest discover -s tests -t .`) |
@@ -402,11 +452,13 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
 6. Genera `verificacion.md` desde `plantillas/verificador.md` y lanza al
    verificador, que devuelve un veredicto con el esquema
    `esquemas/veredicto.json`. Controla que solo tocó su carpeta.
-7. Busca señales de pruebas debilitadas en las líneas agregadas frente a
+7. Busca señales de pruebas debilitadas en los cambios frente a
    `HEAD`: `foco` (`fit`, `fdescribe`, `.only`), `omitida`, `silenciador`
    (`eslint-disable`, `@ts-ignore`, `# noqa`...), `pruebaBorrada`,
-   `menosAserciones` y `configuracion`. Van al final de `verificacion.md`
-   para que el verificador justifique cada una o la marque como hallazgo.
+   `menosAserciones`, `pruebaCambiada` (líneas cambiadas o borradas en una
+   prueba que ya existía) y `configuracion`. Van al final de
+   `verificacion.md` para que el verificador justifique cada una o la marque
+   como hallazgo.
    Un `foco` en un archivo del implementador vuelve como hallazgo
    bloqueante sin correr `comandoPrueba`; en `pruebasVerificador` escala
    `PRUEBAS_ENFOCADAS`. Las demás señales las pesa el verificador.
@@ -454,8 +506,8 @@ haya aprobado, leer siempre `accesosFuera`, `supervisor.accesosFuera` (si hay
   quiere decir que hubo un problema, sino que sus accesos no se vieron: si el
   bloque toca algo sensible, mirar el diff con eso en mente.
 - `senalesDebilitamiento`: cada `omitida`, `silenciador`, `pruebaBorrada`,
-  `menosAserciones` o `configuracion` que no pida la instrucción se revisa en
-  el diff antes del PR.
+  `menosAserciones`, `pruebaCambiada` o `configuracion` que no pida la
+  instrucción se revisa en el diff antes del PR.
 - `procesosCerrados`: si algo de otra tarea se cayó durante el ciclo, mirar
   aquí. El cierre enlaza a un hijo con su padre solo si vio vivo al padre
   cuando nació el hijo, así que un PID reutilizado corta la cadena: puede
@@ -500,13 +552,20 @@ las líneas `AVISO supervisor:` con `Monitor`):
     relanza.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
-    avisar a Juan.
+    avisar a Juan. Los logs nuevos del verificador en `salidas/` de la
+    raíz no escalan: el script los mueve a la carpeta del bloque y lo anota en
+    `salidasMovidas`. Mueve solo archivos nuevos sin seguimiento, con nombres de
+    letras sin tilde, números, `.`, `_` y `-`, y sin ningún otro cambio en
+    `salidas/`; lo demás escala como siempre
+    ([referencia/script.md](referencia/script.md), paso 7).
   - `PRUEBAS_ENFOCADAS`: el verificador dejó un `fit`, `fdescribe` o
     `.only` en su carpeta (el `motivo` dice dónde), así que su prueba no
     probó todo. Quitarlo y relanzar la verificación con un `retoma.md`.
   - `SIN_CUOTA`: el `motivo` dice qué cuota se acabó.
-    - La de NaN (`cuota de NaN/OpenCode agotada...`): relanzar con el
-      respaldo de Claude Code. El trabajo hecho sigue en el árbol:
+    - La de NaN (`cuota de NaN/OpenCode agotada...`): si se acabó la de
+      GLM y a DeepSeek le queda cupo, relanzar con DeepSeek implementando y
+      Sonnet verificando ("Modelos del par"); si se acabó la de DeepSeek,
+      con el respaldo de Claude Code. El trabajo hecho sigue en el árbol:
       anteponer a la instrucción un `retoma.md` que lo diga. Si pasó cuando
       el cupo decía que quedaba más del margen, revisar
       `estado/cupo-nan.json`: el límite, la hora de renovación o el margen
@@ -595,7 +654,7 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   archivos.
 - El cupo de NaN se mira una vez, al empezar el bloque, y los bloques en
   paralelo no reservan nada: un bloque que arranca con poco más del margen
-  puede terminar por debajo. El margen (5 %) existe para absorber eso; si el
+  puede terminar por debajo. El margen (2 %) existe para absorber eso; si el
   cupo se acaba a media corrida, el turno escala `SIN_CUOTA`.
 - El verificador de Claude Code corre con `--permission-mode auto`: si el
   clasificador le niega un comando, debe decirlo en su veredicto. Los

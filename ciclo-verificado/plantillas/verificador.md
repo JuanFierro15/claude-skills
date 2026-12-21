@@ -10,6 +10,7 @@ abajo, e intentar romperlo. No lo arreglas tú.
 ## Reglas
 
 1. {{REGLA_ARCHIVOS}}
+   Tus logs, las salidas de tus pruebas y tus temporales van en `{{SALIDAS}}`, con ruta absoluta; nunca en otra carpeta del repositorio, tampoco en su raíz.
 2. Cada criterio se comprueba ejecutando algo de verdad (una prueba, un
    comando, una petición). Solo si no se puede ejecutar, se comprueba leyendo
    el código, y la evidencia lo dice. La evidencia nombra qué corriste y qué
@@ -38,8 +39,9 @@ abajo, e intentar romperlo. No lo arreglas tú.
      borrada en un archivo de prueba que ya existía es de una prueba de esa
      lista, salvo ampliar un `import` o ajustar un helper o un `beforeEach`
      compartido sin cambiar la entrada ni lo que comprueban las demás
-     pruebas viejas. El script todavía no marca estas líneas: una sección
-     de señales vacía no prueba que no se tocaron;
+     pruebas viejas. El script las marca con la señal `pruebaCambiada`:
+     justifica cada una. La señal no mira los datos de prueba que no son
+     código (un `.json`, un `.snap`): esos revísalos en `git diff HEAD`;
    - el producto tiene texto o lógica puestos solo para satisfacer una
      aserción (una frase que nadie necesita, un caso especial para el dato
      de la prueba); no cuenta un `export`, un selector de prueba ni un
@@ -109,13 +111,20 @@ abajo, e intentar romperlo. No lo arreglas tú.
      esconde el fallo;
    - una actualización optimista que no se deshace si la operación falla;
    - un error de una operación anterior que se queda pegado o que la
-     siguiente ignora.
+     siguiente ignora;
+   - en un control (código que vigila algo y avisa: una señal, una
+     auditoría, un hook), una entrada que no puede revisar (binaria,
+     demasiado grande, ilegible, en otra codificación) y que se salta sin
+     avisar, a menudo por un `continue` o un `return` que ya estaba para
+     otro caso; o un aviso de fallo que corta los demás avisos de esa
+     misma entrada. Búscalo aunque los criterios no lo pidan.
 
    Está bien un `catch` que muestra el error al usuario, que lo registra y
    lo vuelve a lanzar, o que lo convierte en un estado de error que la
    pantalla muestra; también uno que la instrucción o un comentario justifica (un
    archivo opcional que puede faltar). Pruébalo provocando el fallo (red
-   caída, respuesta con `error`), no solo leyendo el código.
+   caída, respuesta con `error`, un archivo que el control no puede leer),
+   no solo leyendo el código.
 7. En lo que agregó o cambió el bloque (`git diff HEAD` y los archivos
    nuevos), busca lo que la instrucción no pide: abstracciones, parámetros,
    opciones o capas para casos que no existen, y código de producción que

@@ -6,6 +6,15 @@ una regla, anotar aquí la fecha, el motivo y la medición. El historial de las
 reglas de delegación y de cuotas está en
 `~/.claude/referencias/delegacion-y-cuotas.md` (fuera del repositorio).
 
+## Cuándo se usa
+
+- **Lo que no va como bloque se decide por costo** (19-12-2026, decisión de
+  Juan): Opus hace directamente el cambio cuando cuesta menos que preparar el
+  encargo y lanzar el ciclo, sin el tope de "una o dos líneas" que había.
+  Medición: los cuatro detalles de la revisión del PR #8 de `procesos`
+  sumaban unas 10 líneas en 3 archivos. Opus los arregló directamente y dos
+  mutaciones hicieron fallar las pruebas.
+
 ## Modelos del par
 
 - **Desde el 07-12-2026** (OpenCode 2.4 y Claude Code 2.1): DeepSeek
@@ -17,6 +26,16 @@ reglas de delegación y de cuotas está en
 - **Gemini salió del ciclo** (decisión de Juan, 06-12-2026): toda su cuota
   queda para Carbon. Con menos del 20 % de la semanal, Carbon queda para los
   PR de contratos o seguridad y Sonnet revisa los demás (08-12-2026).
+- **Margen del cupo de NaN al 2 %** (19-12-2026, decisión de Juan; antes
+  5 %): a GLM le quedaba el 9,9 % de su cupo (unos 50 M de tokens) y se
+  dejaba de usar con cerca de 25 M sin gastar. Un turno del verificador de
+  F1b (sitios) gastó unos 5,5 M con la caché, así que un bloque que arranca
+  justo encima del 2 % (10 M en GLM) puede escalar `SIN_CUOTA` a media
+  corrida.
+- **DeepSeek con Sonnet verificando, sin cupo de GLM** (19-12-2026,
+  decisión de Juan): DeepSeek tenía el 40 % de su cupo cuando GLM se
+  acercaba al margen, y pasar el bloque entero a Sonnet y Opus gastaba
+  cuota de Claude en la implementación sin necesidad.
 - **El par sin NaN** es el que había antes del 07-12-2026: agy implementa y
   Sonnet verifica.
 - **Respaldo:** en el primer bloque con el respaldo (03-12-2026), Opus
@@ -123,6 +142,27 @@ reglas de delegación y de cuotas está en
   Carbon. El PR #10 se cerró con una gramática anclada y una forma canónica
   que ninguna ruta puede tener, y Carbon aprobó esa corrección en la
   segunda ronda sin bloqueantes.
+- **Bloques que tocan un control** (19-12-2026, issue #62, decisiones de
+  Juan): en el PR #61 (señal `pruebaCambiada`, issue #45) pasaron el ciclo,
+  con las pruebas en verde y el verificador aprobando, tres errores del
+  mismo tipo. Una prueba vieja con un byte `\0` o de más de 2 MB no se
+  comparaba ni se informaba, porque el código reusó un `continue` que ya
+  existía para las otras señales (lo encontró la primera ronda de revisión
+  del PR). Un archivo que no es UTF-8 podía cambiar sin aviso, porque al
+  decodificarlo los bytes inválidos se vuelven el mismo carácter (segunda
+  ronda). Y si git no podía leer el archivo de `HEAD`, el código avisaba y
+  pasaba al siguiente, y se perdía el `foco` de ese archivo, la única señal
+  que bloquea el ciclo (se vio al leer el diff, antes del commit). La regla
+  6 del verificador hablaba de resultados de una API y de `catch` vacíos,
+  no de un control que se salta su entrada, y el criterio de regresión
+  cubre a quienes llaman la función, no a las otras salidas de la misma
+  función. Solo aplica a los bloques que tocan un control: exigirlo en
+  todos sería ruido. Costo aceptado: un criterio y unas pruebas más en esos
+  bloques, y más avisos de "no se pudo revisar" que alguien tiene que leer.
+  Límite conocido: obliga a hacerse la pregunta, pero no da la lista de lo
+  que no se puede revisar. Medición pendiente: los próximos bloques que
+  toquen un control dirán si la revisión del PR deja de encontrar estos
+  casos.
 - **Detector de impeccable** (07-12-2026).
 - **Pruebas viejas ajustables** (13-12-2026, decisión de Juan): tres
   escapes de satisfacer una prueba vieja torciendo otra cosa, que el
@@ -141,11 +181,20 @@ reglas de delegación y de cuotas está en
   o, si la prueba no está en `comandoPrueba`, el bloque sale `APROBADO` y la
   atrapa la suite completa antes del PR: el reporte del implementador no le
   llega al verificador ni a `resultado.json`.
-  Pendiente una señal del script para las líneas cambiadas en pruebas que
-  ya existían (issue #45).
+  Desde el 15-12-2026 el script marca esas líneas (señal `pruebaCambiada`,
+  más abajo).
 - **`permitidos` completo:** al primer bloque del presupuesto (03-12-2026)
   le faltó un archivo en `permitidos`, escaló `FUERA_DE_PERMITIDOS` después
   de hacer todo el trabajo y la pasada se pagó dos veces.
+- **El que escribe valida como el que lee** (21-12-2026, decisión de Juan):
+  dos escapes del mismo tipo en la etapa 1 de los sitios. En A3a
+  la etiqueta de un servicio aceptaba controles C1
+  y U+2028 que el servidor ya rechazaba; en A3b `vigentes.mjs`
+  aceptaba una casilla con un sustituto UTF-16 suelto, `version: 0` y
+  versiones que no caben en un entero seguro, que `leerVigentes` del
+  servidor rechaza: cada envío del formulario habría dado 500. En los dos,
+  el plan fijó una forma propia del dato, más débil que la del lector, y el
+  verificador probó contra esa forma.
 
 ## Preparar y lanzar (secciones 2 y 3)
 
@@ -159,6 +208,27 @@ reglas de delegación y de cuotas está en
 - **Señales de pruebas debilitadas** (09-12-2026, de la skill
   `loop-design-check` de ECC). En Karma un `fit` apaga el resto de la suite
   sin cambiar el código de salida: por eso un `foco` es bloqueante.
+- **Señal `pruebaCambiada`** (15-12-2026, issue #45, decisiones de Juan):
+  marca las líneas cambiadas o borradas en pruebas que ya existían, por el
+  escape r3. Solo las muestra y las pesa el verificador: un campo de
+  ajustables en `ciclo.json` repetiría la lista de la instrucción y no diría
+  si el cambio fue el exacto, y un bloqueo automático devolvería cambios
+  legítimos. Compara por posición (`git diff --minimal`) y no por conteo de
+  líneas repetidas, como las demás señales, porque al conteo se le escapa
+  una línea borrada de una prueba vieja que aparece igual en una nueva.
+  Medido en las fusiones a `main` de este repositorio: 13 cambiaron pruebas
+  viejas, con entre 1 y 20 grupos de líneas cada una (37 líneas la mayor).
+  En 150 archivos al azar con solo líneas agregadas, ningún aviso.
+  La revisión del PR encontró ajustes de git que cambiaban el resultado
+  (`GIT_DIFF_OPTS`, `diff.indentHeuristic`). Taparlos uno por uno dejaba
+  abierta la puerta al siguiente, así que esa comparación corre con un
+  entorno limpio (decisión de Juan). El techo de búsqueda
+  (`GIT_CEILING_DIRECTORIES`) tampoco alcanzaba: git lo ignora si la carpeta
+  temporal es una ruta relativa, y lo parte si la ruta lleva el separador de
+  listas. Desde el 16-12-2026 va `GIT_DIR` a una ruta que no existe, que
+  apaga la búsqueda. El mismo día, la lectura de `HEAD` pasó de `git show` a
+  `git ls-tree` y `git cat-file`: un fallo de `git show` se tomaba por
+  "archivo nuevo" y la prueba cambiaba sin aviso.
 - **Auditoría de OpenCode:** un seguimiento de `cd` que movía la base dejaba
   esconder salidas, y se quitó (PR #4 de las skills, 08-12-2026): un `cd`
   solo suma bases. La clasificación en `fuera`, `temporal`, `negado` y

@@ -415,6 +415,7 @@ describe('V-C3/C7 reserva durante el ciclo', () => {
       'turnosSinAuditar',
       'procesosCerrados',
       'cupoNan',
+      'salidasMovidas',
       'senalesDebilitamiento',
     ]);
     assert.deepEqual(Object.keys(r.resultado.presupuestoGemini), [

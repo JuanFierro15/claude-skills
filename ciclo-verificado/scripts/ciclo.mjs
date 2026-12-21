@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje } from './lib/comun.mjs';
-import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
+import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, ejecutarGit, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
 import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
 import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverAvisoTiempoMs, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
@@ -15,6 +15,7 @@ import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarRe
 import { mostrarMetricas } from './lib/metricas.mjs';
 import { agregarAvisoMd, armarFotoNegacion, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, llamadasDesdeEventos, mostrarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
+import { elegirLogsMovibles, moverLogsRaiz } from './lib/salidas.mjs';
 import { buscarSesionClaudeNueva, carpetaRepoClaude, contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, leerLlamadasTurnoClaude, llamadasDesdeSesionClaude, rutaSesionClaude } from './lib/sesion-claude.mjs';
 import { buscarConversacionAgyNueva, contarPasosAgy, eventosDesdeConversacionAgy, leerLlamadasTurnoAgy, llamadasDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
 
@@ -168,6 +169,7 @@ export async function main() {
       turnosSinAuditar: [],
       procesosCerrados: [],
       cupoNan: null,
+      salidasMovidas: [],
       senalesDebilitamiento: [],
     };
     process.stderr.write(`[ciclo ] ERROR: ${res.motivo}\n`);
@@ -205,6 +207,7 @@ export async function main() {
     turnosSinAuditar: [],
     procesosCerrados: [],
     cupoNan: null,
+    salidasMovidas: [],
     senalesDebilitamiento: [],
     supervisor: null,
   };
@@ -247,6 +250,7 @@ export async function main() {
     turnosSinAuditar: estadoCiclo.turnosSinAuditar,
     procesosCerrados: estadoCiclo.procesosCerrados,
     cupoNan: estadoCiclo.cupoNan,
+    salidasMovidas: estadoCiclo.salidasMovidas,
     senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
     ...(estadoCiclo.supervisor ? { supervisor: estadoCiclo.supervisor } : {}),
   });
@@ -327,15 +331,31 @@ export async function main() {
     const lecturaCupo = await leerCupoNan(modelosNan);
     if (lecturaCupo.ok) {
       const { evaluacion, periodoDesde, config } = lecturaCupo;
-      const usarRespaldo = Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      const idVerificadorNan = modelosNanDelPar({ verificador: cfg.verificador })[0];
+      const idImplementadorNan = modelosNanDelPar({ implementador: cfg.implementador })[0];
+      const restanteVerificador = evaluacion.modelos[idVerificadorNan]?.restante;
+      const restanteImplementador = evaluacion.modelos[idImplementadorNan]?.restante;
+      const usaRespaldoVerificador =
+        Boolean(cfg.respaldoVerificador) &&
+        restanteVerificador < evaluacion.margen &&
+        (idImplementadorNan === undefined || restanteImplementador >= evaluacion.margen);
+      const usarRespaldo = !usaRespaldoVerificador && Boolean(cfg.respaldo) && evaluacion.usarRespaldo;
+      const motivoCupoNan = usaRespaldoVerificador
+        ? `${evaluacion.motivo}; solo el verificador pasa a Claude Code`
+        : evaluacion.motivo;
       estadoCiclo.cupoNan = {
         periodoDesde,
         margen: config.margen,
         modelos: evaluacion.modelos,
         usarRespaldo,
-        motivo: evaluacion.motivo,
+        motivo: motivoCupoNan,
       };
-      if (usarRespaldo) {
+      if (usaRespaldoVerificador) {
+        cfg.verificador = cfg.respaldoVerificador;
+        estadoCiclo.modelos = etiquetasPar(cfg);
+        estadoCiclo.parUsado = 'respaldoVerificador';
+        log(`uso el respaldo del verificador: ${motivoCupoNan}`);
+      } else if (usarRespaldo) {
         Object.assign(cfg, cfg.respaldo);
         estadoCiclo.modelos = etiquetasPar(cfg);
         estadoCiclo.parUsado = 'respaldo';
@@ -369,8 +389,10 @@ export async function main() {
 
     // El par se elige una sola vez, antes del primer turno.
     if (cfg.respaldo && usaAgy && estadoCiclo.parUsado !== 'respaldo') {
+      const parSinCambio =
+        estadoCiclo.parUsado === 'respaldoVerificador' ? 'el par con el respaldo del verificador' : 'el par principal';
       if (!lecturaInicial.ok) {
-        log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso el par principal`);
+        log(`presupuesto de Gemini: no se pudo leer la cuota (${lecturaInicial.motivo}); uso ${parSinCambio}`);
       } else {
         const { evaluacion, reservo, avisos } = await evaluarPresupuestoConEstado({
           lectura: lecturaInicial,
@@ -389,7 +411,7 @@ export async function main() {
           estadoCiclo.parUsado = 'respaldo';
           log(`uso el par de respaldo: ${motivo}`);
         } else {
-          log(`uso el par principal: ${motivo}`);
+          log(`uso ${parSinCambio}: ${motivo}`);
         }
       }
     } else if (usaAgy && !cfg.respaldo) {
@@ -593,7 +615,7 @@ export async function main() {
       if (senales.length > 0) {
         const contar = (tipo) => senales.filter((senal) => senal.tipo === tipo).length;
         log(
-          `r${ronda} ${rol}: senales ${senales.length} (foco ${contar('foco')}, omitidas ${contar('omitida')}, silenciadores ${contar('silenciador')}, pruebas borradas ${contar('pruebaBorrada')}, menos aserciones ${contar('menosAserciones')}, configuracion ${contar('configuracion')})`,
+          `r${ronda} ${rol}: senales ${senales.length} (foco ${contar('foco')}, omitidas ${contar('omitida')}, silenciadores ${contar('silenciador')}, pruebas borradas ${contar('pruebaBorrada')}, menos aserciones ${contar('menosAserciones')}, configuracion ${contar('configuracion')}, pruebas cambiadas ${contar('pruebaCambiada')})`,
         );
       }
       return senales;
@@ -1261,7 +1283,7 @@ export async function main() {
       }
 
       const snapDespues = tomarInstantanea(cfg.repo, rutaExcluidaBloque, cfg.ignorar);
-      const cambios = diferenciaInstantaneas(snapAntes, snapDespues);
+      let cambios = diferenciaInstantaneas(snapAntes, snapDespues);
       const destinoSet = esVerificador ? estadoCiclo.archivosVerificador : estadoCiclo.archivosImplementador;
       for (const c of cambios) destinoSet.add(c);
 
@@ -1286,9 +1308,42 @@ export async function main() {
             ? cambios.filter((r) => !estaEnCarpeta(r, cfg.pruebasVerificador))
             : cambios;
         if (fuera.length > 0) {
-          const motivo = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}`;
-          log(`r${ronda} ${rol}: ${motivo}`);
-          return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
+          // Solo se mueven logs nuevos sin seguimiento con nombres de la forma
+          // permitida; git status se lee crudo, sin normalizar `\` a `/`.
+          const eleccion = elegirLogsMovibles({
+            repo: cfg.repo,
+            fuera,
+            snapAntes,
+            // Sin nada que mover no hace falta consultar git.
+            estadoSalidas: fuera.every((r) => r.startsWith('salidas/'))
+              ? ejecutarGit(cfg.repo, ['status', '--porcelain=v1', '-z', '-uall', '--', 'salidas/'])
+              : null,
+          });
+          const todosLogsNuevos = eleccion.mover;
+          if (todosLogsNuevos) {
+            const mov = moverLogsRaiz({ repo: cfg.repo, bloqueDir, logBase, rutas: fuera });
+            for (const m of mov.movidas) {
+              estadoCiclo.salidasMovidas.push(m);
+              estadoCiclo.archivosVerificador.delete(m.desde);
+            }
+            if (!mov.ok) {
+              const base = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}`;
+              const ya =
+                mov.movidas.length > 0
+                  ? `; ya movidos: ${mov.movidas.map((m) => m.desde).join(', ')}`
+                  : '';
+              const motivo = `${base}; no se pudieron mover a la carpeta del bloque: ${mov.causa}${ya}`;
+              log(`r${ronda} ${rol}: ${motivo}`);
+              return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
+            }
+            cambios = cambios.filter((r) => !fuera.includes(r));
+            log(`r${ronda} ${rol}: movi ${mov.movidas.length} archivos de salidas/ a ${mov.destinoCarpeta}`);
+          } else {
+            const sinGit = eleccion.razon ? `; ${eleccion.razon}` : '';
+            const motivo = `el verificador modifico archivos fuera de su carpeta: ${fuera.join(', ')}${sinGit}`;
+            log(`r${ronda} ${rol}: ${motivo}`);
+            return { escalado: { codigo: 'VERIFICADOR_FUERA_DE_CARPETA', motivo } };
+          }
         }
       }
 

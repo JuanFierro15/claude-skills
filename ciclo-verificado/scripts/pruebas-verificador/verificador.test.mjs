@@ -523,6 +523,7 @@ describe('Verificacion independiente C3..C13', () => {
       'procesosCerrados',
       'pruebaFinal',
       'resumenVerificador',
+      'salidasMovidas',
       'senalesDebilitamiento',
       'turnosSinAuditar',
     ];

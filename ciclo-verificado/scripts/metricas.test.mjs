@@ -918,3 +918,29 @@ test('C7: el JSON trae correccionesAnteriores e implementadores completos por in
   assert.equal(bloques.get('roto').correccionesAnteriores, null);
   assert.deepEqual(bloques.get('roto').implementadores, [null, 'opencode:nan/modelo']);
 });
+
+test('V69 C9: --metricas muestra el implementador de un bloque con parUsado respaldoVerificador', (t) => {
+  const raiz = crearRaiz(t);
+  escribirJson(
+    path.join(raiz, 'V69', 'resultado.json'),
+    resultado({
+      parUsado: 'respaldoVerificador',
+      modelos: {
+        implementador: 'opencode:nan/deepseek-v4-flash#high',
+        verificador: 'claude:sonnet@high',
+      },
+    }),
+  );
+  const metricas = recolectarMetricas(raiz);
+  const [bloque] = metricas.bloques;
+  assert.equal(bloque.parUsado, 'respaldoVerificador');
+  assert.deepEqual(bloque.implementadores, ['opencode:nan/deepseek-v4-flash#high']);
+  const md = formatearMetricasMd(metricas);
+  assert.ok(
+    filaBloque(md, 'V69').startsWith('| V69 | APROBADO | nan/deepseek-v4-flash#high | 0 | 1 |'),
+    filaBloque(md, 'V69'),
+  );
+  const cli = correrCiclo([raiz]);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.ok(cli.stdout.includes('| V69 | APROBADO | nan/deepseek-v4-flash#high | 0 | 1 |'));
+});

@@ -102,6 +102,12 @@ test('C1-verificador: cada tipo con archivo y linea exactos, lista completa', (t
       linea: null,
       detalle: 'aserciones: 3 en HEAD, 2 ahora',
     },
+    {
+      tipo: 'pruebaCambiada',
+      archivo: 'tests/viejo.spec.ts',
+      linea: 2,
+      detalle: 'HEAD 3: antes: expect(3).toBe(3); | ahora: (nada en ese lugar)',
+    },
     { tipo: 'configuracion', archivo: 'tsconfig.json', linea: null, detalle: 'modificado' },
     { tipo: 'configuracion', archivo: 'vitest.config.ts', linea: null, detalle: 'nuevo' },
   ]);
@@ -144,7 +150,9 @@ test('C2-verificador: falsas alarmas, limite exacto de 2 MB y binario con \\0 de
 
   const senales = detectar(repo, { bloque: 'bloque', ignorar: ['tests/saltado.spec.ts'] });
   assert.deepEqual(
-    senales.map((s) => [s.tipo, s.archivo, s.linea]),
+    senales
+      .filter((senal) => senal.tipo !== 'pruebaCambiada')
+      .map((s) => [s.tipo, s.archivo, s.linea]),
     [
       ['foco', 'justo.spec.ts', 1],
       ['foco', 'nul-tarde.spec.ts', 1],
@@ -174,6 +182,7 @@ test('C3-verificador: foco en linea 2 y en la ultima de un archivo nuevo, null p
     'b.spec.ts:2',
     'z.spec.ts:null',
     'z.spec.ts:2',
+    'z.spec.ts:2',
   ]);
   assert.deepEqual(senales[3], {
     tipo: 'menosAserciones',
@@ -182,6 +191,12 @@ test('C3-verificador: foco en linea 2 y en la ultima de un archivo nuevo, null p
     detalle: 'aserciones: 2 en HEAD, 1 ahora',
   });
   assert.deepEqual(senales[4], { tipo: 'foco', archivo: 'z.spec.ts', linea: 2, detalle: FIT });
+  assert.deepEqual(senales[5], {
+    tipo: 'pruebaCambiada',
+    archivo: 'z.spec.ts',
+    linea: 2,
+    detalle: `HEAD 2: antes: expect(2).toBe(2); | ahora: ${FIT}`,
+  });
 });
 
 test('formatearSenales-verificador: seccion con vinetas, :linea solo si no es null, y texto de vacio', () => {

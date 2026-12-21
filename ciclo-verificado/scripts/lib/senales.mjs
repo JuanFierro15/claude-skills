@@ -1,8 +1,12 @@
 // Senales de pruebas debilitadas: revisa los cambios del bloque contra HEAD y
 // detecta pruebas borradas, desactivadas o enfocadas, aserciones que faltan,
-// silenciadores del lint o de los tipos y cambios de configuracion.
+// lineas cambiadas o borradas en pruebas que ya existian, silenciadores del
+// lint o de los tipos y cambios de configuracion.
 
+import { isUtf8 } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { normalizarRuta, quitarBom } from './comun.mjs';
@@ -158,12 +162,54 @@ function esArchivoEnDisco(rutaAbs) {
   }
 }
 
+// Las variables GIT_*_PATHSPECS de quien corre el script hacen fallar
+// --literal-pathspecs (GLOB, ICASE) o cambian como se lee la ruta: ls-tree
+// corre sin ellas.
+function lsTreeLiteral(repo, ruta) {
+  const entorno = {};
+  for (const [clave, valor] of Object.entries(process.env)) {
+    if (!/^GIT_[A-Z]+_PATHSPECS$/.test(clave.toUpperCase())) entorno[clave] = valor;
+  }
+  return spawnSync('git', ['-C', repo, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', 'HEAD', '--', ruta], {
+    encoding: 'buffer',
+    windowsHide: true,
+    maxBuffer: 50 * 1024 * 1024,
+    env: entorno,
+  });
+}
+
 function leerContenidoHead(repo, ruta) {
-  const res = ejecutarGit(repo, ['show', `HEAD:${ruta}`]);
-  if (res.error || res.status !== 0) {
+  const arbol = lsTreeLiteral(repo, ruta);
+  if (arbol.error) {
+    return { existe: false, error: arbol.error, buffer: Buffer.alloc(0) };
+  }
+  if (arbol.status !== 0) {
+    return {
+      existe: false,
+      error: new Error(`git ls-tree termino con codigo ${arbol.status}`),
+      buffer: Buffer.alloc(0),
+    };
+  }
+  const entradas = arbol.stdout.toString('utf8').split('\0').filter(Boolean);
+  if (entradas.length === 0) {
     return { existe: false, buffer: Buffer.alloc(0) };
   }
-  return { existe: true, buffer: res.stdout };
+  const [, tipo, oid] = entradas[0].split('\t')[0].split(' ');
+  if (tipo !== 'blob') {
+    return { existe: false, buffer: Buffer.alloc(0) };
+  }
+  const contenido = ejecutarGit(repo, ['cat-file', 'blob', oid]);
+  if (contenido.error) {
+    return { existe: true, error: contenido.error, buffer: Buffer.alloc(0) };
+  }
+  if (contenido.status !== 0) {
+    return {
+      existe: true,
+      error: new Error(`git cat-file termino con codigo ${contenido.status}`),
+      buffer: Buffer.alloc(0),
+    };
+  }
+  return { existe: true, buffer: contenido.stdout };
 }
 
 function esTextoRevisable(buffer) {
@@ -197,6 +243,87 @@ function calcularLineasAgregadas(lineasHoy, lineasHead) {
   return agregadas;
 }
 
+function recortarTextoGrupo(lineas) {
+  let texto = lineas.map((linea) => linea.trim()).join(' / ');
+  if (texto.length > 200) texto = `${texto.slice(0, 200)}...`;
+  return texto;
+}
+
+// Lanza git sin las variables GIT_* ni la configuracion de quien corre el
+// script: taparlas una por una dejaba pasar la siguiente. HOME y
+// XDG_CONFIG_HOME van a la carpeta temporal, que no tiene configuracion, y
+// GIT_DIR apunta a un nombre relativo fijo que no existe dentro de esa carpeta:
+// git lo resuelve despues de -C y, con GIT_DIR puesto, no busca repositorios
+// aunque la ruta temporal sea relativa o lleve el separador de listas.
+function ejecutarGitLimpio(carpeta, args) {
+  const entorno = {};
+  for (const [clave, valor] of Object.entries(process.env)) {
+    if (!clave.toUpperCase().startsWith('GIT_')) entorno[clave] = valor;
+  }
+  entorno.HOME = carpeta;
+  entorno.XDG_CONFIG_HOME = carpeta;
+  entorno.GIT_CONFIG_NOSYSTEM = '1';
+  entorno.GIT_DIR = 'senales-sin-repositorio-git';
+  return spawnSync('git', ['-C', carpeta, ...args], {
+    encoding: 'buffer',
+    windowsHide: true,
+    maxBuffer: 50 * 1024 * 1024,
+    env: entorno,
+  });
+}
+
+/**
+ * Compara dos listas de lineas con git diff --no-index sobre copias temporales
+ * sin BOM ni CRLF y devuelve los grupos de lineas cambiadas o borradas.
+ * Se compara por posicion y no con calcularLineasAgregadas porque a ese conteo
+ * se le escapa una linea borrada que aparece igual en una prueba nueva; la
+ * comparacion corre con un entorno de git limpio para no depender de la
+ * configuracion ni de las variables GIT_* de quien corre el script.
+ */
+export function compararLineasConHead(lineasHead, lineasHoy, ejecutar = ejecutarGitLimpio) {
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'senales-diff-'));
+  try {
+    fs.writeFileSync(path.join(carpeta, 'head.txt'), lineasHead.map((linea) => `${linea}\n`).join(''), 'utf8');
+    fs.writeFileSync(path.join(carpeta, 'hoy.txt'), lineasHoy.map((linea) => `${linea}\n`).join(''), 'utf8');
+    const res = ejecutar(carpeta, [
+      'diff',
+      '--no-index',
+      '--text',
+      '--diff-algorithm=minimal',
+      '-U0',
+      '--',
+      'head.txt',
+      'hoy.txt',
+    ]);
+    if (res.error) throw res.error;
+    if (res.status !== 0 && res.status !== 1) {
+      throw new Error(`git diff termino con codigo ${res.status}`);
+    }
+    const salida = res.stdout.toString('utf8');
+    const grupos = [];
+    const regex = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+    for (const linea of salida.split('\n')) {
+      const coincidencia = regex.exec(linea);
+      if (coincidencia === null) continue;
+      const a = Number(coincidencia[1]);
+      const b = coincidencia[2] === undefined ? 1 : Number(coincidencia[2]);
+      const c = Number(coincidencia[3]);
+      const d = coincidencia[4] === undefined ? 1 : Number(coincidencia[4]);
+      const viejo = recortarTextoGrupo(lineasHead.slice(a - 1, a - 1 + b));
+      const nuevo = d === 0 ? '(nada en ese lugar)' : recortarTextoGrupo(lineasHoy.slice(c - 1, c - 1 + d));
+      grupos.push({ a, b, c, d, viejo, nuevo });
+    }
+    return grupos;
+  } finally {
+    try {
+      fs.rmSync(carpeta, { recursive: true, force: true });
+    } catch {
+      // En Windows un antivirus puede tener abierto el archivo; queda una
+      // carpeta en el temporal del sistema, que no vale perder las senales.
+    }
+  }
+}
+
 function contarAserciones(texto) {
   const coincidencias = texto.match(REGEX_ASERCIONES);
   return coincidencias ? coincidencias.length : 0;
@@ -221,6 +348,14 @@ function ordenarSenales(senales) {
 export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
   const instantanea = tomarInstantanea(repo, rutaExcluidaBloque, ignorar);
   const senales = [];
+  const avisarPruebaSinComparar = (archivo, motivo) => {
+    senales.push({
+      tipo: 'pruebaCambiada',
+      archivo,
+      linea: null,
+      detalle: `no se pudo comparar con HEAD: ${motivo}`,
+    });
+  };
 
   for (const archivo of instantanea.keys()) {
     const rutaAbs = path.join(repo, archivo);
@@ -228,6 +363,12 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     const buscarFoco = esPrueba && REGEX_EXTENSION_JS_TS.test(archivo);
     const head = leerContenidoHead(repo, archivo);
     const enDisco = esArchivoEnDisco(rutaAbs);
+    const headIlegible = Boolean(head.error);
+    const headLeido = head.existe && !headIlegible;
+
+    // Sin el de HEAD no se puede comparar, pero el resto de las senales (foco,
+    // sobre todo) se sigue buscando como en un archivo nuevo.
+    if (esPrueba && headIlegible) avisarPruebaSinComparar(archivo, head.error.message);
 
     if (esArchivoDeConfiguracion(archivo)) {
       const detalle = !head.existe ? 'nuevo' : !enDisco ? 'borrado' : 'modificado';
@@ -244,15 +385,21 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
     let bufferHoy;
     try {
       bufferHoy = fs.readFileSync(rutaAbs);
-    } catch {
+    } catch (err) {
+      if (!headIlegible && esPrueba && head.existe) avisarPruebaSinComparar(archivo, err.message);
       continue;
     }
-    if (!esTextoRevisable(bufferHoy)) continue;
+    if (!esTextoRevisable(bufferHoy)) {
+      if (!headIlegible && esPrueba && head.existe) {
+        avisarPruebaSinComparar(archivo, 'el archivo de hoy pasa de 2 MB o es binario');
+      }
+      continue;
+    }
 
     const textoHoy = quitarBom(bufferHoy.toString('utf8'));
-    const textoHead = head.existe ? quitarBom(head.buffer.toString('utf8')) : '';
+    const textoHead = headLeido ? quitarBom(head.buffer.toString('utf8')) : '';
     const lineasHoy = dividirLineas(textoHoy);
-    const lineasHead = head.existe ? dividirLineas(textoHead) : [];
+    const lineasHead = headLeido ? dividirLineas(textoHead) : [];
     const agregadas = calcularLineasAgregadas(lineasHoy, lineasHead);
 
     for (const { linea, texto } of agregadas) {
@@ -270,16 +417,42 @@ export function detectarSenales({ repo, rutaExcluidaBloque, ignorar }) {
       }
     }
 
-    if (esPrueba && head.existe && esTextoRevisable(head.buffer)) {
-      const antes = contarAserciones(textoHead);
-      const ahora = contarAserciones(textoHoy);
-      if (ahora < antes) {
-        senales.push({
-          tipo: 'menosAserciones',
-          archivo,
-          linea: null,
-          detalle: `aserciones: ${antes} en HEAD, ${ahora} ahora`,
-        });
+    if (esPrueba && headLeido) {
+      if (!esTextoRevisable(head.buffer)) {
+        avisarPruebaSinComparar(archivo, 'el archivo de HEAD pasa de 2 MB o es binario');
+      } else {
+        const antes = contarAserciones(textoHead);
+        const ahora = contarAserciones(textoHoy);
+        if (ahora < antes) {
+          senales.push({
+            tipo: 'menosAserciones',
+            archivo,
+            linea: null,
+            detalle: `aserciones: ${antes} en HEAD, ${ahora} ahora`,
+          });
+        }
+
+        if (!isUtf8(bufferHoy) || !isUtf8(head.buffer)) {
+          avisarPruebaSinComparar(archivo, 'el archivo de HEAD o el de hoy no es UTF-8');
+        } else {
+          try {
+            const grupos = compararLineasConHead(lineasHead, lineasHoy);
+            for (const grupo of grupos) {
+              if (grupo.b === 0) continue;
+              const rango = grupo.b === 1 ? `${grupo.a}` : `${grupo.a}-${grupo.a + grupo.b - 1}`;
+              const sufijo =
+                grupo.viejo.trim() === grupo.nuevo.trim() ? ' (el recorte no muestra la diferencia)' : '';
+              senales.push({
+                tipo: 'pruebaCambiada',
+                archivo,
+                linea: grupo.c === 0 ? 1 : grupo.c,
+                detalle: `HEAD ${rango}: antes: ${grupo.viejo} | ahora: ${grupo.nuevo}${sufijo}`,
+              });
+            }
+          } catch (err) {
+            avisarPruebaSinComparar(archivo, err.message);
+          }
+        }
       }
     }
   }
@@ -295,12 +468,15 @@ export function formatearSenalesMd(senales) {
   const lista = Array.isArray(senales) ? senales : [];
   const encabezado = '## Señales del script';
   if (lista.length === 0) {
-    return `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y no encontró pruebas borradas, desactivadas, enfocadas o con menos aserciones, ni silenciadores del lint o de los tipos, ni cambios de configuración.\n`;
+    return `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y no encontró pruebas borradas, desactivadas, enfocadas o con menos aserciones, ni líneas cambiadas o borradas en pruebas que ya existían, ni silenciadores del lint o de los tipos, ni cambios de configuración.\n`;
   }
   const intro = `${encabezado}\n\nEl script comparó los cambios del bloque con \`HEAD\` y encontró esto. Por cada señal: si la instrucción o un criterio la pide, dilo en la evidencia del criterio que corresponda; si no, es un hallazgo bloqueante. Una prueba enfocada (\`foco\`) siempre es bloqueante: apaga el resto de la suite sin cambiar el código de salida.`;
   const vinetas = lista.map((senal) => {
     const ubicacion = senal.linea === null ? senal.archivo : `${senal.archivo}:${senal.linea}`;
     return `- \`${senal.tipo}\` en \`${ubicacion}\`: ${senal.detalle}`;
   });
-  return `${intro}\n\n${vinetas.join('\n')}\n`;
+  const parrafoCambiada = lista.some((senal) => senal.tipo === 'pruebaCambiada')
+    ? '\n\nUna `pruebaCambiada` son líneas cambiadas o borradas de una prueba que ya existía. Compárala con la lista de pruebas ajustables de la instrucción: se acepta solo el cambio exacto que pide para esa prueba, ampliar un `import`, o ajustar un helper o un `beforeEach` compartido sin cambiar la entrada ni lo que comprueban las demás pruebas viejas. El detalle va recortado: lee el grupo completo en `git diff HEAD`.'
+    : '';
+  return `${intro}${parrafoCambiada}\n\n${vinetas.join('\n')}\n`;
 }
