@@ -186,7 +186,6 @@ reglas de delegación y de cuotas está en
 - **`permitidos` completo:** al primer bloque del presupuesto (03-12-2026)
   le faltó un archivo en `permitidos`, escaló `FUERA_DE_PERMITIDOS` después
   de hacer todo el trabajo y la pasada se pagó dos veces.
-
 - **El que escribe valida como el que lee** (21-12-2026, decisión de Juan):
   dos escapes del mismo tipo en la etapa 1 de los sitios. En A3a
   la etiqueta de un servicio aceptaba controles C1
