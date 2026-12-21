@@ -28,13 +28,17 @@ describe('verificador r3d: criterios exactos', () => {
       `bash -c 2>${barra}${salto}&1 "cat C:/secreto.txt"`,
       `bash -c 2${barra}${salto}>/dev/null "cat C:/secreto.txt"`,
       `bash -c ${barra}${salto}  "cat C:/secreto.txt"`,
-      `bash -c ${barra}${salto}  "ls"`,
-      // Dentro de comillas dobles: el lector tampoco modela la continuacion.
-      `echo "a ${barra}${salto} b" ; bash -c "ls"`,
-      // La `\`+salto al empezar la palabra del destino de una redireccion.
-      `bash -c 2> ${barra}${salto}/dev/null "ls"`,
     ]) {
       unicoFuera(command);
+    }
+    // Bash une la continuacion de linea antes de leer, tambien dentro de
+    // comillas dobles y al empezar la palabra del destino de una redireccion.
+    for (const command of [
+      `bash -c ${barra}${salto}  "ls"`,
+      `echo "a ${barra}${salto} b" ; bash -c "ls"`,
+      `bash -c 2> ${barra}${salto}/dev/null "ls"`,
+    ]) {
+      esNada(command);
     }
     esNada(`node --test ${barra}${salto}  a.mjs`);
   });
@@ -83,7 +87,8 @@ describe('verificador r3d: criterios exactos', () => {
   });
 
   test('C3: cadena interna ilegible informa aunque no nombre una terminal', () => {
-    unicoFuera('bash -c "ls \\\\\n  a.txt"');
+    esNada('bash -c "ls \\\\\n  a.txt"');
+    unicoFuera("bash -c \"ls 'a.txt\"");
     esNada('bash -c "ls a.txt"');
   });
 

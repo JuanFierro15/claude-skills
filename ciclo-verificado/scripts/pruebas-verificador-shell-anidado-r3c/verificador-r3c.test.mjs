@@ -54,8 +54,8 @@ describe('r3c: criterios exactos', () => {
   test('C3: casos [] exactos del criterio', () => {
     const barra = '\\';
     const salto = '\n';
-    // Ronda 4: la continuacion de linea ya no se salta; ante la duda, informa.
-    unicoFuera(`bash -c ${barra}${salto}  "ls"`);
+    // Bash une la continuacion de linea antes de leer.
+    esNada(`bash -c ${barra}${salto}  "ls"`);
     esNada('echo {#}; bash -c "ls"');
     esNada('bash -c 2>/dev/null "ls"');
   });

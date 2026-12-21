@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { after, describe, test } from 'node:test';
 
-import { auditarAccesosOpencode } from '../ciclo.mjs';
+import { auditarAccesosOpencode, leerSegmentos } from '../ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from '../pruebas/auditoria-main.mjs';
 
 const DIR_AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -48,10 +48,127 @@ const llevaVariable = (command) =>
   (/\$[A-Za-z_{(]/.test(command) || /%[A-Za-z_][A-Za-z0-9_]*%/.test(command) || command.includes('\u0060'));
 
 // Nombra una terminal con nombre propio o dentro de una ruta (`./bin/bash`,
-// `.\\tools\\bash.exe`, `cmd.exe`).
-const nombraTerminal = (command) =>
-  typeof command === 'string' &&
-  /(?:^|[\s;&|"'()\\/])(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)"'\\/])/i.test(command);
+// `.\\tools\\bash.exe`, `cmd.exe`), o por el valor de cada palabra en POSIX o
+// Windows, o si queda una comilla sin cerrar.
+const RE_NOMBRA_TERMINAL_PRUEBA =
+  /(?:^|[\s;&|"'()\\/])(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)"'\\/])/i;
+const RE_ES_TERMINAL_PRUEBA = /^(?:bash|sh|zsh|dash|pwsh|powershell|cmd)(?:\.exe)?$/i;
+const esNombreTerminalEnTramo = (valor, incluirBarraInvertida) => {
+  let inicio = valor.lastIndexOf('/');
+  if (incluirBarraInvertida) inicio = Math.max(inicio, valor.lastIndexOf('\\'));
+  return RE_ES_TERMINAL_PRUEBA.test(valor.slice(inicio + 1));
+};
+const nombraTerminalPosixPrueba = (limpio, separadores) => {
+  let i = 0;
+  while (i < limpio.length) {
+    while (i < limpio.length && separadores.includes(limpio[i])) i += 1;
+    let valor = '';
+    while (i < limpio.length && !separadores.includes(limpio[i])) {
+      const caracter = limpio[i];
+      if (caracter === '\\') {
+        if (i + 1 < limpio.length) {
+          valor += limpio[i + 1];
+          i += 2;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+      if (caracter === '$' && limpio[i + 1] === "'") {
+        i += 2;
+        let cerrada = false;
+        while (i < limpio.length) {
+          const c = limpio[i];
+          if (c === '\\') {
+            const siguiente = limpio[i + 1];
+            if (siguiente !== '\\') valor += siguiente;
+            i += 2;
+            continue;
+          }
+          if (c === "'") {
+            i += 1;
+            cerrada = true;
+            break;
+          }
+          valor += c;
+          i += 1;
+        }
+        if (!cerrada) return true;
+        continue;
+      }
+      if (caracter === "'") {
+        const cierre = limpio.indexOf("'", i + 1);
+        if (cierre === -1) return true;
+        valor += limpio.slice(i + 1, cierre);
+        i = cierre + 1;
+        continue;
+      }
+      if (caracter === '"' || (caracter === '$' && limpio[i + 1] === '"')) {
+        i += caracter === '$' ? 2 : 1;
+        let cerrada = false;
+        while (i < limpio.length) {
+          const c = limpio[i];
+          if (c === '\\') {
+            const siguiente = limpio[i + 1];
+            valor +=
+              siguiente === '"' || siguiente === '\\' || siguiente === '$' || siguiente === '\u0060'
+                ? siguiente
+                : c + siguiente;
+            i += 2;
+            continue;
+          }
+          if (c === '"') {
+            i += 1;
+            cerrada = true;
+            break;
+          }
+          valor += c;
+          i += 1;
+        }
+        if (!cerrada) return true;
+        continue;
+      }
+      valor += caracter;
+      i += 1;
+    }
+    if (esNombreTerminalEnTramo(valor, false)) return true;
+  }
+  return false;
+};
+const nombraTerminalWindowsPrueba = (limpio, separadores) => {
+  let i = 0;
+  while (i < limpio.length) {
+    while (i < limpio.length && separadores.includes(limpio[i])) i += 1;
+    let valor = '';
+    let enComillas = false;
+    while (i < limpio.length && (enComillas || !separadores.includes(limpio[i]))) {
+      const c = limpio[i];
+      if (c === '"') enComillas = !enComillas;
+      else valor += c;
+      i += 1;
+    }
+    if (esNombreTerminalEnTramo(valor, true)) return true;
+  }
+  return false;
+};
+const nombraTerminal = (command) => {
+  if (typeof command !== 'string') return false;
+  if (RE_NOMBRA_TERMINAL_PRUEBA.test(command)) return true;
+  const limpio = command.replace(/\\\r?\n/g, '');
+  const separadores = ' \t\r\n;&|()<>';
+  return nombraTerminalPosixPrueba(limpio, separadores) || nombraTerminalWindowsPrueba(limpio, separadores);
+};
+
+// Alguna palabra del comando trae `$'` o `$"` (cuenta como terminal POSIX), o el
+// lector POSIX no puede leer el comando (un texto ilegible siempre se informa).
+const lectorLoInforma = (command) => {
+  if (typeof command !== 'string') return false;
+  const leido = leerSegmentos(command, 'posix');
+  if (leido.error) return true;
+  return leido.segmentos.some((segmento) =>
+    segmento.palabras.some((palabra) => palabra.crudo.includes("$'") || palabra.crudo.includes('$"')),
+  );
+};
 
 // ---------------------------------------------------------------------------
 // Comandos extraidos de los archivos de prueba, auditados contra `main` con
@@ -191,11 +308,15 @@ test('diferencial propio: la union conserva los informes de main y solo agrega c
         }
       }
       // (b) la nueva solo agrega si el comando lleva una variable o nombra una
-      // terminal. No hay un analizador paralelo: es la union del diseno.
+      // terminal, si alguna palabra trae `$'` o `$"` o si el lector no puede
+      // leerlo. No hay un analizador paralelo: es la union del diseno.
       if (nueva.length > 0 && principal.length === 0) {
         const variable = llevaVariable(command);
         const terminal = nombraTerminal(command);
-        assert.ok(variable || terminal, `${etiqueta}: la nueva informa y main no`);
+        assert.ok(
+          variable || terminal || lectorLoInforma(command),
+          `${etiqueta}: la nueva informa y main no`,
+        );
         if (variable) agregadasPorVariable += 1;
         else {
           nuevasPorCadena += 1;
