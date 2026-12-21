@@ -720,10 +720,11 @@ function unirContinuaciones(texto) {
 }
 
 // Lector de palabras por dialecto. Devuelve `{ segmentos }` donde cada segmento
-// trae su texto crudo y sus palabras `{ valor, crudo, inicio, fin,
-// esDestinoDeRedireccion }`, o `{ error: true }` si no puede leer el texto
-// (comilla sin cerrar, heredoc sin su delimitador). Un texto que no se lee
-// siempre se informa.
+// trae su texto crudo, sus palabras `{ valor, crudo, inicio, fin,
+// esDestinoDeRedireccion }` y `cortadoPorComando` (true en POSIX cuando lo
+// cierra `<(`, `>(`, `$(` o un acento grave), o `{ error: true }` si no puede
+// leer el texto (comilla sin cerrar, heredoc sin su delimitador). Un texto que
+// no se lee siempre se informa.
 export function leerSegmentos(textoOriginal, dialecto) {
   const esPosix = dialecto === DIALECTO_POSIX;
   let texto = textoOriginal;
@@ -738,8 +739,8 @@ export function leerSegmentos(textoOriginal, dialecto) {
   let heredocs = [];
   let i = 0;
 
-  const cerrarSegmento = (fin) => {
-    segmentos.push({ texto: texto.slice(inicioSegmento, fin), palabras });
+  const cerrarSegmento = (fin, cortadoPorComando = false) => {
+    segmentos.push({ texto: texto.slice(inicioSegmento, fin), palabras, cortadoPorComando });
     palabras = [];
   };
 
@@ -949,7 +950,7 @@ export function leerSegmentos(textoOriginal, dialecto) {
   // tras el `(`. Devuelve false si despues no hay ninguna `)`.
   const abrirSustitucionDeProceso = (posicion) => {
     if (texto.indexOf(')', posicion + 2) === -1) return false;
-    cerrarSegmento(posicion);
+    cerrarSegmento(posicion, true);
     i = posicion + 2;
     inicioSegmento = i;
     return true;
@@ -1049,12 +1050,6 @@ export function leerSegmentos(textoOriginal, dialecto) {
       inicioSegmento = i;
       continue;
     }
-    if (esPosix && ';'.includes(caracter)) {
-      cerrarSegmento(i);
-      i += 1;
-      inicioSegmento = i;
-      continue;
-    }
     if (!esCmd && ';'.includes(caracter)) {
       cerrarSegmento(i);
       i += 1;
@@ -1074,13 +1069,13 @@ export function leerSegmentos(textoOriginal, dialecto) {
       continue;
     }
     if ((esPosix || dialecto === DIALECTO_POWERSHELL) && caracter === '$' && texto[i + 1] === '(') {
-      cerrarSegmento(i);
+      cerrarSegmento(i, esPosix);
       i += 2;
       inicioSegmento = i;
       continue;
     }
     if (esPosix && caracter === '\u0060') {
-      cerrarSegmento(i);
+      cerrarSegmento(i, true);
       i += 1;
       inicioSegmento = i;
       continue;
@@ -1404,6 +1399,12 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
         }
       }
       if (terminal !== null) dialectosHijos.add(familiaDeTerminal(terminal));
+    }
+    // Si el segmento nombra una terminal y lo corta `<(`, `>(`, `$(` o un
+    // acento grave, la cadena puede quedar del otro lado del corte: se informa.
+    if (segmento.cortadoPorComando && dialectosHijos.size > 0) {
+      estado.memo.set(clave, true);
+      return true;
     }
     basesActuales = basesTrasSegmento(basesActuales, segmento.texto, alcance);
   }

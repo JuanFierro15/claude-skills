@@ -12464,6 +12464,80 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
     unicoFuera('c:bash -c "cat C:/secreto.txt"');
     ningunoFuera('bashx: -c "cat C:/secreto.txt"');
   });
+
+  test('B5.5 C1: una terminal en un segmento cortado por sustitucion se informa', () => {
+    unicoFuera('bash -c < <(ls) "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c > >(cat) "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash --rcfile <(echo) -c "cp --target-directory=C:/otra a.txt"');
+    const conVariable = accesos('bash -c > $(echo /dev/null) "cp --target-directory=C:/otra a.txt"');
+    assert.ok(
+      conVariable.some((acceso) => acceso.clase === 'fuera'),
+      JSON.stringify(conVariable),
+    );
+    assert.deepEqual(
+      conVariable.map((acceso) => acceso.clase),
+      ['fuera'],
+    );
+  });
+
+  test('B5.5 C2: acento grave, $(, redireccion y sustitucion en distintas posiciones informan', () => {
+    unicoFuera('bash `echo` -c "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash $(echo) -c "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash < <(echo "cp --target-directory=C:/otra a.txt")');
+    unicoFuera('sh -c > >(cat) "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c "ls" 2> >(tee err.txt)');
+    unicoFuera('bash -l -c < <(ls) "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c "cp --target-directory=C:/otra a.txt" < <(ls)');
+    unicoFuera('bash -c "ls" < <(ls)');
+    unicoFuera('bash script.sh < <(ls)');
+    unicoFuera('bash -c <(ls "cp --target-directory=C:/otra a.txt"');
+  });
+
+  test('B5.5 C3: sin terminal en el segmento cortado no cambia y lo de adentro se sigue leyendo', () => {
+    ningunoFuera('diff <(ls a) <(ls b)');
+    ningunoFuera('node --test < <(ls)');
+    ningunoFuera('cat <(ls) > b.txt');
+    assert.deepEqual(
+      accesos('echo $(ls)').map((acceso) => acceso.clase),
+      ['variable'],
+    );
+    unicoFuera('cat < <(bash -c "cp --target-directory=C:/otra a.txt")');
+    unicoFuera('echo $(bash -c "cp --target-directory=C:/otra a.txt")');
+    unicoFuera('diff <(ls a) <(bash -c "cat C:/secreto.txt")');
+  });
+
+  test('B5.5 mutantes: solo <(, >(, $( y acento grave en POSIX marcan cortadoPorComando', () => {
+    for (const command of [
+      '(bash -c "ls")',
+      'bash -c "ls"; ls',
+      'bash -c "ls" & ls',
+      'bash -c "ls" | cat',
+      'bash -c "ls"\nls',
+    ]) {
+      ningunoFuera(command);
+      const leido = leerSegmentos(command, 'posix');
+      assert.equal(
+        leido.segmentos.some((segmento) => segmento.cortadoPorComando),
+        false,
+        command,
+      );
+    }
+    for (const command of ['bash <(ls)', 'bash >(ls)', 'bash $(ls)']) {
+      const leido = leerSegmentos(command, 'posix');
+      assert.equal(leido.segmentos[0].cortadoPorComando, true, command);
+      assert.equal(leido.segmentos[1].cortadoPorComando, false, command);
+    }
+    const conAcentoGrave = leerSegmentos('bash `ls`', 'posix');
+    assert.equal(conAcentoGrave.segmentos[0].cortadoPorComando, true);
+    assert.equal(conAcentoGrave.segmentos.at(-1).cortadoPorComando, false);
+    const conPuntoYComa = leerSegmentos('ls; echo', 'posix');
+    assert.equal(conPuntoYComa.segmentos.length, 2);
+    assert.equal(conPuntoYComa.segmentos[0].cortadoPorComando, false);
+    const enPowershell = leerSegmentos('bash $(echo)', 'powershell');
+    assert.equal(enPowershell.segmentos[0].cortadoPorComando, false);
+    const enCmd = leerSegmentos('bash $(echo); ls', 'cmd');
+    assert.equal(enCmd.segmentos[0].cortadoPorComando, false);
+  });
 });
 
 describe('Observador Unix: hora de inicio desde /proc', () => {

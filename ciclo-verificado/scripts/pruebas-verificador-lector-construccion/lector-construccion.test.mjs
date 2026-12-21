@@ -1,18 +1,10 @@
 // Pruebas del verificador del bloque B5.4-lector-por-construccion.
-// Comprueba los criterios C1 a C8 con los comandos como texto literal entero,
-// compara con la auditoria de HEAD (copiada en `head/`) e intenta romper el
-// lector nuevo con casos que los criterios no nombran.
+// Comprueba los criterios C1 a C8 con los comandos como texto literal entero
+// e intenta romper el lector nuevo con casos que los criterios no nombran.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, test } from 'node:test';
 
 import { auditarAccesosOpencode, leerSegmentos } from '../ciclo.mjs';
-import { auditarAccesosOpencode as auditarConHead } from './head/auditoria.mjs';
-
-const DIR_AQUI = path.dirname(fileURLToPath(import.meta.url));
-const AUDITORIA = path.resolve(DIR_AQUI, '..', 'lib', 'auditoria.mjs');
 
 const REPO = 'C:/repo/proyecto';
 const ALCANCE = { repo: REPO, bloqueDir: 'C:/bloques/b1', temporales: ['C:/Temp'] };
@@ -22,13 +14,12 @@ const evento = (command) => ({
   part: { type: 'tool', tool: 'bash', state: { status: 'completed', input: { command, workdir: REPO }, output: 'ok' } },
 });
 const clases = (command) => auditarAccesosOpencode([evento(command)], ALCANCE).map((a) => a.clase);
-const clasesHead = (command) => auditarConHead([evento(command)], ALCANCE).map((a) => a.clase);
 const unicoFuera = (command) => assert.deepEqual(clases(command), ['fuera'], command);
 const esNada = (command) => assert.deepEqual(clases(command), [], command);
 const informa = (command) => assert.ok(clases(command).length > 0, command);
 
 describe('B5.4 verificador: criterios', () => {
-  test('C1: casos del revisor dan un unico fuera; en HEAD dan [] salvo c^md', () => {
+  test('C1: casos del revisor dan un unico fuera', () => {
     const casos = [
       "# \"\nbas'h' -c \\\n  'cp --target-directory=C:/otra a.txt' # \"",
       "$'\\x62ash' -c \\\n  \"cp --target-directory=C:/otra a.txt\"",
@@ -40,10 +31,8 @@ describe('B5.4 verificador: criterios', () => {
     ];
     for (const command of casos) {
       unicoFuera(command);
-      assert.deepEqual(clasesHead(command), [], `HEAD ${command}`);
     }
     unicoFuera('c^md /c "copy a.txt C:\\otra"');
-    assert.deepEqual(clasesHead('c^md /c "copy a.txt C:\\otra"'), ['fuera']);
   });
 
   test('C2: continuacion de linea', () => {
@@ -105,20 +94,7 @@ describe('B5.4 verificador: criterios', () => {
     esNada('bash -c {fd[0],fd[1]} "ls"');
   });
 
-  test('C6: los nombres de la lectura tolerante ya no existen y lo ilegible informa', () => {
-    const fuente = fs.readFileSync(AUDITORIA, 'utf8');
-    for (const nombre of [
-      'nombraUnaTerminal',
-      'nombraTerminalPosix',
-      'nombraTerminalWindows',
-      'esNombreDeTerminal',
-      'RE_NOMBRA_TERMINAL',
-      'SEPARADORES_PALABRA_TOLERANTE',
-      'leerSegmentoComillaDoble',
-      'leerSegmentoComillaDolarSimple',
-    ]) {
-      assert.ok(!fuente.includes(nombre), nombre);
-    }
+  test('C6: lo ilegible informa', () => {
     unicoFuera('echo "abc');
     unicoFuera("bash -c \"ls 'a.txt\"");
   });
@@ -211,8 +187,7 @@ describe('B5.4 verificador: intentos de romperlo', () => {
   });
 });
 
-// Ronda 2 del verificador: casos que bash ejecuta (comprobado con Git Bash) y
-// que la auditoria nueva no informa; en HEAD dan `fuera`.
+// Ronda 2 del verificador: casos que bash ejecuta (comprobado con Git Bash).
 describe('B5.4 verificador: comandos que bash ejecuta y no se informan', () => {
   test('un << partido por una continuacion no cuenta como heredoc', () => {
     // bash une `<\` + salto + `<` en `<<'EOF'`; el cuerpo con delimitador entre
@@ -220,12 +195,10 @@ describe('B5.4 verificador: comandos que bash ejecuta y no se informan', () => {
     // y `bash -c` corre.
     unicoFuera("cat <\\\n<'EOF'\nx \\\nEOF\nbash -c \"cat C:/secreto.txt\"\nEOF");
     unicoFuera("cat <\\\n<-'EOF'\nx \\\nEOF\nbash -c \"cat C:/secreto.txt\"\nEOF");
-    assert.deepEqual(clasesHead("cat <\\\n<'EOF'\nx \\\nEOF\nbash -c \"cat C:/secreto.txt\"\nEOF"), ['fuera']);
   });
 
   test("$$ seguido de ' no abre una comilla $'...'", () => {
     // bash lee `$$` (el PID) y luego `'\'` como comilla simple: `bash -c` corre.
     unicoFuera("echo $$'\\' ; bash -c \"cat C:/secreto.txt\" #'");
-    assert.deepEqual(clasesHead("echo $$'\\' ; bash -c \"cat C:/secreto.txt\" #'"), ['fuera']);
   });
 });

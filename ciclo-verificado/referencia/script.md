@@ -436,7 +436,9 @@ Límites:
   haber avisos de más. Una palabra que es a la vez opción de cadena y nombre
   de terminal (`-c:"... tools/bash"`) se evalúa como opción y después habilita
   su familia. Las opciones de cadena se abren una sola vez por segmento,
-  aunque haya varias terminales de la misma familia antes;
+  aunque haya varias terminales de la misma familia antes. En POSIX, una
+  terminal en un segmento cortado por `<(`, `>(`, `$(` o un acento grave se
+  informa ante la duda;
 - cada cadena interna se revisa contra todas las carpetas que juntaron los
   `cd` anteriores del comando de afuera, además de la base de siempre, se
   revisa palabra por palabra con los valores del lector (los destinos de
