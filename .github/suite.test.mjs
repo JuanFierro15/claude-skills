@@ -42,11 +42,16 @@ function crearRepo(t, archivos) {
   return raiz;
 }
 
-function correr(raiz, parte) {
-  const tap = path.join(raiz, 'salida.tap');
+function entorno(parte, tap) {
   const env = { ...process.env, SUITE_PARTE: parte ?? '', SUITE_TAP: tap };
   // Sin esto, node cree que la suite de adentro es parte de esta y no la corre.
   delete env.NODE_TEST_CONTEXT;
+  return env;
+}
+
+function correr(raiz, parte) {
+  const tap = path.join(raiz, 'salida.tap');
+  const env = entorno(parte, tap);
   const res = spawnSync(process.execPath, [SUITE], { cwd: raiz, env, encoding: 'utf8', windowsHide: true });
   const nombres = fs.existsSync(tap) ? nombresCompletos(fs.readFileSync(tap, 'utf8')) : [];
   fs.rmSync(tap, { force: true });
@@ -172,7 +177,19 @@ describe('archivos de la suite', () => {
     }
   });
 
-  test('si node no llega a escribir el .tap, falla y no lee uno viejo', (t) => {
+  test('si node termina sin escribir el .tap, falla y lo dice', (t) => {
+    const raiz = crearRepo(t, { 'a.test.mjs': [IMPORTAR, "test('a', () => {});"] });
+    const res = spawnSync(process.execPath, [SUITE], {
+      cwd: raiz,
+      env: entorno('', path.join(raiz, 'no-existe', 'x.tap')),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /node --test no escribió el \.tap \(código [1-9]\d*\)/);
+  });
+
+  test('si node no arranca, falla y no deja un .tap viejo', (t) => {
     const raiz = crearRepo(t, { 'a.test.mjs': [IMPORTAR, "test('a', () => {});"] });
     const tap = path.join(raiz, 'viejo.tap');
     fs.writeFileSync(tap, 'ok 1 - a\n# pass 1\n');
@@ -180,7 +197,7 @@ describe('archivos de la suite', () => {
     const guion = `process.execPath = ${JSON.stringify(path.join(raiz, 'no-existe.exe'))}; process.argv[1] = ${JSON.stringify(SUITE)}; await import(${JSON.stringify(new URL('./suite.mjs', import.meta.url).href)});`;
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', guion], {
       cwd: raiz,
-      env: { ...process.env, SUITE_PARTE: '', SUITE_TAP: tap },
+      env: entorno('', tap),
       encoding: 'utf8',
       windowsHide: true,
     });
