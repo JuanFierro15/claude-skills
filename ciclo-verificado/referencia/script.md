@@ -563,6 +563,16 @@ Límites:
   como descriptor (`bash -c {fd}>/dev/null "..."`) y `>&archivo` cuando el archivo
   empieza con dígito o `-` (`>&1.log`); en `>&`, solo `-`, dígitos o dígitos
   con `-` son una duplicación (issue #44);
+- el lector de bash traduce los escapes de `$'...'` (`\x63` es `c`); `\c`,
+  `\x{`, un código 0 o mayor que U+10FFFF y cualquier `\r` en el texto lo dejan
+  sin leer. `{` y `}` solo cortan como palabra suelta, y una palabra con
+  expansión de llaves sin comillas (`-{l,c}`, `{ba,}sh`) que no es destino de
+  redirección cuenta como terminal POSIX y como `-c`. Las llaves anidadas
+  cuentan (`-{c,{l}}`), y una expansión con espacios o separadores dentro
+  (`{-c,"cp a b"}`) deja el texto sin leer. Por los bloques de
+  PowerShell (`&{bash`), un texto POSIX con llaves o con `$'` se lee de dos
+  formas, como bash y cortando en toda `{` o `}` sin comillas sin traducir los
+  escapes de `$'...'`, y se informa lo que informe cualquiera de las dos;
 - las opciones de `cmd` con una barra y una sola letra (`/c`, `/k`, `/d`,
   `/q`...) se leen como la raíz de su unidad, igual que en `main`, sin
   exención que lo tape; las que llevan más (`/e:on`) se leen como una ruta en
