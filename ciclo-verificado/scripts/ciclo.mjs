@@ -794,13 +794,13 @@ export async function main() {
         }
       }
 
-      const envTurno = esOpencode
-        ? {
-            ...process.env,
-            OPENCODE_DISABLE_CLAUDE_CODE: '1',
-            OPENCODE_CONFIG_CONTENT: configOpencodeContent,
-          }
-        : undefined;
+      // CICLO_TURNO deja correr al agente las pruebas del bloque: el gancho
+      // hooks/claude/suite-en-github.mjs no le aplica la regla de la suite.
+      const envTurno = { ...process.env, CICLO_TURNO: '1' };
+      if (esOpencode) {
+        envTurno.OPENCODE_DISABLE_CLAUDE_CODE = '1';
+        envTurno.OPENCODE_CONFIG_CONTENT = configOpencodeContent;
+      }
 
       const inicioTurno = Date.now();
       const observador = iniciarObservadorProcesos(resolverPollProcesosMs());

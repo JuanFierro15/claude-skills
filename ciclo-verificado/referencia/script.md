@@ -60,6 +60,13 @@ La consulta de uso va por fechas: el día de la renovación cuenta también las
 horas previas a la hora de renovación, y el error va hacia el lado de usar
 Claude.
 
+## Entorno de los turnos
+
+Todo turno del implementador y del verificador, con cualquier motor, lleva
+`CICLO_TURNO=1`. Con eso un gancho sabe que el comando es de un agente del
+ciclo: `hooks/claude/suite-en-github.mjs` no le aplica la regla de la suite
+completa, porque el agente necesita correr las pruebas del bloque.
+
 ## OpenCode (`motor: "opencode"`)
 
 - El script lo lanza con `opencode run --standalone --archived --auto

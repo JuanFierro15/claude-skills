@@ -99,9 +99,10 @@ criterios.md + instruccion.md
   caso, está en la sección 5 de su `SKILL.md`. El bloque
   termina con código 0 (`APROBADO`), 1 (`ESCALADO`) o 2 (`ERROR` de
   configuración).
-- **Antes del PR**: se fusionan los worktrees, se corren todas las pruebas,
-  el lint y el build, y el PR lo revisa un modelo distinto del que implementó
-  y del que verificó (quién revisa y cómo se lanza está en
+- **Antes de fusionar el PR**: se fusionan los worktrees, se corren el lint,
+  el build y la suite completa (en el CI, si el repositorio tiene), y el PR lo
+  revisa un modelo distinto del que implementó y del que verificó (quién
+  revisa, cuándo corre la suite y cómo se lanza está en
   [revision-pr.md](ciclo-verificado/referencia/revision-pr.md)).
 
 ## Instalación
