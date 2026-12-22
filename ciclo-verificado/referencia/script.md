@@ -728,12 +728,15 @@ prueba final y los ids de conversación:
   `scripts/supervisor-revision-previa.test.mjs`, `scripts/revision-previa.test.mjs`,
   `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
-  carpeta por bloque). Se
-  corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
-  `con-limite` y la salida a un log, porque son una suite completa:
+  carpeta por bloque). La suite completa corre en GitHub en cada PR
+  (`.github/workflows/ci.yml`): todos los `*.test.mjs` del repositorio, en
+  Windows y repartidos por `.github/suite.mjs`, sin lista a mano. En el PC van
+  solo las pruebas de lo que cambió. Si hace falta correrla entera en el PC
+  (unos 40 minutos; 37 el 14-12-2026), es desde la raíz del repositorio de
+  skills, con `con-limite` y la salida a un log:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/veredicto.test.mjs ciclo-verificado/scripts/salidas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  SUITE_TAP=<carpeta-de-logs>/suite.tap npm test
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código

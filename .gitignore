@@ -8,5 +8,7 @@
 !/planificacion-por-etapas/
 !/interrogar/
 !/hooks/
+!/.github/
+!/package.json
 /ciclo-verificado/estado/
 *.bak*
