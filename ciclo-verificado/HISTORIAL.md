@@ -195,6 +195,12 @@ reglas de delegación y de cuotas está en
   servidor rechaza: cada envío del formulario habría dado 500. En los dos,
   el plan fijó una forma propia del dato, más débil que la del lector, y el
   verificador probó contra esa forma.
+- **Entrada larga y repetida, con tiempo** (22-12-2026, decisión de Juan):
+  segundo escape del mismo tipo. En el PR #35 el lector de comandos se
+  colgaba con `cmd /c ` repetido 30 veces; en el PR #81 la expresión regular
+  del gancho de la suite aceptaba `-R=a` por tres caminos y con 25
+  repeticiones agotaba su tiempo. Los criterios traían entradas para
+  engañar la forma, pero ninguna larga, y las pruebas pasaban.
 
 ## Preparar y lanzar (secciones 2 y 3)
 

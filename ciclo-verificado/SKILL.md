@@ -233,6 +233,10 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   de mutación (más abajo) cubre cada guardia de la forma: si la forma es una
   expresión regular, cada ancla y cada clase de caracteres cuenta como una
   rama.
+  Lleva además un criterio de tiempo, con una entrada muy larga que repite
+  la parte que la forma admite varias veces (miles de opciones `-R=a`,
+  `cmd /c ` anidado) y un final que no cumple: responde en menos de un
+  segundo o lo que fije el plan, sin colgarse.
 - Un bloque que escribe un dato que lee otro programa del repositorio (un
   JSON que lee el servidor, una configuración que carga otro script) no
   inventa la forma de ese dato: el plan copia entera la validación del
