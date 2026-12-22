@@ -100,3 +100,69 @@ recibe el push. Un `push-to-checkout` local deja de correr con estos ganchos.
   `refs/heads/main` sin rama de seguimiento.
 - Un `url.<base>.insteadOf` o `pushInsteadOf` que convierta una URL local en no
   local no se ve: se clasifica la URL configurada, no la reescrita.
+
+# Gancho de Claude Code: la suite completa en GitHub
+
+`hooks/claude/suite-en-github.mjs` es un gancho `PreToolUse`: Claude Code lo
+corre antes de cada comando de `Bash` o `PowerShell`. Hace cumplir dos reglas:
+
+1. **No se fusiona un PR sin el CI en verde.** Si un chequeo falló, sigue
+   corriendo o todavía no empieza, rechaza la fusión y dice por qué. Si no
+   puede consultar a GitHub, le pregunta a la persona.
+2. **No se corre la suite completa en el PC si GitHub ya la corre.** Solo la
+   frena cuando la rama tiene un PR abierto y su CI va en curso o pasó. Las
+   pruebas sueltas (`npm test -- tests/a.spec.ts`) siempre pasan, y si el CI
+   falló, también la suite completa.
+
+Un repositorio sin flujos que corran en los PR (`pull_request`) sigue como
+siempre, salvo por la forma de escribir la fusión.
+
+## La forma de fusionar
+
+La fusión se acepta escrita solo así, al principio de su propio comando:
+
+```sh
+gh pr merge <número> -R <dueño>/<repo> --merge
+```
+
+Cualquier otra forma se rechaza y el mensaje muestra esta. Es a propósito:
+así no hay que interpretar el comando, y un `git push` no puede ir pegado a una
+fusión que miraría el CI del commit anterior.
+
+## Cómo se activa
+
+En `~/.claude/settings.json`, dentro de `hooks`:
+
+```json
+"PreToolUse": [
+  {
+    "matcher": "Bash|PowerShell",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "node \"$HOME/.claude/skills/hooks/claude/suite-en-github.mjs\"",
+        "timeout": 60
+      }
+    ]
+  }
+]
+```
+
+Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
+
+## Límites
+
+- Es un seguro contra olvidos, no una barrera: una fusión escrita de una forma
+  rara (dentro de un script, con un alias), desde la web de GitHub o fuera de
+  Claude Code no la ve.
+- Puede rechazar de más un texto que tenga la orden de fusión al inicio de una
+  línea o después de un separador, por ejemplo dentro de un heredoc.
+- Reconoce como suite las órdenes de prueba que aparecen tal cual en una línea
+  del flujo: `npm test`, `npm run test...`, `npx playwright test`, `vitest`,
+  `jest`, `pytest` y `node --test`.
+- Si en un comando hay un `cd` que no va al principio, o con una variable, la
+  regla de la suite mira la carpeta de la sesión.
+- Los agentes del ciclo verificado llevan `CICLO_TURNO=1` y pueden correr sus
+  pruebas; la regla de la fusión sí les aplica.
+- Sin minutos de GitHub Actions el CI falla y no deja fusionar: la persona
+  fusiona desde la web o con `!` delante del comando.

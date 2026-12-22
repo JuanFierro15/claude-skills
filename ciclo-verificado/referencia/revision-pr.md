@@ -46,7 +46,8 @@ cambios siguen yendo en rama y PR:
    `git grep --cached` (llaves, tokens, contraseñas, cadenas de conexión).
    Si encuentra algo, lo saca del commit y avisa.
 3. Hace el commit, el push y el PR, y lo fusiona enseguida
-   (`gh pr merge --merge`), sin rondas y sin esperar a nadie.
+   (`gh pr merge <n> -R <dueño>/<repo> --merge`, solo en su comando), sin
+   rondas y sin esperar a nadie.
 
 Si el PR trae algo que no sea de planificación (un script nuevo que otros
 corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
@@ -233,7 +234,8 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 
 Solo con `APROBADO`, sin bloqueantes y con la suite completa en verde sobre el
 último commit. Opus arregla los detalles baratos, hace push, espera ese verde
-y fusiona a `main` (`gh pr merge --merge`), según quién revisó:
+y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, solo en su
+comando), según quién revisó:
 
 - **Todos los revisores de Gemini** y sin que falte ninguno: la fusión depende
   de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y

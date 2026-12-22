@@ -129,6 +129,10 @@ con `git config --global core.hooksPath`). Para desactivarlos:
 `git config --global --unset core.hooksPath`, que no restaura el valor
 anterior.
 
+El gancho de Claude Code que exige el CI en verde antes de fusionar se activa
+aparte, en `~/.claude/settings.json`: ver
+[hooks/README.md](hooks/README.md#gancho-de-claude-code-la-suite-completa-en-github).
+
 Requisitos de `ciclo-verificado`:
 
 - Node.js (probado con la versión 24).
@@ -185,7 +189,7 @@ claude-skills/
 ├── planificacion-por-etapas/  la estructura de planificación
 ├── depurar/                   buscar la causa de un bug
 ├── interrogar/                la entrevista antes de planear
-└── hooks/                     los ganchos de git
+└── hooks/                     los ganchos de git y el de Claude Code
 ```
 
 ## Licencia
