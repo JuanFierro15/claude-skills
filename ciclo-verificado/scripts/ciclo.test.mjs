@@ -12136,7 +12136,7 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
     unicoFuera('(bash -c >&2)cp --target-directory=C:/otra a.txt');
     ningunoFuera('(bash -c >&2)ls');
     ningunoFuera('bash -c >&2\n"cp --target-directory=C:/otra a.txt"');
-    ningunoFuera('bash -c >&2\r"cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c >&2\r"cp --target-directory=C:/otra a.txt"');
   });
 
   test('caso 2: el descriptor {nombre} tambien cuenta tras un tabulador', () => {
@@ -12276,14 +12276,14 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
       'bash -c {a_1[i+1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
       'bash -c {fd[0}>/dev/null "ls"',
       'bash -c {fd[0',
+      'bash -c {fd[0\n1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
+      'bash -c {fd[0\r1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
     ]) {
       unicoFuera(command);
     }
     for (const command of [
       'bash -c {fd[0]}>/dev/null "ls"',
       'bash -c {fd[0]x}>/dev/null "cp --target-directory=C:/otra a.txt"',
-      'bash -c {fd[0\n1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
-      'bash -c {fd[0\r1]}>/dev/null "cp --target-directory=C:/otra a.txt"',
       'bash -c {fd[0],fd[1]} "ls"',
       'bash -c {1x[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
       'bash -c {[0]}>/dev/null "cp --target-directory=C:/otra a.txt"',
@@ -12610,6 +12610,261 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
     assert.equal(enPowershell.segmentos[0].cortadoPorComando, false);
     const enCmd = leerSegmentos('bash $(echo); ls', 'cmd');
     assert.equal(enCmd.segmentos[0].cortadoPorComando, false);
+  });
+
+  const palabrasPosix = (texto) => leerSegmentos(texto, 'posix').segmentos.flatMap((segmento) => segmento.palabras);
+  const valoresPosix = (texto) => palabrasPosix(texto).map((palabra) => palabra.valor);
+
+  test('B7.1 C1: los cinco casos de la issue dan un unico fuera', () => {
+    for (const command of [
+      'bash $\'-\\x63\' "cp --target-directory=C:/otra a.txt"',
+      "bash -c $'cp --target-directory=\\x43:/otra a.txt'",
+      'echo x\r# ; bash -c "cp --target-directory=C:/otra a.txt"',
+      'bash -c >a{b} "cp --target-directory=C:/otra a.txt"',
+      'bash -{l,c} "cp --target-directory=C:/otra a.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+  });
+
+  test('B7.1 C2: los escapes de $\'...\' se traducen como en bash', () => {
+    unicoFuera('bash $\'-\\143\' "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash $\'-\\u0063\' "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash $\'-\\543\' "cp --target-directory=C:/otra a.txt"');
+    unicoFuera("bash -c $'cp --target-directory=\\u0043:/otra a.txt'");
+    unicoFuera("bash -c $'cp a.txt\\nbash -c \"cp a.txt C:/otra\"'");
+    ningunoFuera("printf $'a\\n' > b.txt");
+    ningunoFuera("printf $'a\\tb\\x41\\101'");
+    ningunoFuera("echo $'\\q\\x'");
+    assert.deepEqual(valoresPosix("$'\\a\\b\\e\\E\\f\\n\\r\\t\\v\\\\\\'\\\"\\?'"), [
+      '\u0007\b\u001b\u001b\f\n\r\t\u000b\\\'"?',
+    ]);
+    assert.deepEqual(valoresPosix("$'\\101' $'\\7' $'\\1014' $'\\543' $'\\8'"), ['A', '\u0007', 'A4', 'c', '\\8']);
+    assert.deepEqual(valoresPosix("$'\\x9' $'\\x43' $'\\x414' $'\\x4a\\x4A'"), ['\t', 'C', 'A4', 'JJ']);
+    assert.deepEqual(valoresPosix("$'\\u41' $'\\u20ac' $'\\u00414'"), ['A', '\u20ac', 'A4']);
+    assert.deepEqual(valoresPosix("$'\\U41' $'\\U000000414' $'\\U0001F600' $'\\U10FFFF'"), [
+      'A',
+      'A4',
+      '\u{1F600}',
+      '\u{10FFFF}',
+    ]);
+    assert.deepEqual(valoresPosix("$'\\q' $'\\x' $'\\u' $'\\U' $'\\xg'"), ['\\q', '\\x', '\\u', '\\U', '\\xg']);
+    assert.deepEqual(valoresPosix('\'\\x41\' "\\x41" $"\\x41"'), ['\\x41', '\\x41', '$\\x41']);
+  });
+
+  test('B7.1 C2: un escape que no se modela deja el texto sin leer', () => {
+    for (const command of [
+      "bash -c $'ls\\cA'",
+      "bash -c $'ls\\x00'",
+      "bash -c $'ls\\0'",
+      "bash -c $'ls\\400'",
+      "bash -c $'ls\\u0000'",
+      "bash -c $'ls\\U00110000'",
+      'bash $\'-\\x{63}\' "cp --target-directory=C:/otra a.txt"',
+    ]) {
+      assert.equal(leerSegmentos(command, 'posix').error, true, command);
+      unicoFuera(command);
+    }
+  });
+
+  test('B7.1 C3: un \\r en cualquier lugar de un texto POSIX lo deja ilegible', () => {
+    for (const command of [
+      '\rls',
+      'ls\r',
+      "echo 'a\rb'",
+      'echo "a\rb"',
+      'ls # a\rb',
+      'bash -c "echo a\rb"',
+      "bash -c $'echo a\\rb'",
+    ]) {
+      unicoFuera(command);
+    }
+    for (const dialecto of ['cmd', 'powershell']) {
+      const leido = leerSegmentos('dir a\rb', dialecto);
+      assert.deepEqual(leido.segmentos.map((segmento) => segmento.palabras.map((palabra) => palabra.valor)), [
+        ['dir', 'a'],
+        ['b'],
+      ]);
+    }
+  });
+
+  test('B7.1 C4: una llave suelta sigue cortando y una pegada es parte de la palabra', () => {
+    unicoFuera('{ ls; bash -c "cat C:/secreto.txt"; }');
+    unicoFuera('bash -c >a{b} "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c 2>x}y "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('bash -c {fd}>/dev/null "cp --target-directory=C:/otra a.txt"');
+    for (const command of [
+      '{ ls; }',
+      'echo a{b}c',
+      'echo {}',
+      'if true; then { ls; }; fi',
+      '{ ls;}',
+      'bash -c {fd[0]}>/dev/null "ls"',
+    ]) {
+      ningunoFuera(command);
+    }
+  });
+
+  test('B7.1 C4: separadores antes y despues de una llave suelta', () => {
+    // La llave como ultima palabra, tras cada separador de delante.
+    for (const command of ['x {', 'x\t{', 'x\n{', 'x;{', 'x&{', 'x|{', 'x({', 'x){']) {
+      assert.deepEqual(valoresPosix(command), ['x'], command);
+    }
+    for (const command of ['x }', 'x\t}', 'x\n}', 'x;}', 'x&}', 'x|}', 'x(}', 'x)}']) {
+      assert.deepEqual(valoresPosix(command), ['x'], command);
+    }
+    // La llave como primera palabra, antes de cada separador de detras.
+    for (const command of ['{ x', '{\tx', '{\nx', '{;x', '{&x', '{|x', '{(x', '{)x', '{<x', '{>x']) {
+      assert.deepEqual(valoresPosix(command), ['x'], command);
+    }
+    for (const command of ['} x', '}\tx', '}\nx', '};x', '}&x', '}|x', '}(x', '})x', '}<x', '}>x']) {
+      assert.deepEqual(valoresPosix(command), ['x'], command);
+    }
+    assert.deepEqual(valoresPosix('{'), []);
+    assert.deepEqual(valoresPosix('}'), []);
+    // Pegada por un solo lado es el principio o el final de una palabra.
+    assert.deepEqual(valoresPosix('a{ {b c} }d {} {#}'), ['a{', '{b', 'c}', '}d', '{}', '{#}']);
+    assert.deepEqual(
+      leerSegmentos('dir a{b}', 'powershell').segmentos.map((segmento) =>
+        segmento.palabras.map((palabra) => palabra.valor),
+      ),
+      [['dir', 'a'], ['b'], []],
+    );
+  });
+
+  test('B7.1 C5: una expansion de llaves cuenta como terminal y como -c', () => {
+    for (const command of [
+      'bash -{l,c} "cp --target-directory=C:/otra a.txt"',
+      'bash -{c,l} "cp --target-directory=C:/otra a.txt"',
+      '{ba,}sh -c "cp --target-directory=C:/otra a.txt"',
+      'ba{s,}h -c "cp --target-directory=C:/otra a.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      'mkdir -p src/{a,b}',
+      'cp a.{js,ts} dest/',
+      'echo {a..c}',
+      "echo '{a,b}'",
+      'echo "{a,b}"',
+      'echo \\{a,b\\}',
+      'bash -c "ls" > out{1,2}',
+      // El destino de una redireccion no es ni terminal ni `-c`.
+      'bash > {a,b} "cp --target-directory=C:/otra a.txt"',
+      'echo > {a,b} -c "cp --target-directory=C:/otra a.txt"',
+    ]) {
+      ningunoFuera(command);
+    }
+    assert.deepEqual(accesos('echo ${a,,}').map((acceso) => acceso.clase), ['variable']);
+  });
+
+  test('B7.1 C5: llaves solo marca las expansiones sin comillas', () => {
+    for (const command of ['-{l,c}', '{ba,}sh', 'x{1..3}', "{'a',b}", '{a,"}"}', 'a{b}{c,d}', '${a,{b,c}}']) {
+      assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [true], command);
+    }
+    for (const command of [
+      "'{a,b}'",
+      '"{a,b}"',
+      "$'{a,b}'",
+      '\\{a,b\\}',
+      '{a\\,b}',
+      '${a,,}',
+      '$${a,b}',
+      'a{b}c',
+      '{}',
+      '{a.b}',
+      '{a,b',
+      'a,b}',
+      '{a}b,c}',
+      '{a,{b}',
+      'a..{}',
+    ]) {
+      assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [false], command);
+    }
+    for (const dialecto of ['cmd', 'powershell']) {
+      assert.equal(leerSegmentos('-"{l,c}"', dialecto).segmentos[0].palabras[0].llaves, false);
+    }
+  });
+
+  test('B7.1 C2: limites de las clases de caracteres de cada escape', () => {
+    assert.deepEqual(valoresPosix("$'\\q1' $'\\d{2}'"), ['\\q1', '\\d{2}']);
+    assert.deepEqual(valoresPosix("$'\\u004A' $'\\u004a' $'\\U0000004a' $'\\U0000004A'"), ['J', 'J', 'J', 'J']);
+    assert.deepEqual(valoresPosix("$'\\u41g' $'\\U41g'"), ['Ag', 'Ag']);
+  });
+
+  test('B7.1 C4: el acento grave no separa una llave y los parentesis siguen cortando', () => {
+    assert.deepEqual(valoresPosix('`{ ls; }`'), ['{', 'ls', '}']);
+    assert.deepEqual(
+      leerSegmentos('a(b)c', 'posix').segmentos.map((segmento) => segmento.palabras.map((palabra) => palabra.valor)),
+      [['a'], ['b'], ['c']],
+    );
+  });
+
+  test('B7.1 C9: una terminal pegada a una llave se sigue informando', () => {
+    for (const command of [
+      '&{bash -c "cat C:/secreto.txt"}',
+      'if (Test-Path a) {bash -c "cp --target-directory=C:/otra a.txt"}',
+      'if (1) { ls } else{bash -c "cat C:/secreto.txt"}',
+      '%{c^md //c "type C:\\secreto.txt"}',
+      // La `}` pegada a la cadena cierra el bloque: no es parte de `..`.
+      '&{bash -c "cd .."}',
+      '& {bash -c "cd .."}}',
+      '&{powershell -c "cd .."}',
+      // El bloque sigue: la `}` queda en medio de la palabra de la cadena.
+      'if (1) {bash -c "cp a.txt .."}else{ls}',
+      'try{bash -c "cp a.txt .."}catch{ls}',
+      'try{bash -c "cp a.txt .."}finally{ls}',
+      '&{bash -c "echo {; cd .."}',
+      // La terminal va pegada solo a una `}`.
+      'if(1){ ls }bash -c "cat C:/x"',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of [
+      '&{bashx -c "cat C:/secreto.txt"}',
+      '&{bash -c "ls"}',
+      'bash -c {}',
+      'bash -c {fd[0]} "ls"',
+      // Una `}` entre comillas o escapada no cierra un bloque.
+      'bash -c "cat a}/../..x"',
+      "bash -c $'cat ..\\x7d'",
+    ]) {
+      ningunoFuera(command);
+    }
+  });
+
+  test('B7.1 C9: el corte de bloque es la primera } que no cierra una { de la palabra', () => {
+    const cortes = (texto) => palabrasPosix(texto).map((palabra) => palabra.corteDeBloque);
+    assert.deepEqual(cortes('a}b}c {a}b} {{a}} ${a} "a}" x\\} ab'), [1, 4, null, null, null, null, null]);
+    assert.deepEqual(cortes('{a{b}c}d}'), [8]);
+  });
+
+  test('B7.1 C9: un texto que el lector no puede leer informa en cualquier nivel', () => {
+    unicoFuera('echo "abc');
+    unicoFuera("bash -c \"ls 'a.txt\"");
+    unicoFuera("bash -c \"bash -c $'ls\\cA'\"");
+  });
+
+  test('B7.1 C7: las entradas largas terminan rapido', () => {
+    for (const [nombre, command, tope] of [
+      ['puntos', `bash -c {${'.'.repeat(40000)}`, 1000],
+      // Con mas comas domina `expandirLlaves`, copia literal de main.
+      ['comas', `bash -c {${','.repeat(5000)}`, 1000],
+      ['llaves abiertas', `bash -c ${'{a,'.repeat(20000)}`, 1000],
+      ['llaves sueltas', `bash -c ${'{ '.repeat(20000)}`, 1000],
+      ['expansiones y comilla sin cerrar', `bash ${'-{l,x} '.repeat(20000)}"`, 1000],
+      ['escapes', `bash -c $'${'\\x41'.repeat(20000)}\\cA'`, 1000],
+      ['retornos', `echo ${'x\r# '.repeat(20000)}`, 1000],
+    ]) {
+      const inicio = performance.now();
+      accesos(command);
+      const duracion = performance.now() - inicio;
+      assert.ok(duracion < tope, `${nombre}: ${duracion} ms`);
+    }
+    const inicio = performance.now();
+    leerSegmentos(`bash -c {${','.repeat(20000)}`, 'posix');
+    const duracion = performance.now() - inicio;
+    assert.ok(duracion < 1000, `lector con comas: ${duracion} ms`);
   });
 });
 

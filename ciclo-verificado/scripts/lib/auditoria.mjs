@@ -719,18 +719,69 @@ function unirContinuaciones(texto) {
   return salida;
 }
 
+// Escapes de `$'...'` que valen un solo caracter.
+const ESCAPES_DE_COMILLA_ANSI = new Map([
+  ['a', '\u0007'],
+  ['b', '\b'],
+  ['e', '\u001b'],
+  ['E', '\u001b'],
+  ['f', '\f'],
+  ['n', '\n'],
+  ['r', '\r'],
+  ['t', '\t'],
+  ['v', '\v'],
+  ['\\', '\\'],
+  ["'", "'"],
+  ['"', '"'],
+  ['?', '?'],
+]);
+
+// Escapes de `$'...'` con numero: octal, `\x`, `\u` y `\U`.
+const RE_ESCAPE_NUMERICO = /^(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8}))/;
+
+// Lee como bash el escape de `$'...'` que sigue a una `\`, desde `posicion`.
+// Devuelve `{ valor, fin }`, o null si no se modela: `\c`, `\x{` y un codigo 0
+// (bash corta la cadena en el caracter nulo) o mayor que U+10FFFF.
+function leerEscapeDeComillaAnsi(texto, posicion) {
+  const letra = texto[posicion];
+  if (letra === 'c') return null;
+  const simple = ESCAPES_DE_COMILLA_ANSI.get(letra);
+  if (simple !== undefined) return { valor: simple, fin: posicion + 1 };
+  // Bash tambien lee `\x{63}`: ante la duda, informa.
+  if (letra === 'x' && texto[posicion + 1] === '{') return null;
+  const numero = RE_ESCAPE_NUMERICO.exec(texto.slice(posicion, posicion + 9));
+  // Sin numero, bash deja la `\` y el caracter.
+  if (numero === null) return { valor: `\\${letra}`, fin: posicion + 1 };
+  const [escape, octal, x, u, mayuscula] = numero;
+  // El octal es un byte: bash descarta lo que pasa de 8 bits (`\543` es `c`).
+  const codigo = octal === undefined ? parseInt(x ?? u ?? mayuscula, 16) : parseInt(octal, 8) & 0xff;
+  if (codigo === 0 || codigo > 0x10ffff) return null;
+  return { valor: String.fromCodePoint(codigo), fin: posicion + escape.length };
+}
+
+// Una `{` o `}` de bash es una palabra suelta, y corta el segmento, solo si va
+// entre separadores o en un extremo del texto; si no, es parte de una palabra.
+function esLlaveSuelta(texto, posicion) {
+  const antes = posicion === 0 || ' \t\n;&|()'.includes(texto[posicion - 1]);
+  const despues = posicion + 1 === texto.length || ' \t\n;&|()<>'.includes(texto[posicion + 1]);
+  return antes && despues;
+}
+
 // Lector de palabras por dialecto. Devuelve `{ segmentos }` donde cada segmento
 // trae su texto crudo, sus palabras `{ valor, crudo, inicio, fin,
-// esDestinoDeRedireccion }` y `cortadoPorComando` (true en POSIX cuando lo
-// cierra `<(`, `>(`, `$(` o un acento grave), o `{ error: true }` si no puede
-// leer el texto (comilla sin cerrar, heredoc sin su delimitador). Un texto que
-// no se lee siempre se informa.
+// esDestinoDeRedireccion, llaves, corteDeBloque }` y `cortadoPorComando` (true en POSIX cuando
+// lo cierra `<(`, `>(`, `$(` o un acento grave), o `{ error: true }` si no puede
+// leer el texto (comilla sin cerrar, heredoc sin su delimitador, un `\r` en
+// POSIX). Un texto que no se lee siempre se informa. `llaves` es true en una
+// palabra POSIX con una expansion de llaves (`{a,b}`, `{1..3}`) sin comillas.
 export function leerSegmentos(textoOriginal, dialecto) {
   const esPosix = dialecto === DIALECTO_POSIX;
   let texto = textoOriginal;
   if (esPosix) {
     texto = unirContinuaciones(textoOriginal);
-    if (texto === null) return { error: true };
+    // Bash puede descartar un `\r` (Git Bash) o dejarlo en la palabra: el
+    // lector no sabe cual de las dos corre.
+    if (texto === null || texto.includes('\r')) return { error: true };
   }
   const esCmd = dialecto === DIALECTO_CMD;
   const segmentos = [];
@@ -748,7 +799,7 @@ export function leerSegmentos(textoOriginal, dialecto) {
     if (esEspacioDeTexto(caracter) || caracter === '\n' || caracter === '\r') return true;
     if (caracter === '<' || caracter === '>') return true;
     if (esPosix) {
-      return ';&|(){}'.includes(caracter) || caracter === '\u0060' ||
+      return ';&|()'.includes(caracter) || caracter === '\u0060' ||
         (caracter === '$' && texto[posicion + 1] === '(');
     }
     if (esCmd) return '&|()'.includes(caracter);
@@ -761,6 +812,14 @@ export function leerSegmentos(textoOriginal, dialecto) {
     const inicio = posicion;
     let valor = '';
     let j = posicion;
+    // Expansion de llaves en un solo recorrido: 0 sin `{` abierta, 1 tras la
+    // `{`, 2 tras su `,` o `..`.
+    let llaveAbierta = 0;
+    let llaves = false;
+    // Largo del valor hasta la primera `}` sin comillas que no cierra una `{`
+    // de la palabra; null si no hay ninguna.
+    let llavesSinCerrar = 0;
+    let corteDeBloque = null;
     while (j < texto.length) {
       const caracter = texto[j];
       if (finDePalabra(caracter, j)) break;
@@ -772,19 +831,18 @@ export function leerSegmentos(textoOriginal, dialecto) {
           j += 2;
           continue;
         }
-        // `$'...'` es una comilla: dentro, una `\` escapa el caracter siguiente.
-        // El valor deja `\\` y `\'` como ese caracter y los demas escapes sin
-        // decodificar (el nombre de terminal lo cubre `terminalDePalabra`).
+        // `$'...'` es una comilla: dentro, cada escape va al valor ya traducido
+        // como lo hace bash; uno que no se modela deja el texto sin leer.
         if (caracter === '$' && texto[j + 1] === "'") {
           let k = j + 2;
           let cerrada = false;
           while (k < texto.length) {
             const c = texto[k];
             if (c === '\\') {
-              const siguiente = texto[k + 1];
-              if (siguiente === undefined) return null;
-              valor += siguiente === '\\' || siguiente === "'" ? siguiente : c + siguiente;
-              k += 2;
+              const escape = leerEscapeDeComillaAnsi(texto, k + 1);
+              if (escape === null) return null;
+              valor += escape.valor;
+              k = escape.fin;
               continue;
             }
             if (c === "'") {
@@ -851,6 +909,19 @@ export function leerSegmentos(textoOriginal, dialecto) {
           valor += siguiente;
           j += 2;
           continue;
+        }
+        // Hasta aqui solo llegan los caracteres sin comillas ni `\`. La `{` de
+        // `${` no expande.
+        if (caracter === '{') {
+          llavesSinCerrar += 1;
+          llaveAbierta = texto[j - 1] === '$' ? 0 : 1;
+        } else if (caracter === '}') {
+          if (llavesSinCerrar > 0) llavesSinCerrar -= 1;
+          else corteDeBloque ??= valor.length;
+          if (llaveAbierta === 2) llaves = true;
+          llaveAbierta = 0;
+        } else if (llaveAbierta === 1 && (caracter === ',' || (caracter === '.' && texto[j + 1] === '.'))) {
+          llaveAbierta = 2;
         }
       } else if (esCmd) {
         if (caracter === '^') {
@@ -931,7 +1002,8 @@ export function leerSegmentos(textoOriginal, dialecto) {
       valor += caracter;
       j += 1;
     }
-    return { valor, crudo: texto.slice(inicio, j), inicio, fin: j, esDestinoDeRedireccion: false };
+    const crudo = texto.slice(inicio, j);
+    return { valor, crudo, inicio, fin: j, esDestinoDeRedireccion: false, llaves, corteDeBloque };
   };
 
   const saltarEspacios = (posicion) => {
@@ -1056,7 +1128,12 @@ export function leerSegmentos(textoOriginal, dialecto) {
       inicioSegmento = i;
       continue;
     }
-    if ((esPosix || dialecto === DIALECTO_POWERSHELL) && '(){}'.includes(caracter)) {
+    // En POSIX una llave pegada a otro texto es el principio de una palabra.
+    if (
+      (esPosix || dialecto === DIALECTO_POWERSHELL) &&
+      '(){}'.includes(caracter) &&
+      !(esPosix && '{}'.includes(caracter) && !esLlaveSuelta(texto, i))
+    ) {
       cerrarSegmento(i);
       i += 1;
       inicioSegmento = i;
@@ -1163,7 +1240,8 @@ function cadenasDeOpcion(palabras, indice, familia) {
     return cadenas;
   }
   // POSIX: la cadena es la siguiente palabra que no es destino de redireccion.
-  if (RE_OPCION_POSIX_CON_C.test(palabra.valor)) {
+  // Ante la duda, una expansion de llaves (`-{l,c}`) cuenta como `-c`.
+  if (RE_OPCION_POSIX_CON_C.test(palabra.valor) || (palabra.llaves && !palabra.esDestinoDeRedireccion)) {
     for (let k = indice + 1; k < palabras.length; k += 1) {
       if (palabras[k].esDestinoDeRedireccion) continue;
       cadenas.push(palabras[k].valor);
@@ -1176,18 +1254,27 @@ function cadenasDeOpcion(palabras, indice, familia) {
 // Nombre de la terminal de una palabra, si lo es. Se busca en el valor, en el
 // texto crudo y, si el crudo trae `"`, `'`, `^` o `:`, en la forma de Windows:
 // el crudo sin esos tres caracteres y sin un prefijo de unidad (`X:`). Una
-// palabra cuyo crudo trae `$'` o `$"` cuenta como terminal POSIX: ante la duda,
-// informa.
+// palabra cuyo crudo trae `$'` o `$"`, o una expansion de llaves que no es
+// destino de redireccion, cuenta como terminal POSIX: ante la duda, informa.
 function terminalDePalabra(palabra) {
   for (const forma of [palabra.valor, palabra.crudo]) {
     const nombre = nombreDeTerminalDeTexto(forma);
     if (TERMINALES_ANIDADAS.has(nombre)) return nombre;
   }
   if (palabra.crudo.includes("$'") || palabra.crudo.includes('$"')) return 'bash';
+  if (palabra.llaves && !palabra.esDestinoDeRedireccion) return 'bash';
   if (/["'^:]/.test(palabra.crudo)) {
     const sinAdornos = palabra.crudo.replace(/["'^]/g, '').replace(/^[A-Za-z]:/, '');
     const nombre = nombreDeTerminalDeTexto(sinAdornos);
     if (TERMINALES_ANIDADAS.has(nombre)) return nombre;
+  }
+  // PowerShell abre un bloque con una llave pegada (`&{bash`, `else{bash`): el
+  // nombre se busca tambien en cada trozo entre llaves.
+  if (/[{}]/.test(palabra.crudo)) {
+    for (const trozo of palabra.crudo.split(/[{}]+/)) {
+      const nombre = terminalDePalabra({ valor: trozo, crudo: trozo });
+      if (nombre !== null) return nombre;
+    }
   }
   return null;
 }
@@ -1346,6 +1433,12 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
     // Familias de terminal ya vistas en el segmento: una opcion de cadena que
     // las sigue se abre una sola vez, no una vez por cada terminal.
     const dialectosHijos = new Set();
+    // En PowerShell una `}` pegada cierra un bloque (`.."}else{ls}`): ante la
+    // duda, cada cadena se abre tambien cortada ahi.
+    const hayCierre = segmento.palabras.some((palabra) => palabra.corteDeBloque !== null);
+    const cerradas = segmento.palabras.map((palabra) =>
+      palabra.corteDeBloque === null ? palabra : { ...palabra, valor: palabra.valor.slice(0, palabra.corteDeBloque) },
+    );
     for (let i = 0; i < segmento.palabras.length; i += 1) {
       const palabra = segmento.palabras[i];
       // Una palabra que ademas de terminal es opcion de cadena (`-c:...`) se
@@ -1359,7 +1452,9 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
         return true;
       }
       for (const dialectoHijo of dialectosHijos) {
-        for (const cadena of cadenasDeOpcion(segmento.palabras, i, dialectoHijo)) {
+        const cadenas = cadenasDeOpcion(segmento.palabras, i, dialectoHijo);
+        if (hayCierre) cadenas.push(...cadenasDeOpcion(cerradas, i, dialectoHijo));
+        for (const cadena of cadenas) {
           estado.candidatas += 1;
           for (const dialectoLectura of dialectosDeCadena(dialectoHijo)) {
             const claveCadena = claveDeAnalisis(dialectoLectura, cadena, basesActuales);
