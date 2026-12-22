@@ -130,7 +130,7 @@ async function main() {
   const llamadasPath = `${escenarioPath}.llamadas.jsonl`;
   fs.appendFileSync(
     llamadasPath,
-    `${JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() })}\n`,
+    `${JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), CICLO_TURNO: process.env.CICLO_TURNO ?? null })}\n`,
     'utf8',
   );
 

@@ -112,6 +112,7 @@ async function main() {
     `${JSON.stringify({
       argv: process.argv.slice(2),
       cwd: process.cwd(),
+      CICLO_TURNO: process.env.CICLO_TURNO ?? null,
       OPENCODE_DISABLE_CLAUDE_CODE: process.env.OPENCODE_DISABLE_CLAUDE_CODE ?? null,
       OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT ?? null,
     })}\n`,

@@ -2072,6 +2072,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.equal(res.llamadasClaude.length, 1);
 
     const { argv, cwd } = res.llamadasClaude[0];
+    assert.equal(res.llamadasClaude[0].CICLO_TURNO, '1');
     assert.equal(cwd, env.repo);
     assert.equal(valorFlag(argv, '-p'), `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'verificacion.md')} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`);
     assert.equal(valorFlag(argv, '--model'), 'sonnet');
@@ -4677,6 +4678,7 @@ describe('opencode: C2 argv, entorno y C7 consumo', () => {
     );
     assert.equal(impl.argv.includes('--session'), false);
     assert.equal(impl.OPENCODE_DISABLE_CLAUDE_CODE, '1');
+    assert.deepEqual([impl.CICLO_TURNO, verif.CICLO_TURNO], ['1', '1']);
     assert.deepEqual(JSON.parse(impl.OPENCODE_CONFIG_CONTENT), {
       permissions: [
         { action: 'external_directory', resource: '*', effect: 'deny' },
