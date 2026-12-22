@@ -570,9 +570,9 @@ Límites:
   redirección cuenta como terminal POSIX y como `-c`. Las llaves anidadas
   cuentan (`-{c,{l}}`), y una expansión con espacios o separadores dentro
   (`{-c,"cp a b"}`) deja el texto sin leer. Por los bloques de
-  PowerShell (`&{bash`), el nombre de terminal se busca además en cada trozo
-  entre llaves, y cada cadena se abre también cortada en la primera `}` sin
-  comillas que no cierra una `{` de su palabra;
+  PowerShell (`&{bash`), un texto POSIX con llaves o con `$'` se lee de dos
+  formas, como bash y cortando en toda `{` o `}` sin comillas sin traducir los
+  escapes de `$'...'`, y se informa lo que informe cualquiera de las dos;
 - las opciones de `cmd` con una barra y una sola letra (`/c`, `/k`, `/d`,
   `/q`...) se leen como la raíz de su unidad, igual que en `main`, sin
   exención que lo tape; las que llevan más (`/e:on`) se leen como una ruta en

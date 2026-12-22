@@ -83,13 +83,13 @@ describe('verificador B7.2: llaves anidadas o con un comando dentro', () => {
     }
   });
 
-  test('C6: una palabra con llaves conserva la terminal de Windows que nombra', () => {
+  test('C6: una terminal de Windows entre llaves que ningun shell ejecuta no se informa', () => {
     for (const command of [
       '{x}..{cmd} //c "type .^.\\secreto.txt"',
       '{x},{cmd} //c "type .^.\\secreto.txt"',
       'ls; {x}..{cmd} //c "type .^.\\secreto.txt"',
     ]) {
-      assert.deepEqual(clases(command), ['fuera'], command);
+      assert.deepEqual(clases(command), [], command);
     }
   });
 });

@@ -12749,12 +12749,12 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
       'echo "{a,b}"',
       'echo \\{a,b\\}',
       'bash -c "ls" > out{1,2}',
-      // El destino de una redireccion no es ni terminal ni `-c`.
-      'bash > {a,b} "cp --target-directory=C:/otra a.txt"',
-      'echo > {a,b} -c "cp --target-directory=C:/otra a.txt"',
     ]) {
       ningunoFuera(command);
     }
+    // La lectura que corta en las llaves deja la redireccion sin destino.
+    unicoFuera('bash > {a,b} "cp --target-directory=C:/otra a.txt"');
+    unicoFuera('echo > {a,b} -c "cp --target-directory=C:/otra a.txt"');
     assert.deepEqual(accesos('echo ${a,,}').map((acceso) => acceso.clase), ['variable']);
   });
 
@@ -12833,18 +12833,12 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
       '&{bash -c "ls"}',
       'bash -c {}',
       'bash -c {fd[0]} "ls"',
-      // Una `}` entre comillas o escapada no cierra un bloque.
-      'bash -c "cat a}/../..x"',
-      "bash -c $'cat ..\\x7d'",
     ]) {
       ningunoFuera(command);
     }
-  });
-
-  test('B7.1 C9: el corte de bloque es la primera } que no cierra una { de la palabra', () => {
-    const cortes = (texto) => palabrasPosix(texto).map((palabra) => palabra.corteDeBloque);
-    assert.deepEqual(cortes('a}b}c {a}b} {{a}} ${a} "a}" x\\} ab'), [1, 4, null, null, null, null, null]);
-    assert.deepEqual(cortes('{a{b}c}d}'), [8]);
+    // La cadena tambien se lee cortada en sus llaves.
+    unicoFuera('bash -c "cat a}/../..x"');
+    unicoFuera("bash -c $'cat ..\\x7d'");
   });
 
   test('B7.1 C9: un texto que el lector no puede leer informa en cualquier nivel', () => {
@@ -12953,9 +12947,78 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
     assert.ok(duracion < 1000, `auditoria: ${duracion} ms`);
   });
 
-  test('B7.2 C6: las llaves no tapan la terminal de Windows que nombra la palabra', () => {
-    unicoFuera('{x}..{cmd} //c "type .^.\\secreto.txt"');
+  test('B7.2 C6: una terminal de Windows entre llaves que ningun shell ejecuta no se informa', () => {
+    ningunoFuera('{x}..{cmd} //c "type .^.\\secreto.txt"');
     ningunoFuera('{x}..{y} //c "type .^.\\secreto.txt"');
+  });
+
+  test('B7.3 C1: los bloques de PowerShell con llaves pegadas se informan', () => {
+    unicoFuera('if (0) {cmd}else{bash -c "cd .."}');
+    unicoFuera('if (0) {bash}else{cmd //c "type .^.\\secreto.txt"}');
+    const enSubcarpeta = auditarAccesosOpencode(
+      [
+        eventoHerramienta('s', 'bash', {
+          command: 'try{cd ..}finally{bash -c "cat ../secreto.txt"}',
+          workdir: 'C:/repo/proyecto/sub',
+        }),
+      ],
+      ALCANCE,
+    );
+    assert.deepEqual(enSubcarpeta.map((acceso) => acceso.clase), ['fuera']);
+  });
+
+  test('B7.3 C2: un $ escapado no quita la expansion de llaves', () => {
+    unicoFuera('bash -c \\${";cp a.txt ..",a}');
+    unicoFuera('bash -c \\${";cd",a}');
+    for (const command of ['\\${a,b}', '\\$${a,b}x{c,d}', '"$"{a,b}', '\\\\\\${a,b}']) {
+      assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [true], command);
+    }
+    for (const command of ['${a,,}', '$${a,b}', 'x${a,b}', '\\\\${a,b}']) {
+      assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [false], command);
+    }
+  });
+
+  test('B7.3 C3: una ruta de Windows dentro de $\'...\' se sigue informando', () => {
+    unicoFuera("powershell -c $';cat ..\\archivo.txt'");
+    unicoFuera("powershell -c $';cat ..\\backup\\x.txt'");
+    unicoFuera("powershell -c $';cat C:\\backup\\x.txt'");
+    unicoFuera("&{powershell -c $';cat ..\\archivo.txt'}");
+    unicoFuera("cmd //c $'& type ..\\archivo.txt'");
+    unicoFuera("powershell -c $\\\n';cat ..\\archivo.txt'");
+    const [segmento] = leerSegmentos("$'a\\\\b\\'c\\d\\x41'", 'posix', true).segmentos;
+    assert.deepEqual(segmento.palabras.map((palabra) => palabra.valor), ["a\\b'c\\d\\x41"]);
+  });
+
+  test('B7.3 C3: un texto con una sola llave que abre tambien se lee cortado', () => {
+    unicoFuera('x{bash -c "cd .."');
+    unicoFuera('bash -c "x{cd .."');
+  });
+
+  test('B7.3 C3: la lectura de bash de una cadena con llaves tambien revisa sus rutas', () => {
+    unicoFuera('bash -c "{,$\'\\x2e.\'//}"');
+  });
+
+  test('B7.3 C5: con llavesCortan toda llave sin comillas termina la palabra y corta el segmento', () => {
+    const cortados = (texto) =>
+      leerSegmentos(texto, 'posix', true).segmentos.map((segmento) => segmento.palabras.map((palabra) => palabra.valor));
+    assert.deepEqual(cortados('a{b}c'), [['a'], ['b'], ['c']]);
+    assert.deepEqual(cortados('a\\{"}"b'), [['a{}b']]);
+  });
+
+  test('B7.3 C5: se lee dos veces solo un texto POSIX con llaves', () => {
+    const candidatas = (command) => analizarTerminalesAnidadas(command, ALCANCE, 'C:/repo/proyecto').candidatas;
+    assert.equal(candidatas('bash -c "ls"'), 1);
+    assert.equal(candidatas('bash -c "ls"; echo {}'), 2);
+    // Dos lecturas de fuera por dos cadenas de `cmd` (con y sin comillas), mas
+    // `bash -c` una vez leido como `cmd` y dos como POSIX.
+    assert.equal(candidatas('cmd //c "bash -c ls & echo {}"'), 7);
+  });
+
+  test('B7.3 C6: muchos bloques pegados terminan rapido', () => {
+    const inicio = performance.now();
+    accesos(`if (1) ${'{ls}else'.repeat(20000)}`);
+    const duracion = performance.now() - inicio;
+    assert.ok(duracion < 1000, `${duracion} ms`);
   });
 });
 
