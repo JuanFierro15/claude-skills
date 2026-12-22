@@ -198,7 +198,7 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   - Si esa prueba está en `comandoPrueba`, el verificador y el script la
     ven fallar y el bloque termina en `NO_CONVERGE` (sección 5). Si no
     está, el bloque puede salir `APROBADO` y la atrapa la suite completa
-    antes del PR (sección 6). En los dos casos el orquestador decide si la
+    del PR (sección 6). En los dos casos el orquestador decide si la
     prueba estaba vieja o si el cambio rompió algo.
   - Prohibir tocar las pruebas sin dar esta salida empuja al implementador
     a torcer otra cosa (escapes h2, q2 y r3, [HISTORIAL.md](HISTORIAL.md)).
@@ -346,7 +346,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
   completa del implementador ya cortó ciclos por memoria. El
   verificador y la prueba final corren `comandoPrueba`. La suite completa la
   corre el verificador cuando un criterio la pide (o cuando va dentro de
-  `comandoPrueba`), y siempre el orquestador antes del PR (sección 6). Si la
+  `comandoPrueba`), y siempre corre antes de fusionar el PR (sección 6). Si la
   suite del proyecto es pesada, el `base.md` del proyecto fija con cuántos
   procesos corre.
 - `criterios.md`.
@@ -578,9 +578,12 @@ Según el estado:
 
 ## 6. Antes del PR
 
-1. Fusionar los worktrees (`--no-ff`) y correr todas las pruebas, lint y build
-   sobre el resultado. Es casi gratis y atrapa lo que ningún verificador ve:
-   la integración entre bloques y las regresiones fuera de ellos.
+1. Fusionar los worktrees (`--no-ff`) y correr sobre el resultado el lint, el
+   build y las pruebas de lo que cambió. La suite completa atrapa lo que
+   ningún verificador ve (la integración entre bloques y las regresiones
+   fuera de ellos). Dónde y cuándo corre, para no repetirla:
+   [referencia/revision-pr.md](referencia/revision-pr.md), "La suite
+   completa".
 2. Leer el `resultado.json` de cada bloque (sección 5): su estado, sus
    detalles no bloqueantes y lo que anotó el verificador. El orquestador no
    repite la revisión del bloque: lo que ningún criterio nombra lo intenta

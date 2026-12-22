@@ -331,6 +331,15 @@ reglas de delegación y de cuotas está en
   `sitios-planificacion` sí se revisó: dos rondas, por la falta de
   `*.jpeg binary` en `.gitattributes`.
 
+- **La suite completa, una vez por versión del código** (decisión de Juan,
+  22-12-2026): en el PR #22 de pharos-dev, la suite (casi 7 minutos en el PC)
+  se lanzó a la vez que la revisión, y los detalles que salieron obligaron a
+  empezarla de nuevo. Como regla escrita dependía de acordarse, así que va en
+  dos piezas: el CI corre la suite en cada push (4 min 17 s en la primera
+  corrida de pharos-dev, contra casi 7 en el PC) y el gancho
+  `hooks/claude/suite-en-github.mjs` no deja fusionar sin ese verde ni
+  repetirla en el PC. Por eso los turnos del ciclo llevan `CICLO_TURNO=1`.
+
 ## Poda del 10-12-2026
 
 El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos
