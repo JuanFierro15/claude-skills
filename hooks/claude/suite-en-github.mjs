@@ -92,16 +92,10 @@ function mencionaPullRequest(texto) {
     return /(?<![.\w])pull_request(?:_target)?(?![.\w])/.test(linea.replace(/(?:^|\s)#.*$/, ''));
   });
 }
-export function normalizarSuite(texto, scriptTest = null) {
-  let s = String(texto ?? '').trim().replace(/\s+/g, ' ');
-  if (!s) return '';
-  if (/^npm t(?= |$)/.test(s)) s = s.replace(/^npm t/, 'npm test');
-  else if (/^npm run test(?= |$)/.test(s)) s = s.replace(/^npm run test/, 'npm test');
-  const sinEnvoltura = (x) => x.replace(/^npx /, '').replace(/^vitest run(?= |$)/, 'vitest');
-  s = sinEnvoltura(s);
-  const guion = sinEnvoltura(String(scriptTest ?? '').trim().replace(/\s+/g, ' '));
-  if (guion && (s === guion || s.startsWith(`${guion} `))) s = `npm test${s.slice(guion.length)}`;
-  const fichas = s.split(' ').filter(Boolean), salida = [];
+// Sin `npx`, sin el `run` de vitest y sin las opciones que no recortan la corrida.
+function sinAdornos(texto) {
+  const orden = texto.trim().replace(/\s+/g, ' ').replace(/^npx /, '').replace(/^vitest run(?= |$)/, 'vitest');
+  const fichas = orden.split(' '), salida = [];
   for (let i = 0; i < fichas.length; i++) {
     const f = fichas[i];
     if (f === '--' || f === '--silent' || f === '-s') continue;
@@ -110,6 +104,11 @@ export function normalizarSuite(texto, scriptTest = null) {
     salida.push(f);
   }
   return salida.join(' ');
+}
+export function normalizarSuite(texto, scriptTest = null) {
+  const s = sinAdornos(String(texto ?? '')).replace(/^npm (?:t|run test)(?= |$)/, 'npm test');
+  const guion = sinAdornos(String(scriptTest ?? ''));
+  return guion && (s === guion || s.startsWith(`${guion} `)) ? `npm test${s.slice(guion.length)}` : s;
 }
 // Un `cd <ruta>` al principio cambia la carpeta de la suite (un worktree, otro
 // repo). Una ruta que no se entiende deja la de la sesión.
@@ -159,7 +158,7 @@ function flujosLocales(raiz) {
   return { flujos, problemas };
 }
 function ordenesDeLinea(linea) {
-  let s = linea.replace(/\s#.*$/, '').trim();
+  let s = linea.replace(/(?:^|\s)#.*$/, '').trim();
   if (s.startsWith('- ')) s = s.slice(2).trim();
   if (/^run[ \t]*:/.test(s)) s = s.replace(/^run[ \t]*:[ \t]*/, '');
   if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) s = s.slice(1, -1).trim();

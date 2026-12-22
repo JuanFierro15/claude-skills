@@ -158,7 +158,7 @@ test('normalizarSuite unifica alias y quita opciones permitidas', () => {
   assert.equal(normalizarSuite('   ', 'playwright test'), '');
   assert.equal(normalizarSuite('npx playwright test', 'playwright test'), 'npm test');
   assert.equal(normalizarSuite('npx playwright test', null), 'playwright test');
-  for (const [comando, guion] of [['node --test', 'node --test'], ['npx playwright test', 'npx playwright test'], ['npx vitest run', 'vitest'], ['npx vitest', 'vitest run'], ['jest', 'jest']]) {
+  for (const [comando, guion] of [['node --test', 'node --test'], ['npx playwright test', 'npx playwright test'], ['npx vitest run', 'vitest'], ['npx vitest', 'vitest run'], ['jest', 'jest'], ['npx playwright test', 'playwright test --workers=2'], ['npm test', 'playwright test --workers=2']]) {
     assert.equal(normalizarSuite(comando, guion), 'npm test', comando);
   }
   assert.notEqual(normalizarSuite('jest tests/a', 'jest'), 'npm test');
@@ -403,6 +403,8 @@ test('lee la suite de una línea del flujo con variables, otra orden o comentari
   }
   const vitest = escenarioSuite(t, CFG_SUITE_OK, flujo('vitest'), null);
   assert.equal(decision(vitest.correr('npx vitest run')).permissionDecisionReason, DENY_SUITE);
+  const comentada = escenarioSuite(t, CFG_SUITE_OK, `# ejemplo: cd api && pytest\n${FLUJO_TEST}`);
+  assert.equal(comentada.correr('pytest'), '');
   for (const disparador of ['push # pull_request', 'issue_comment\nx: github.event.pull_request', 'issue_comment\nx: pull_request.number']) {
     const esc = escenarioSuite(t, CFG_SUITE_OK, `on: ${disparador}\n  - run: npm test\n`);
     assert.equal(esc.correr('npm test'), '', disparador);
