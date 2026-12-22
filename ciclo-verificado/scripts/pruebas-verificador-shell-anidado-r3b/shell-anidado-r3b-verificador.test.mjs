@@ -80,10 +80,14 @@ describe('verificador r3b: C7, el analisis no repite el trabajo', () => {
   test('bash -c repetido termina rapido y abre pocas candidatas por cadena', () => {
     for (const repeticiones of [300, 2000]) {
       const command = `${'bash -c '.repeat(repeticiones)}ls`;
-      const inicio = performance.now();
-      assert.deepEqual(clases(command), [], command);
-      const duracion = performance.now() - inicio;
-      assert.ok(duracion < 200, `${repeticiones}: ${duracion} ms`);
+      // Cuenta la más rápida de tres: una pausa de la máquina alarga una medida, y
+      // una lentitud del código, las tres.
+      const duraciones = [1, 2, 3].map(() => {
+        const inicio = performance.now();
+        assert.deepEqual(clases(command), [], command);
+        return performance.now() - inicio;
+      });
+      assert.ok(Math.min(...duraciones) < 200, `${repeticiones}: ${duraciones.join(', ')} ms`);
     }
     const command = `${'bash -c '.repeat(300)}ls`;
     const { fuera, candidatas, revisiones } = analizarTerminalesAnidadas(command, ALCANCE, REPO);

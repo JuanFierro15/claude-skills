@@ -169,17 +169,32 @@ flujo antes de usarlas.
 
 ## Pruebas
 
-Las pruebas del script del ciclo se corren desde la raíz del repositorio de
-skills, y tardan unos 40 minutos (37 el 14-12-2026):
+La suite completa corre en GitHub, en cada PR y en cada push a `main`
+([ci.yml](.github/workflows/ci.yml)): todos los `*.test.mjs` del repositorio, en
+Windows, repartidos en varios trabajos a la vez. Un archivo de pruebas nuevo
+entra solo. El reparto lo hace [suite.mjs](.github/suite.mjs), y una parte en la
+que no corre ninguna prueba falla.
+
+En el PC van solo las pruebas de lo que cambió:
 
 ```sh
-node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/veredicto.test.mjs ciclo-verificado/scripts/salidas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+node --test ciclo-verificado/scripts/veredicto.test.mjs
 ```
 
-La salida de siempre sigue en pantalla, y el `.tap` guarda además el código
-de salida de cada archivo. Si un archivo falla sin ninguna prueba, su
-`exitCode` dice si al proceso lo cerraron (`1`, sin señal) o si se cayó solo
-(un código grande, como `3221225477`).
+La suite completa también se puede correr en el PC, desde la raíz del
+repositorio (solo las del ciclo tardan unos 40 minutos; 37 el 14-12-2026):
+
+```sh
+SUITE_TAP=<carpeta-de-logs>/suite.tap npm test
+```
+
+La salida sigue en pantalla, y el `.tap` guarda además el código de salida de
+cada archivo. Si un archivo falla sin ninguna prueba, su `exitCode` dice si al
+proceso lo cerraron (`1`, sin señal) o si se cayó solo (un código grande, como
+`3221225477`). En GitHub, el `.tap` de una parte que falla queda como artefacto
+de la corrida.
+
+En Linux varias pruebas fallan, porque suponen Windows.
 
 ## Estructura del repositorio
 
@@ -189,7 +204,8 @@ claude-skills/
 ├── planificacion-por-etapas/  la estructura de planificación
 ├── depurar/                   buscar la causa de un bug
 ├── interrogar/                la entrevista antes de planear
-└── hooks/                     los ganchos de git y el de Claude Code
+├── hooks/                     los ganchos de git y el de Claude Code
+└── .github/                   el CI y el reparto de la suite
 ```
 
 ## Licencia
