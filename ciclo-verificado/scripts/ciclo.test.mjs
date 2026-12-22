@@ -15281,3 +15281,9 @@ describe('V69 log del presupuesto de Gemini con el respaldo del verificador', ()
     });
   }
 });
+
+describe('ROTA grupo nuevo', () => {
+  test('falla', () => {
+    throw new Error('rota a proposito');
+  });
+});
