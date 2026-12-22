@@ -29,3 +29,5 @@ la fecha, el motivo y la medición.
   pero va en un repo `<proyecto>-planificacion`, uno por proyecto. En sitios,
   la carpeta pesaba 123 MB y 2.708 archivos. Sin las salidas crudas de los
   agentes quedaron 419 archivos y 64 MB, casi todo capturas de revisión.
+- **Sus PR sin revisor** (decisión de Juan, 21-12-2026): ver el historial de
+  `ciclo-verificado`, "Revisión del PR".
