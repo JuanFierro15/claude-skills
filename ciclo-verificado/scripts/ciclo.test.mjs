@@ -12759,7 +12759,17 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
   });
 
   test('B7.1 C5: llaves solo marca las expansiones sin comillas', () => {
-    for (const command of ['-{l,c}', '{ba,}sh', 'x{1..3}', "{'a',b}", '{a,"}"}', 'a{b}{c,d}', '${a,{b,c}}']) {
+    for (const command of [
+      '-{l,c}',
+      '{ba,}sh',
+      'x{1..3}',
+      "{'a',b}",
+      '{a,"}"}',
+      'a{b}{c,d}',
+      '${a,{b,c}}',
+      '{a}b,c}',
+      '{a,{b}',
+    ]) {
       assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [true], command);
     }
     for (const command of [
@@ -12775,8 +12785,6 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
       '{a.b}',
       '{a,b',
       'a,b}',
-      '{a}b,c}',
-      '{a,{b}',
       'a..{}',
     ]) {
       assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [false], command);
@@ -12865,6 +12873,89 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
     leerSegmentos(`bash -c {${','.repeat(20000)}`, 'posix');
     const duracion = performance.now() - inicio;
     assert.ok(duracion < 1000, `lector con comas: ${duracion} ms`);
+  });
+
+  test('B7.2 C1: un comando dentro de las llaves deja el texto sin leer', () => {
+    for (const command of [
+      'bash {-c,"cp --target-directory=C:/otra a.txt"}',
+      '{bash,-c,"cp --target-directory=C:/otra a.txt"}',
+      'bash {-c,"cat<C:/secreto.txt"}',
+      "bash {-c,$'cp\\tC:/otra/x\\ta'}",
+      'bash -c "bash {-c,\'cp --target-directory=C:/otra a.txt\'}"',
+    ]) {
+      unicoFuera(command);
+    }
+  });
+
+  test('B7.2 C1: cada caracter de comando dentro de las llaves', () => {
+    for (const command of [
+      '{a,"b c"}',
+      "{a,$'b\\tc'}",
+      "{a,$'b\\nc'}",
+      '{a,"b;c"}',
+      '{a,"b&c"}',
+      '{a,"b|c"}',
+      '{a,"b<c"}',
+      '{a,"b>c"}',
+      '{a,"b(c"}',
+      '{a,"b)c"}',
+      "{a,'b`c'}",
+      'echo > {a,"b c"}',
+    ]) {
+      assert.equal(leerSegmentos(command, 'posix').error, true, command);
+    }
+  });
+
+  test('B7.2 C2: las llaves anidadas cuentan', () => {
+    for (const command of [
+      'bash -{c,{l}} "cp --target-directory=C:/otra a.txt"',
+      'bash -{l,{c}} "cp --target-directory=C:/otra a.txt"',
+      'bash -{x,{l,c}} "cp --target-directory=C:/otra a.txt"',
+    ]) {
+      unicoFuera(command);
+    }
+    for (const command of ['{a,{b}}', '{x{a},b}', '{a}b,c}', '{${x},c}']) {
+      assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [true], command);
+    }
+  });
+
+  test('B7.2 C3: sin expansion de llaves, o sin comando dentro, no cambia', () => {
+    for (const command of [
+      'mkdir -p src/{a,b}/{c,d}',
+      'cp a.{js,ts} dest/',
+      'ls src/{a,{b,c}}',
+      'echo {a..c}',
+      'echo a{b}c',
+      'git show HEAD@{1}',
+      '{ ls; echo a,b; }',
+      "rg --glob '*.{js,ts}' 'a b' src",
+      'node -e "const {a, b} = c"',
+    ]) {
+      ningunoFuera(command);
+    }
+    for (const command of ['echo ${a,,}', 'echo ${a}{b}', 'echo ${x:-"a, b"}']) {
+      assert.deepEqual(accesos(command).map((acceso) => acceso.clase), ['variable'], command);
+    }
+    for (const command of ["'{a, b}'", '"{a, b}"', '\\{a,\\ b\\}', '${x:-"a, b"}']) {
+      assert.deepEqual(palabrasPosix(command).map((palabra) => palabra.llaves), [false], command);
+    }
+  });
+
+  test('B7.2 C5: las llaves anidadas largas terminan rapido', () => {
+    const entrada = (veces) => `bash -c ${'{a,'.repeat(veces)}${'}'.repeat(veces)}"`;
+    let inicio = performance.now();
+    leerSegmentos(entrada(20000), 'posix');
+    let duracion = performance.now() - inicio;
+    assert.ok(duracion < 1000, `lector: ${duracion} ms`);
+    inicio = performance.now();
+    accesos(entrada(5000));
+    duracion = performance.now() - inicio;
+    assert.ok(duracion < 1000, `auditoria: ${duracion} ms`);
+  });
+
+  test('B7.2 C6: las llaves no tapan la terminal de Windows que nombra la palabra', () => {
+    unicoFuera('{x}..{cmd} //c "type .^.\\secreto.txt"');
+    ningunoFuera('{x}..{y} //c "type .^.\\secreto.txt"');
   });
 });
 

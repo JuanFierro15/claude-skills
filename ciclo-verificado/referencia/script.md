@@ -567,7 +567,9 @@ Límites:
   `\x{`, un código 0 o mayor que U+10FFFF y cualquier `\r` en el texto lo dejan
   sin leer. `{` y `}` solo cortan como palabra suelta, y una palabra con
   expansión de llaves sin comillas (`-{l,c}`, `{ba,}sh`) que no es destino de
-  redirección cuenta como terminal POSIX y como `-c`. Por los bloques de
+  redirección cuenta como terminal POSIX y como `-c`. Las llaves anidadas
+  cuentan (`-{c,{l}}`), y una expansión con espacios o separadores dentro
+  (`{-c,"cp a b"}`) deja el texto sin leer. Por los bloques de
   PowerShell (`&{bash`), el nombre de terminal se busca además en cada trozo
   entre llaves, y cada cadena se abre también cortada en la primera `}` sin
   comillas que no cierra una `{` de su palabra;

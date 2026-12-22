@@ -773,7 +773,8 @@ function esLlaveSuelta(texto, posicion) {
 // lo cierra `<(`, `>(`, `$(` o un acento grave), o `{ error: true }` si no puede
 // leer el texto (comilla sin cerrar, heredoc sin su delimitador, un `\r` en
 // POSIX). Un texto que no se lee siempre se informa. `llaves` es true en una
-// palabra POSIX con una expansion de llaves (`{a,b}`, `{1..3}`) sin comillas.
+// palabra POSIX con una expansion de llaves (`{a,b}`, `{1..3}`) sin comillas;
+// si ademas trae espacios o separadores dentro, el texto no se lee.
 export function leerSegmentos(textoOriginal, dialecto) {
   const esPosix = dialecto === DIALECTO_POSIX;
   let texto = textoOriginal;
@@ -813,7 +814,8 @@ export function leerSegmentos(textoOriginal, dialecto) {
     let valor = '';
     let j = posicion;
     // Expansion de llaves en un solo recorrido: 0 sin `{` abierta, 1 tras la
-    // `{`, 2 tras su `,` o `..`.
+    // `{`, 2 tras un `,` o `..`. El estado solo avanza: con llaves anidadas,
+    // otra `{` o una `}` en medio no lo reinician.
     let llaveAbierta = 0;
     let llaves = false;
     // Largo del valor hasta la primera `}` sin comillas que no cierra una `{`
@@ -914,12 +916,11 @@ export function leerSegmentos(textoOriginal, dialecto) {
         // `${` no expande.
         if (caracter === '{') {
           llavesSinCerrar += 1;
-          llaveAbierta = texto[j - 1] === '$' ? 0 : 1;
+          if (llaveAbierta === 0 && texto[j - 1] !== '$') llaveAbierta = 1;
         } else if (caracter === '}') {
           if (llavesSinCerrar > 0) llavesSinCerrar -= 1;
           else corteDeBloque ??= valor.length;
           if (llaveAbierta === 2) llaves = true;
-          llaveAbierta = 0;
         } else if (llaveAbierta === 1 && (caracter === ',' || (caracter === '.' && texto[j + 1] === '.'))) {
           llaveAbierta = 2;
         }
@@ -1002,6 +1003,9 @@ export function leerSegmentos(textoOriginal, dialecto) {
       valor += caracter;
       j += 1;
     }
+    // Un comando dentro de las llaves (`{-c,"cp a b"}`): el lector no arma la
+    // expansion, asi que no sabe que comando sale.
+    if (llaves && /[\s;&|<>()\u0060]/.test(valor)) return null;
     const crudo = texto.slice(inicio, j);
     return { valor, crudo, inicio, fin: j, esDestinoDeRedireccion: false, llaves, corteDeBloque };
   };
@@ -1494,6 +1498,12 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
         }
       }
       if (terminal !== null) dialectosHijos.add(familiaDeTerminal(terminal));
+      // Las llaves cuentan como terminal POSIX sin tapar la que la palabra
+      // nombra (`{x}..{cmd}`).
+      if (palabra.llaves) {
+        const nombrada = terminalDePalabra({ ...palabra, llaves: false });
+        if (nombrada !== null) dialectosHijos.add(familiaDeTerminal(nombrada));
+      }
     }
     // Si el segmento nombra una terminal y lo corta `<(`, `>(`, `$(` o un
     // acento grave, la cadena puede quedar del otro lado del corte: se informa.
