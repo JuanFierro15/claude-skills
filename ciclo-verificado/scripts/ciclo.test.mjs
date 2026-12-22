@@ -8643,10 +8643,14 @@ describe('p2: la auditoria analiza los comandos internos de las terminales anida
     assert.ok(segundos.revisiones <= 4, `revisiones: ${segundos.revisiones}`);
     for (const repeticiones of [300, 2000]) {
       const command = `${'bash -c '.repeat(repeticiones)}ls`;
-      const inicio = Date.now();
-      assert.deepEqual(accesos(command), []);
-      const duracion = Date.now() - inicio;
-      assert.ok(duracion < 200, `${repeticiones} terminales tardaron ${duracion} ms`);
+      // Cuenta la más rápida de tres: una pausa de la máquina alarga una medida, y
+      // una lentitud del código, las tres.
+      const duraciones = [1, 2, 3].map(() => {
+        const inicio = Date.now();
+        assert.deepEqual(accesos(command), []);
+        return Date.now() - inicio;
+      });
+      assert.ok(Math.min(...duraciones) < 200, `${repeticiones} terminales tardaron ${duraciones.join(', ')} ms`);
     }
   });
 
