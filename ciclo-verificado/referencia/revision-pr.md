@@ -19,6 +19,22 @@ pida:
 
 El revisor es de solo lectura: no edita, no comenta en el PR y no fusiona.
 
+**Excepción: los repos de planificación** (`<proyecto>-planificacion`, los
+que guardan la carpeta `planificacion/` de la skill `planificacion-por-etapas`)
+no llevan revisor (decisión de Juan): son planes y reportes, no código. Sus
+cambios siguen yendo en rama y PR, y antes del commit Opus:
+
+1. mira `git status` y `git diff --cached --stat`, para que entre solo lo
+   que se quería subir;
+2. busca secretos en lo que entra con `git grep --cached` (llaves, tokens,
+   contraseñas, cadenas de conexión, archivos `.env` o `config.php`); si
+   encuentra algo, lo saca del commit y avisa;
+3. fusiona el PR enseguida (`gh pr merge --merge`), sin rondas y sin esperar
+   a nadie.
+
+Si el PR trae algo que no sea de planificación (un script nuevo que otros
+corren, un cambio en `.gitignore` que deje entrar datos), sí se revisa.
+
 ## 1. Quién revisa
 
 1. **Candidatos, en este orden:** Neon `medium`, Carbon `high`, Sonnet `high`

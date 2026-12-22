@@ -55,7 +55,7 @@ En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive den
 - **Quién lo ve:** se invita, con permiso de escritura, a los compañeros que trabajan en el proyecto, y a nadie más.
 - **Dónde se clona:** con el nombre `planificacion`, en el mismo lugar donde la busca el proyecto (dentro del repo de código, donde el `.gitignore` la deja fuera, o junto a los repos de código). Las rutas del ciclo dependen de eso.
 - **Qué no se sube:** su `.gitignore` deja fuera las salidas crudas de los agentes (`logs/`, toda subcarpeta dentro de un bloque, `*.log`, `*.orig`), `datos/`, `herramientas/`, `.env` y `.env.*`. De cada bloque quedan todos sus archivos de arriba, los que lista la estructura (`tarea.md`, `criterios.md`, `resultado.json`, los del intento anterior, etc.). Su `.gitattributes` fija LF y marca las imágenes como binarias.
-- **Cómo se sincroniza:** `git pull` al empezar la sesión (paso 1 del flujo). Los cambios van en rama y PR, como en todo repo, y se suben al cerrar algo (un plan aprobado, un bloque terminado, un reporte), no en cada edición.
+- **Cómo se sincroniza:** `git pull` al empezar la sesión (paso 1 del flujo). Los cambios van en rama y PR, que se fusiona sin revisor después de buscar secretos (excepción de `ciclo-verificado`, `referencia/revision-pr.md`), y se suben al cerrar algo (un plan aprobado, un bloque terminado, un reporte), no en cada edición.
 - **Antes de la primera carga,** después de `git add` y antes del commit, buscar con `git grep --cached` llaves, tokens, contraseñas y archivos de configuración con datos reales en lo que se va a subir (`git grep` solo mira archivos rastreados: antes de `git add` no encuentra nada, y `--cached` mira justo lo que va a entrar).
 
 ## Flujo de una etapa

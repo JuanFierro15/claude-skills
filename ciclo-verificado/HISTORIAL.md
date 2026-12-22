@@ -321,6 +321,16 @@ reglas de delegación y de cuotas está en
   etapas completas, del 10 al 20 % de lo que gastó Opus (es un techo: el
   tramo incluye fusionar y correr pruebas).
 
+## Revisión del PR (`referencia/revision-pr.md`)
+
+- **Repos de planificación sin revisor** (decisión de Juan, 21-12-2026): los
+  PR de `<proyecto>-planificacion` son planes y reportes, y cada
+  actualización habría costado una revisión de minutos con cuota de Gemini.
+  Siguen en rama y PR (los ganchos de git no dejan empujar a `main`), con
+  una búsqueda de secretos antes del commit. La carga inicial de
+  `sitios-planificacion` sí se revisó: dos rondas, por la falta de
+  `*.jpeg binary` en `.gitattributes`.
+
 ## Poda del 10-12-2026
 
 El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos
