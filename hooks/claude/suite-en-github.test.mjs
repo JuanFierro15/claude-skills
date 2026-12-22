@@ -317,7 +317,7 @@ test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t
   const esc = crearEscenario(t, CFG_FUSION_OK);
   const comando = 'gh pr merge 22 -R dueno/repo --merge';
   const conFuera = ok([{ name: 'externo', bucket: 'fail', workflow: '' }]);
-  const flujoTexto = (texto) => ok({ data: { repository: { object: { entries: [{ name: 'ci.yml', object: { text: texto } }] } } } });
+  const flujoTexto = (texto) => ok({ data: { repository: { base: null, object: { entries: [{ name: 'ci.yml', object: { text: texto } }] } } } });
 
   esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: flujoTexto('on:\n  pull_request:\n') });
   let d = decision(esc.correr(comando));
@@ -327,7 +327,7 @@ test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t
   assert.equal(llamadas.length, 3);
   assert.equal(llamadas[2][0], 'api');
   assert.equal(llamadas[2][1], 'graphql');
-  assert.ok(llamadas[2].some((a) => a.startsWith('query=') && a.includes('repository(owner:$dueno,name:$nombre){object(expression:$expresion)')));
+  assert.ok(llamadas[2].some((a) => a.startsWith('query=') && a.includes('repository(owner:$dueno,name:$nombre){object(expression:$expresion)') && a.includes('base:object(expression:"HEAD:.github/workflows")')));
   assert.ok(llamadas[2].includes('dueno=dueno'));
   assert.ok(llamadas[2].includes('nombre=repo'));
   assert.ok(llamadas[2].includes('expresion=oid1:.github/workflows'));
@@ -338,15 +338,15 @@ test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t
   const dTarget = decision(esc.correr(comando));
   assert.equal(dTarget.permissionDecision, 'deny');
   assert.equal(dTarget.permissionDecisionReason, DENY_FLUJOS);
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { object: { entries: [{ name: 'README.md', object: { text: 'pull_request' } }, { name: 1, object: { text: 'pull_request' } }, null] } } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, object: { entries: [{ name: 'README.md', object: { text: 'pull_request' } }, { name: 1, object: { text: 'pull_request' } }, null] } } } }) });
   assert.equal(esc.correr(comando), '');
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { object: null } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, object: null } } }) });
   assert.equal(esc.correr(comando), '');
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { object: {} } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, object: {} } } }) });
   d = decision(esc.correr(comando));
   assert.equal(d.permissionDecision, 'ask');
   assert.equal(d.permissionDecisionReason, ASK_DATOS);
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([]), api: ok({ data: { repository: { object: { entries: [] } } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([]), api: ok({ data: { repository: { base: null, object: { entries: [] } } } }) });
   assert.equal(esc.correr(comando), '');
   esc.cambiarConfig({ view: ok({ number: 22, state: 'OPEN' }), checks: conFuera, api: flujoTexto('on:\n  pull_request:\n') });
   d = decision(esc.correr(comando));
@@ -356,6 +356,23 @@ test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t
   d = decision(esc.correr(comando));
   assert.equal(d.permissionDecision, 'ask');
   assert.equal(d.permissionDecisionReason, ASK_DATOS);
+});
+
+test('una rama anterior al CI no se fusiona hasta tener corridas', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  const carpeta = (texto) => ({ entries: [{ name: 'otro.yml', object: { text: 'on: push' } }, { name: 'ci.yml', object: { text: texto } }] });
+  const correr = (object, base) => {
+    esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([]), api: ok({ data: { repository: { object, base } } }) });
+    return esc.correr('gh pr merge 22 -R dueno/repo --merge');
+  };
+  for (const enRama of [null, carpeta('on: push')]) {
+    const d = decision(correr(enRama, carpeta('on: pull_request')));
+    assert.equal(d.permissionDecision, 'deny');
+    assert.match(d.permissionDecisionReason, /anterior al CI/);
+  }
+  assert.equal(correr(null, carpeta('on: push')), '');
+  assert.equal(decision(correr(null, undefined)).permissionDecisionReason, ASK_DATOS);
+  assert.equal(decision(correr(null, carpeta(null))).permissionDecisionReason, ASK_DATOS);
 });
 
 test('C6: fallos, tiempos, JSON raro, buckets raros y todo skipping responden ask', (t) => {

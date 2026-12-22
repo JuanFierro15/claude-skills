@@ -27,7 +27,7 @@ const ORDEN_PRUEBA = /^(?:npm[ \t]+(?:test|t)\b|npm[ \t]+run[ \t]+test[\w:.-]*|n
 const PRE_ORDEN = /^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&]*)[ \t]*)*/;
 const ORDEN_FUSION = /^gh(?:\.exe)?\b(?:[ \t]+(?:(?:-R(?:=[ \t]*|[ \t]+)?|--repo(?:=[ \t]*|[ \t]+))[^\s;|&<>]+|-{1,2}[A-Za-z][A-Za-z0-9-]*=[^\s;|&<>]+))*[ \t]+pr\b(?:[ \t]+(?:(?:-R(?:=[ \t]*|[ \t]+)?|--repo(?:=[ \t]*|[ \t]+))[^\s;|&<>]+|-{1,2}[A-Za-z][A-Za-z0-9-]*=[^\s;|&<>]+))*[ \t]+merge\b/;
 const TERMINADOR = /[;&|\r\n)]|\d*[<>]/;
-const CONSULTA_FLUJOS = 'query($dueno:String!,$nombre:String!,$expresion:String!){repository(owner:$dueno,name:$nombre){object(expression:$expresion){... on Tree{entries{name object{... on Blob{text}}}}}}}';
+const CONSULTA_FLUJOS = 'query($dueno:String!,$nombre:String!,$expresion:String!){repository(owner:$dueno,name:$nombre){object(expression:$expresion){...flujos} base:object(expression:"HEAD:.github/workflows"){...flujos}}} fragment flujos on Tree{entries{name object{... on Blob{text}}}}';
 const BUCKETS = new Set(['pass', 'fail', 'pending', 'skipping', 'cancel']);
 const ask = (motivo) => ({ tipo: 'ask', motivo });
 const deny = (motivo) => ({ tipo: 'deny', motivo });
@@ -248,15 +248,19 @@ function revisarFlujos(repo, oid, cwd, correr) {
   try { cuerpo = JSON.parse(grafo.stdout); } catch { cuerpo = null; }
   const nodoRepo = cuerpo && cuerpo.data && cuerpo.data.repository;
   if (!nodoRepo || typeof nodoRepo !== 'object') return ask(ASK_DATOS);
-  if (nodoRepo.object === null) return SIN_DECISION;
-  if (!nodoRepo.object || !Array.isArray(nodoRepo.object.entries)) return ask(ASK_DATOS);
-  for (const entrada of nodoRepo.object.entries) {
-    if (!entrada || typeof entrada.name !== 'string' || !/\.(?:ya?ml)$/i.test(entrada.name)) continue;
-    const texto = entrada.object && typeof entrada.object.text === 'string' ? entrada.object.text : null;
-    if (texto === null) return ask(ASK_DATOS);
-    if (mencionaPullRequest(texto)) return deny('Las corridas de GitHub Actions aún no han empezado. Espera a que aparezcan en gh pr checks antes de fusionar.');
-  }
+  const enRama = correEnPr(nodoRepo.object), enBase = correEnPr(nodoRepo.base);
+  if (enRama === null || enBase === null) return ask(ASK_DATOS);
+  if (enRama) return deny('Las corridas de GitHub Actions aún no han empezado. Espera a que aparezcan en gh pr checks antes de fusionar.');
+  if (enBase) return deny('La rama es anterior al CI del repositorio y no tiene corridas. Trae la rama principal a la del PR, súbela y espera el CI.');
   return SIN_DECISION;
+}
+// true si algún flujo de la carpeta corre en los PR; null si no se puede saber.
+function correEnPr(carpeta) {
+  if (carpeta === null) return false;
+  if (!carpeta || !Array.isArray(carpeta.entries)) return null;
+  const flujos = carpeta.entries.filter((e) => e && typeof e.name === 'string' && /\.(?:ya?ml)$/i.test(e.name));
+  if (flujos.some((e) => typeof e.object?.text !== 'string')) return null;
+  return flujos.some((e) => mencionaPullRequest(e.object.text));
 }
 function revisarSuite(comando, cwdSesion, correr) {
   const cwd = carpetaDeSuite(comando, cwdSesion);

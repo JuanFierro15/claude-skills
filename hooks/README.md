@@ -107,7 +107,8 @@ recibe el push. Un `push-to-checkout` local deja de correr con estos ganchos.
 corre antes de cada comando de `Bash` o `PowerShell`. Hace cumplir dos reglas:
 
 1. **No se fusiona un PR sin el CI en verde.** Si un chequeo falló, sigue
-   corriendo o todavía no empieza, rechaza la fusión y dice por qué. Si no
+   corriendo o todavía no empieza, o la rama es anterior al CI y no tiene
+   corridas, rechaza la fusión y dice por qué. Si no
    puede consultar a GitHub, le pregunta a la persona.
 2. **No se corre la suite completa en el PC si GitHub ya la corre.** Solo la
    frena cuando la rama tiene un PR abierto y su CI va en curso o pasó. Las
