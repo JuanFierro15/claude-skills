@@ -23,11 +23,10 @@ const AVISO_SIN_ACCIONES = 'El PR abierto no tiene chequeos de GitHub Actions. E
 const AVISO_OMITIDOS = 'Los chequeos de GitHub Actions están omitidos. El comando sigue.';
 const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió.';
 const SIN_DECISION = { tipo: 'none' };
-const ORDEN_PRUEBA = /^(?:npm[ \t]+(?:test|t)\b|npm[ \t]+run[ \t]+test[\w:.-]*|npx[ \t]+playwright[ \t]+test\b|npx[ \t]+vitest\b|npx[ \t]+jest\b|pytest\b|node[ \t]+--test\b)/;
+const ORDEN_PRUEBA = /^(?:npm[ \t]+(?:test|t)\b|npm[ \t]+run[ \t]+test[\w:.-]*|(?:npx[ \t]+)?(?:playwright[ \t]+test|vitest|jest)\b|pytest\b|node[ \t]+--test\b)/;
 const PRE_ORDEN = /^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&]*)[ \t]*)*/;
-const ORDEN_FUSION = /^gh(?:\.exe)?\b(?:[ \t]+(?:(?:-R(?:=[ \t]*|[ \t]+)?|--repo(?:=[ \t]*|[ \t]+))[^\s;|&<>]+|-{1,2}[A-Za-z][A-Za-z0-9-]*=[^\s;|&<>]+))*[ \t]+pr\b(?:[ \t]+(?:(?:-R(?:=[ \t]*|[ \t]+)?|--repo(?:=[ \t]*|[ \t]+))[^\s;|&<>]+|-{1,2}[A-Za-z][A-Za-z0-9-]*=[^\s;|&<>]+))*[ \t]+merge\b/;
 const TERMINADOR = /[;&|\r\n)]|\d*[<>]/;
-const CONSULTA_FLUJOS = 'query($dueno:String!,$nombre:String!,$expresion:String!){repository(owner:$dueno,name:$nombre){object(expression:$expresion){...flujos} base:object(expression:"HEAD:.github/workflows"){...flujos}}} fragment flujos on Tree{entries{name object{... on Blob{text}}}}';
+const CONSULTA_FLUJOS = 'query($dueno:String!,$nombre:String!,$rama:String!,$base:String!){repository(owner:$dueno,name:$nombre){rama:object(expression:$rama){...flujos} base:object(expression:$base){...flujos}}} fragment flujos on Tree{entries{name object{... on Blob{text}}}}';
 const BUCKETS = new Set(['pass', 'fail', 'pending', 'skipping', 'cancel']);
 const ask = (motivo) => ({ tipo: 'ask', motivo });
 const deny = (motivo) => ({ tipo: 'deny', motivo });
@@ -48,14 +47,24 @@ function inicios(comando) {
   return posiciones.map((pos) => ({ pos, limite: (rangos.filter((r) => pos >= r.ini && pos < r.fin).sort((a, b) => a.fin - a.ini - (b.fin - b.ini))[0] ?? {}).fin ?? null }));
 }
 
-export function ordenesFusion(comando) {
+// `gh pr merge` con o sin opciones en medio (`gh -R x pr merge`). Va por palabras
+// y no con una expresión regular, para que un comando largo no la demore.
+function esFusion(orden) {
+  const palabras = orden.split(/[;&|<>\r\n]/, 1)[0].trim().split(/[ \t]+/);
+  if (!/^gh(?:\.exe)?$/.test(palabras[0])) return false;
+  const propias = [];
+  for (let i = 1; i < palabras.length && propias.length < 2; i++) {
+    if (palabras[i] === '-R' || palabras[i] === '--repo') i++;
+    else if (!palabras[i].startsWith('-')) propias.push(palabras[i].replace(/["'`)}]+$/, ''));
+  }
+  return propias[0] === 'pr' && propias[1] === 'merge';
+}
+function ordenesFusion(comando) {
   const halladas = [];
   for (const { pos } of inicios(comando)) {
     const resto = comando.slice(pos), pre = PRE_ORDEN.exec(resto);
-    const orden = ORDEN_FUSION.exec(resto.slice(pre[0].length));
-    if (!orden) continue;
-    const linea = resto.slice(pre[0].length + orden[0].length).split(/\r?\n/)[0].trim();
-    if (/^(?:--help|-h)(?:[ \t]*(?:[;&|].*)?)?$/.test(linea)) continue;
+    const orden = resto.slice(pre[0].length);
+    if (!esFusion(orden) || /^gh(?:\.exe)?[ \t]+pr[ \t]+merge[ \t]+(?:--help|-h)[ \t]*(?:$|[;&|\r\n])/.test(orden)) continue;
     halladas.push(pos + pre[0].length);
   }
   return halladas;
@@ -70,7 +79,7 @@ function hayApiFusion(comando) {
 }
 
 function formaAceptada(comando) {
-  const m = /^[ \t]*gh[ \t]+pr[ \t]+merge[ \t]+(\d+)[ \t]+(?:-R[ \t]+|--repo[ \t]+|--repo=)([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)((?:[ \t]+(?:-m|--merge|-s|--squash|-r|--rebase|-d|--delete-branch|--auto|--admin))*)([\s\S]*)$/.exec(comando);
+  const m = /^[ \t]*gh[ \t]+pr[ \t]+merge[ \t]+(\d+)[ \t]+(?:-R[ \t]+|--repo[ \t]+|--repo=)([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)((?:[ \t]+(?:-m|--merge|-s|--squash|-r|--rebase|-d|--delete-branch))*)([\s\S]*)$/.exec(comando);
   if (!m) return null;
   const resto = m[4];
   if (!/^[ \t]*(?:$|[;&|\r\n]|\d?>>?|\d?>&\d+|\d?>&-)/.test(resto) || ordenesFusion(resto).length) return null;
@@ -79,8 +88,8 @@ function formaAceptada(comando) {
 
 function mencionaPullRequest(texto) {
   return texto.split(/\r?\n/).some((linea) => {
-    const s = linea.trimStart();
-    return !s.startsWith('#') && /\bpull_request(?:_target)?\b/.test(s);
+    // `github.event.pull_request` y lo que va después de ` #` no son disparadores.
+    return /(?<![.\w])pull_request(?:_target)?(?![.\w])/.test(linea.replace(/(?:^|\s)#.*$/, ''));
   });
 }
 export function normalizarSuite(texto, scriptTest = null) {
@@ -88,13 +97,10 @@ export function normalizarSuite(texto, scriptTest = null) {
   if (!s) return '';
   if (/^npm t(?= |$)/.test(s)) s = s.replace(/^npm t/, 'npm test');
   else if (/^npm run test(?= |$)/.test(s)) s = s.replace(/^npm run test/, 'npm test');
-  if (scriptTest) {
-    const guion = String(scriptTest).trim().replace(/\s+/g, ' ');
-    if (guion && s.startsWith('npx ')) {
-      const resto = s.slice(4);
-      if (resto === guion || resto.startsWith(`${guion} `)) s = `npm test${resto.slice(guion.length)}`;
-    }
-  }
+  const sinEnvoltura = (x) => x.replace(/^npx /, '').replace(/^vitest run(?= |$)/, 'vitest');
+  s = sinEnvoltura(s);
+  const guion = sinEnvoltura(String(scriptTest ?? '').trim().replace(/\s+/g, ' '));
+  if (guion && (s === guion || s.startsWith(`${guion} `))) s = `npm test${s.slice(guion.length)}`;
   const fichas = s.split(' ').filter(Boolean), salida = [];
   for (let i = 0; i < fichas.length; i++) {
     const f = fichas[i];
@@ -111,8 +117,8 @@ export function carpetaDeSuite(comando, cwd, plataforma = process.platform) {
   const m = /^\s*cd[ \t]+(?:"([^"]+)"|'([^']+)'|([^\s;&|"']+))[ \t]*(?:&&|;|\r?\n)/.exec(comando);
   if (!m || typeof cwd !== 'string') return cwd;
   let ruta = m[1] ?? m[2] ?? m[3];
-  if (m[2] === undefined) ruta = ruta.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, () => homedir());
-  if (plataforma === 'win32') ruta = ruta.replace(/^\/([A-Za-z])(?=\/|$)/, '$1:');
+  if (m[2] === undefined) ruta = ruta.replace(/^(?:~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, () => homedir());
+  if (plataforma === 'win32') ruta = ruta.replace(/^\/([A-Za-z])(?:\/|$)/, '$1:/');
   return ruta.includes('$') ? cwd : resolve(cwd, ruta);
 }
 function encontrarRaiz(cwd) {
@@ -152,19 +158,18 @@ function flujosLocales(raiz) {
   }
   return { flujos, problemas };
 }
-function lineaOrden(linea) {
-  let s = linea.trim();
+function ordenesDeLinea(linea) {
+  let s = linea.replace(/\s#.*$/, '').trim();
   if (s.startsWith('- ')) s = s.slice(2).trim();
   if (/^run[ \t]*:/.test(s)) s = s.replace(/^run[ \t]*:[ \t]*/, '');
   if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) s = s.slice(1, -1).trim();
-  return ORDEN_PRUEBA.test(s) ? s : null;
+  return ordenesSuite(s);
 }
 function suitesDeFlujos(flujos, scriptTest) {
   const suites = new Set();
   for (const texto of flujos) {
     for (const linea of texto.split(/\r?\n/)) {
-      const orden = lineaOrden(linea);
-      if (orden) suites.add(normalizarSuite(orden, scriptTest));
+      for (const orden of ordenesDeLinea(linea)) suites.add(normalizarSuite(orden, scriptTest));
     }
   }
   return suites;
@@ -218,37 +223,38 @@ function validarChequeos(lista) {
   return todos;
 }
 
-function revisarFusion(numero, repo, cwd, correr) {
-  const vista = correr(['pr', 'view', numero, '-R', repo, '--json', 'number,state,headRefOid'], cwd);
+// Lleva siempre -R, así que no depende de la carpeta, que puede ya no existir.
+function revisarFusion(numero, repo, correr) {
+  const vista = correr(['pr', 'view', numero, '-R', repo, '--json', 'number,state,headRefOid,baseRefName']);
   if (fallo(vista) || vista.status !== 0) return ask(ASK_VIEW);
   let datos;
   try { datos = JSON.parse(vista.stdout); } catch { datos = null; }
   if (!datos || typeof datos !== 'object' || typeof datos.state !== 'string') return ask(ASK_DATOS);
   if (datos.state !== 'OPEN') return SIN_DECISION;
-  const oid = datos.headRefOid;
-  const chequeos = correr(['pr', 'checks', numero, '-R', repo, '--json', 'name,bucket,workflow'], cwd);
+  const chequeos = correr(['pr', 'checks', numero, '-R', repo, '--json', 'name,bucket,workflow']);
   if (fallo(chequeos)) return ask(ASK_CHECKS);
   const lectura = leerListaChequeos(chequeos);
   if (!lectura.lista) return ask(ASK_LISTA);
   const todos = validarChequeos(lectura.lista);
   if (!todos) return ask(ASK_BUCKET);
-  const acciones = todos.filter((c) => c.workflow);
-  if (acciones.length === 0) return revisarFlujos(repo, oid, cwd, correr);
   const fallidos = todos.filter((c) => c.bucket === 'fail' || c.bucket === 'cancel');
   if (fallidos.length) return deny(`Fallaron los chequeos: ${fallidos.map((c) => c.nombre).join(', ')}. Corrige y empuja antes de fusionar.`);
   if (todos.some((c) => c.bucket === 'pending')) return deny(`El CI aún no termina. Espera con: gh pr checks ${numero} -R ${repo} --watch`);
+  const acciones = todos.filter((c) => c.workflow);
+  if (acciones.length === 0) return revisarFlujos(repo, datos, correr);
   return acciones.some((c) => c.bucket === 'pass') ? SIN_DECISION : ask(ASK_SIN_PASS);
 }
-function revisarFlujos(repo, oid, cwd, correr) {
-  if (typeof oid !== 'string' || !oid) return ask(ASK_DATOS);
+function revisarFlujos(repo, { headRefOid: oid, baseRefName: base }, correr) {
+  if (typeof oid !== 'string' || !oid || typeof base !== 'string' || !base) return ask(ASK_DATOS);
   const [dueno, nombre] = repo.split('/');
-  const grafo = correr(['api', 'graphql', '-f', `query=${CONSULTA_FLUJOS}`, '-F', `dueno=${dueno}`, '-F', `nombre=${nombre}`, '-F', `expresion=${oid}:.github/workflows`], cwd);
+  const grafo = correr(['api', 'graphql', '-f', `query=${CONSULTA_FLUJOS}`, '-f', `dueno=${dueno}`, '-f', `nombre=${nombre}`,
+    '-f', `rama=${oid}:.github/workflows`, '-f', `base=${base}:.github/workflows`]);
   if (fallo(grafo) || grafo.status !== 0) return ask(ASK_FLUJOS);
   let cuerpo;
   try { cuerpo = JSON.parse(grafo.stdout); } catch { cuerpo = null; }
   const nodoRepo = cuerpo && cuerpo.data && cuerpo.data.repository;
   if (!nodoRepo || typeof nodoRepo !== 'object') return ask(ASK_DATOS);
-  const enRama = correEnPr(nodoRepo.object), enBase = correEnPr(nodoRepo.base);
+  const enRama = correEnPr(nodoRepo.rama), enBase = correEnPr(nodoRepo.base);
   if (enRama === null || enBase === null) return ask(ASK_DATOS);
   if (enRama) return deny('Las corridas de GitHub Actions aún no han empezado. Espera a que aparezcan en gh pr checks antes de fusionar.');
   if (enBase) return deny('La rama es anterior al CI del repositorio y no tiene corridas. Trae la rama principal a la del PR, súbela y espera el CI.');
@@ -313,7 +319,7 @@ export function procesar(entrada, opciones = {}) {
   if (ordenesFusion(comando).length) {
     const aceptada = formaAceptada(comando);
     if (!aceptada) return salida([deny(MOTIVO_FUSION)]);
-    const fusion = revisarFusion(aceptada.numero, aceptada.repo, entrada.cwd, correr);
+    const fusion = revisarFusion(aceptada.numero, aceptada.repo, correr);
     if (fusion.tipo === 'deny') return salida([fusion]);
     decisiones.push(fusion);
   }
@@ -332,7 +338,7 @@ function principal() {
   try {
     let entrada;
     try { entrada = JSON.parse(readFileSync(0, 'utf8')); } catch { return; }
-    if (entrada && entrada.tool_input && typeof entrada.tool_input.command === 'string') habiaFusion = ordenesFusion(entrada.tool_input.command).length > 0;
+    if (entrada && entrada.tool_input && typeof entrada.tool_input.command === 'string') habiaFusion = ordenesFusion(entrada.tool_input.command).length > 0 || hayApiFusion(entrada.tool_input.command);
     const respuesta = procesar(entrada);
     if (respuesta) process.stdout.write(`${respuesta}\n`);
   } catch {

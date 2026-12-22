@@ -48,7 +48,7 @@ const PASAN = [
   { name: 'pruebas', bucket: 'pass', workflow: 'CI' },
   { name: 'lint', bucket: 'skipping', workflow: 'CI' },
 ];
-const PR_ABIERTO = { number: 22, state: 'OPEN', headRefOid: 'oid1' };
+const PR_ABIERTO = { number: 22, state: 'OPEN', headRefOid: 'oid1', baseRefName: 'desarrollo' };
 const CFG_FUSION_OK = { view: ok(PR_ABIERTO), checks: ok(PASAN) };
 const CFG_SUITE_OK = { viewSuite: ok({ number: 22, state: 'OPEN' }), checksSuite: ok([{ name: 'pruebas', bucket: 'pass', workflow: 'CI' }]) };
 
@@ -157,7 +157,11 @@ test('normalizarSuite unifica alias y quita opciones permitidas', () => {
   assert.equal(normalizarSuite('npm test -- --workers=2 -j 2 -j4 -j=2 -j50% -s --silent', 'playwright test'), 'npm test');
   assert.equal(normalizarSuite('   ', 'playwright test'), '');
   assert.equal(normalizarSuite('npx playwright test', 'playwright test'), 'npm test');
-  assert.equal(normalizarSuite('npx playwright test', null), 'npx playwright test');
+  assert.equal(normalizarSuite('npx playwright test', null), 'playwright test');
+  for (const [comando, guion] of [['node --test', 'node --test'], ['npx playwright test', 'npx playwright test'], ['npx vitest run', 'vitest'], ['npx vitest', 'vitest run'], ['jest', 'jest']]) {
+    assert.equal(normalizarSuite(comando, guion), 'npm test', comando);
+  }
+  assert.notEqual(normalizarSuite('jest tests/a', 'jest'), 'npm test');
   assert.equal(normalizarSuite('npm run test:servidor'), 'npm run test:servidor');
   assert.notEqual(normalizarSuite('npx playwright test -g "S18"', 'playwright test'), 'npm test');
   assert.notEqual(normalizarSuite('npm test -- tests/a.spec.ts', 'playwright test'), 'npm test');
@@ -169,7 +173,7 @@ test('C1: fusiones con forma exacta y CI de Actions en verde no producen salida'
   const comandos = [
     'gh pr merge 22 -R dueno/repo --merge',
     'gh pr merge 22 --repo dueno/repo --squash --delete-branch',
-    'gh pr merge 22 --repo=dueno/repo -m -s -r -d --auto --admin',
+    'gh pr merge 22 --repo=dueno/repo -m -s -r -d',
     'gh pr merge 22 -R dueno/repo --merge && echo otra',
     'gh pr merge 22 -R dueno/repo --merge; echo otra',
     'gh pr merge 22 -R dueno/repo --merge | cat',
@@ -183,7 +187,7 @@ test('C1: fusiones con forma exacta y CI de Actions en verde no producen salida'
     assert.equal(salida, '', `no debía decidir con: ${comando}`);
     const llamadas = esc.llamadas();
     assert.equal(llamadas.length, 2, `dos llamadas a gh con: ${comando}`);
-    assert.deepEqual(llamadas[0], ['pr', 'view', '22', '-R', 'dueno/repo', '--json', 'number,state,headRefOid']);
+    assert.deepEqual(llamadas[0], ['pr', 'view', '22', '-R', 'dueno/repo', '--json', 'number,state,headRefOid,baseRefName']);
     assert.deepEqual(llamadas[1], ['pr', 'checks', '22', '-R', 'dueno/repo', '--json', 'name,bucket,workflow']);
   }
 });
@@ -192,6 +196,9 @@ test('C2: una fusión fuera de la forma exacta se deniega sin llamar a gh', (t) 
   const esc = crearEscenario(t, CFG_FUSION_OK);
   const comandos = [
     'gh pr merge',
+    'gh pr merge 22 -R dueno/repo --merge --auto',
+    'gh pr merge 22 -R dueno/repo --admin',
+    '(gh pr merge)',
     'gh pr merge 22',
     'gh pr merge $N -R dueno/repo --merge',
     'gh pr merge 22 -R $REPO --merge',
@@ -316,8 +323,8 @@ test('C4: fallos, cancelaciones y pendientes se deniegan con sus nombres o con -
 test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t) => {
   const esc = crearEscenario(t, CFG_FUSION_OK);
   const comando = 'gh pr merge 22 -R dueno/repo --merge';
-  const conFuera = ok([{ name: 'externo', bucket: 'fail', workflow: '' }]);
-  const flujoTexto = (texto) => ok({ data: { repository: { base: null, object: { entries: [{ name: 'ci.yml', object: { text: texto } }] } } } });
+  const conFuera = ok([{ name: 'externo', bucket: 'pass', workflow: '' }]);
+  const flujoTexto = (texto) => ok({ data: { repository: { base: null, rama: { entries: [{ name: 'ci.yml', object: { text: texto } }] } } } });
 
   esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: flujoTexto('on:\n  pull_request:\n') });
   let d = decision(esc.correr(comando));
@@ -327,10 +334,11 @@ test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t
   assert.equal(llamadas.length, 3);
   assert.equal(llamadas[2][0], 'api');
   assert.equal(llamadas[2][1], 'graphql');
-  assert.ok(llamadas[2].some((a) => a.startsWith('query=') && a.includes('repository(owner:$dueno,name:$nombre){object(expression:$expresion)') && a.includes('base:object(expression:"HEAD:.github/workflows")')));
+  assert.ok(llamadas[2].some((a) => a.startsWith('query=') && a.includes('rama:object(expression:$rama)') && a.includes('base:object(expression:$base)')));
   assert.ok(llamadas[2].includes('dueno=dueno'));
   assert.ok(llamadas[2].includes('nombre=repo'));
-  assert.ok(llamadas[2].includes('expresion=oid1:.github/workflows'));
+  assert.ok(llamadas[2].includes('rama=oid1:.github/workflows'));
+  assert.ok(llamadas[2].includes('base=desarrollo:.github/workflows'));
 
   esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: flujoTexto('# pull_request\non: push\n') });
   assert.equal(esc.correr(comando), '');
@@ -338,15 +346,15 @@ test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t
   const dTarget = decision(esc.correr(comando));
   assert.equal(dTarget.permissionDecision, 'deny');
   assert.equal(dTarget.permissionDecisionReason, DENY_FLUJOS);
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, object: { entries: [{ name: 'README.md', object: { text: 'pull_request' } }, { name: 1, object: { text: 'pull_request' } }, null] } } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, rama: { entries: [{ name: 'README.md', object: { text: 'pull_request' } }, { name: 1, object: { text: 'pull_request' } }, null] } } } }) });
   assert.equal(esc.correr(comando), '');
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, object: null } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, rama: null } } }) });
   assert.equal(esc.correr(comando), '');
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, object: {} } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: conFuera, api: ok({ data: { repository: { base: null, rama: {} } } }) });
   d = decision(esc.correr(comando));
   assert.equal(d.permissionDecision, 'ask');
   assert.equal(d.permissionDecisionReason, ASK_DATOS);
-  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([]), api: ok({ data: { repository: { base: null, object: { entries: [] } } } }) });
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([]), api: ok({ data: { repository: { base: null, rama: { entries: [] } } } }) });
   assert.equal(esc.correr(comando), '');
   esc.cambiarConfig({ view: ok({ number: 22, state: 'OPEN' }), checks: conFuera, api: flujoTexto('on:\n  pull_request:\n') });
   d = decision(esc.correr(comando));
@@ -358,11 +366,54 @@ test('C5: sin chequeos de Actions se consultan los flujos del commit del PR', (t
   assert.equal(d.permissionDecisionReason, ASK_DATOS);
 });
 
+test('sin GitHub Actions, un chequeo externo en rojo o en curso tampoco deja fusionar', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  for (const [bucket, motivo] of [['fail', /Fallaron los chequeos: vercel/], ['cancel', /vercel/], ['pending', /--watch/]]) {
+    esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([{ name: 'otro', bucket: 'pass', workflow: '' }, { name: 'vercel', bucket, workflow: '' }]) });
+    const d = decision(esc.correr('gh pr merge 22 -R dueno/repo --merge'));
+    assert.equal(d.permissionDecision, 'deny', bucket);
+    assert.match(d.permissionDecisionReason, motivo);
+  }
+});
+
+test('un comando muy largo no demora el gancho', (t) => {
+  const esc = escenarioSuite(t);
+  const inicio = Date.now();
+  for (const comando of [
+    `gh${' -R=a'.repeat(5000)} status`,
+    `gh pr${' --repo=a'.repeat(5000)} view`,
+    `VAR=${'a='.repeat(5000)} echo`,
+    `echo ${'-c "x '.repeat(3001)}`,
+    `npm test ${'--workers=2 '.repeat(5000)}x`,
+  ]) assert.equal(esc.correr(comando), '', comando.slice(0, 30));
+  assert.ok(Date.now() - inicio < 5000, `tardó ${Date.now() - inicio} ms`);
+});
+
+test('una fusión no depende de que la carpeta de la sesión exista', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  assert.equal(esc.correr('gh pr merge 22 -R dueno/repo --merge', { cwd: join(esc.base, 'no-existe') }), '');
+  assert.equal(esc.llamadas().length, 2);
+});
+
+test('lee la suite de una línea del flujo con variables, otra orden o comentario', (t) => {
+  const flujo = (linea) => FLUJO_TEST.replace('npm test', linea);
+  for (const linea of ['npm test # todo', 'CI=true npm test', 'npm run build && npm test', '"npm test"']) {
+    const esc = escenarioSuite(t, CFG_SUITE_OK, flujo(linea));
+    assert.equal(decision(esc.correr('npm test')).permissionDecisionReason, DENY_SUITE, linea);
+  }
+  const vitest = escenarioSuite(t, CFG_SUITE_OK, flujo('vitest'), null);
+  assert.equal(decision(vitest.correr('npx vitest run')).permissionDecisionReason, DENY_SUITE);
+  for (const disparador of ['push # pull_request', 'issue_comment\nx: github.event.pull_request', 'issue_comment\nx: pull_request.number']) {
+    const esc = escenarioSuite(t, CFG_SUITE_OK, `on: ${disparador}\n  - run: npm test\n`);
+    assert.equal(esc.correr('npm test'), '', disparador);
+  }
+});
+
 test('una rama anterior al CI no se fusiona hasta tener corridas', (t) => {
   const esc = crearEscenario(t, CFG_FUSION_OK);
   const carpeta = (texto) => ({ entries: [{ name: 'otro.yml', object: { text: 'on: push' } }, { name: 'ci.yml', object: { text: texto } }] });
-  const correr = (object, base) => {
-    esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([]), api: ok({ data: { repository: { object, base } } }) });
+  const correr = (rama, base) => {
+    esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([]), api: ok({ data: { repository: { rama, base } } }) });
     return esc.correr('gh pr merge 22 -R dueno/repo --merge');
   };
   for (const enRama of [null, carpeta('on: push')]) {
@@ -372,6 +423,8 @@ test('una rama anterior al CI no se fusiona hasta tener corridas', (t) => {
   }
   assert.equal(correr(null, carpeta('on: push')), '');
   assert.equal(decision(correr(null, undefined)).permissionDecisionReason, ASK_DATOS);
+  esc.cambiarConfig({ view: ok({ ...PR_ABIERTO, baseRefName: undefined }), checks: ok([]), api: ok({ data: { repository: { rama: null, base: null } } }) });
+  assert.equal(decision(esc.correr('gh pr merge 22 -R dueno/repo --merge')).permissionDecisionReason, ASK_DATOS);
   assert.equal(decision(correr(null, carpeta(null))).permissionDecisionReason, ASK_DATOS);
 });
 
@@ -926,7 +979,9 @@ test('carpetaDeSuite entiende las rutas de Git Bash y de la carpeta del usuario'
   const base = resolve('/base');
   assert.equal(carpetaDeSuite('cd /c/x/y && npm test', base, 'win32'), resolve(base, 'c:/x/y'));
   assert.equal(carpetaDeSuite('cd /c/x/y && npm test', base, 'linux'), resolve('/c/x/y'));
+  assert.equal(carpetaDeSuite('cd /c && npm test', base, 'win32'), resolve(base, 'c:/'));
   assert.equal(carpetaDeSuite('cd ~/x && npm test', base), resolve(homedir(), 'x'));
+  assert.equal(carpetaDeSuite('cd ~\\x; npm test', base), resolve(`${homedir()}\\x`));
   assert.equal(carpetaDeSuite('cd "$HOME/x" && npm test', base), resolve(homedir(), 'x'));
   assert.equal(carpetaDeSuite('cd ${HOME}/x && npm test', base), resolve(homedir(), 'x'));
   assert.equal(carpetaDeSuite("cd '~/x' && npm test", base), resolve(base, '~/x'));
@@ -954,7 +1009,12 @@ test('error inesperado al responder: ask si había fusión y silencio si no', (t
   assert.equal(d.permissionDecision, 'ask');
   assert.equal(d.permissionDecisionReason, 'No se pudo revisar el comando antes de fusionar. Revisa el CI en GitHub y vuelve a intentarlo.');
 
-  const r2 = correrRoto({ tool_name: 'Bash', cwd: esc.repo, tool_input: { command: 'gh api repos/dueno/repo/pulls/22/merge' } });
+  const api = correrRoto({ tool_name: 'Bash', cwd: esc.repo, tool_input: { command: 'gh api -X PUT repos/dueno/repo/pulls/22/merge' } });
+  assert.equal(decision(api.stdout).permissionDecision, 'ask');
+
+  const suite = escenarioSuite(t);
+  esc.env = suite.env;
+  const r2 = correrRoto({ tool_name: 'Bash', cwd: suite.repo, tool_input: { command: 'npm test' } });
   assert.equal(r2.status, 0);
   assert.equal(r2.stderr, '');
   assert.equal(r2.stdout, '');

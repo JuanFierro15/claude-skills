@@ -9276,6 +9276,7 @@ describe('f3: rutas relativas de los motores y turnos que se caen sin salida', (
     assert.equal(res.resultado.estado, 'APROBADO');
     assert.equal(res.llamadas.length, 2);
     assert.equal(res.llamadas[0].cwd, env.repo);
+    assert.equal(res.llamadas[0].CICLO_TURNO, '1');
     assert.equal(fs.existsSync(path.join(env.repo, 'herramientas', 'agy-falso.mjs')), false);
   });
 

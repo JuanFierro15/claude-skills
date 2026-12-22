@@ -115,20 +115,23 @@ corre antes de cada comando de `Bash` o `PowerShell`. Hace cumplir dos reglas:
    pruebas sueltas (`npm test -- tests/a.spec.ts`) siempre pasan, y si el CI
    falló, también la suite completa.
 
-Un repositorio sin flujos que corran en los PR (`pull_request`) sigue como
-siempre, salvo por la forma de escribir la fusión.
+Un repositorio sin chequeos ni flujos que corran en los PR (`pull_request`)
+sigue como siempre, salvo por la forma de escribir la fusión.
 
 ## La forma de fusionar
 
-La fusión se acepta escrita solo así, al principio de su propio comando:
+La fusión se acepta escrita solo así, al principio del comando:
 
 ```sh
 gh pr merge <número> -R <dueño>/<repo> --merge
 ```
 
-Cualquier otra forma se rechaza y el mensaje muestra esta. Es a propósito:
-así no hay que interpretar el comando, y un `git push` no puede ir pegado a una
-fusión que miraría el CI del commit anterior.
+`--repo` vale igual que `-R`, y las opciones pueden ser `--merge`, `--squash`,
+`--rebase` y `--delete-branch` (o `-m`, `-s`, `-r` y `-d`). Después puede ir
+otra orden, si no es otra fusión. Cualquier otra forma se rechaza y el mensaje
+muestra esta. Es a propósito: así no hay que interpretar el comando, y un
+`git push` no puede ir delante de una fusión que miraría el CI del commit
+anterior.
 
 ## Cómo se activa
 
@@ -158,9 +161,10 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
   Claude Code no la ve.
 - Puede rechazar de más un texto que tenga la orden de fusión al inicio de una
   línea o después de un separador, por ejemplo dentro de un heredoc.
-- Reconoce como suite las órdenes de prueba que aparecen tal cual en una línea
-  del flujo: `npm test`, `npm run test...`, `npx playwright test`, `vitest`,
-  `jest`, `pytest` y `node --test`.
+- Reconoce como suite las órdenes de prueba escritas en el flujo: `npm test`,
+  `npm run test...`, `pytest`, `node --test`, y `playwright test`, `vitest` y
+  `jest`, con `npx` o sin él. También la que corre el script `test` de
+  `package.json`. Otras (`yarn test`, `make test`) no las reconoce.
 - Si en un comando hay un `cd` que no va al principio, o con una variable, la
   regla de la suite mira la carpeta de la sesión.
 - Los agentes del ciclo verificado llevan `CICLO_TURNO=1` y pueden correr sus
