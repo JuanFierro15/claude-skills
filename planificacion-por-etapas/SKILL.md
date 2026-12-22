@@ -55,13 +55,19 @@ En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive den
 - **Quién lo ve:** se invita, con permiso de escritura, a los compañeros que trabajan en el proyecto, y a nadie más.
 - **Dónde se clona:** con el nombre `planificacion`, en el mismo lugar donde la busca el proyecto (dentro del repo de código, donde el `.gitignore` la deja fuera, o junto a los repos de código). Las rutas del ciclo dependen de eso.
 - **Qué no se sube:** su `.gitignore` deja fuera las salidas crudas de los agentes (`logs/`, toda subcarpeta dentro de un bloque, `*.log`, `*.orig`), `datos/`, `herramientas/`, `.env` y `.env.*`. De cada bloque quedan todos sus archivos de arriba, los que lista la estructura (`tarea.md`, `criterios.md`, `resultado.json`, los del intento anterior, etc.). Su `.gitattributes` fija LF y marca las imágenes como binarias.
-- **Cómo se sincroniza:** `git pull` al empezar la sesión (paso 1 del flujo). Los cambios van en rama y PR, que se fusiona sin revisor después de buscar secretos (excepción de `ciclo-verificado`, `referencia/revision-pr.md`), y se suben al cerrar algo (un plan aprobado, un bloque terminado, un reporte), no en cada edición.
+- **Cómo se sincroniza:** `git pull` al empezar la sesión (paso 1 del flujo). Los cambios van en rama y PR, que se fusiona sin revisor después de buscar secretos (excepción de `ciclo-verificado`, `referencia/revision-pr.md`), y se suben al apartar un trabajo (punto siguiente) y al cerrar algo (un plan aprobado, un bloque terminado, un reporte), no en cada edición.
+- **Apartar antes de empezar** (si en el proyecto trabaja más de una persona): lo que no está en `main` el compañero no lo ve, y puede empezar lo mismo. Antes de escribir el plan de una etapa o de preparar los bloques de un PR del plan:
+  1. Hacer `git pull` y mirar la tabla de etapas e `INDICE-BLOQUES.md`. Si ya está en curso a nombre de quien trabaja, se retoma sin apartarlo otra vez. Si lo tiene otro, no se empieza: se le avisa a quien pidió el trabajo y se propone otra etapa u otro PR del plan.
+  2. Anotar la fila con el estado `en curso (<nombre>)`: la de la etapa en el README, o las de los bloques de ese PR en `INDICE-BLOQUES.md`. Subir solo eso, en su rama y PR, y fusionarlo enseguida. El número de la etapa queda apartado con esa fila. El nombre en la etapa es de quien escribe el plan: los demás pueden tomar otros PR de ese plan cuando esté aprobado, apartando sus bloques.
+  3. Empezar cuando ese PR esté fusionado. Si sale con conflicto, alguien subió otra fila antes: se trae `main` a la rama y se lee. Si apartó lo mismo, el trabajo queda para quien fusionó primero. Si es otra cosa, quedan las dos filas y, si el número de etapa se repite, la que llega después toma el siguiente.
+
+  Si se abandona lo apartado, se sube la fila sin el nombre, con el estado en que quedó.
 - **Antes de la primera carga,** después de `git add` y antes del commit, buscar con `git grep --cached` llaves, tokens, contraseñas y archivos de configuración con datos reales en lo que se va a subir (`git grep` solo mira archivos rastreados: antes de `git add` no encuentra nada, y `--cached` mira justo lo que va a entrar).
 
 ## Flujo de una etapa
 
-1. **Al empezar la sesión**, hacer `git pull` en `planificacion/` y leer `planificacion/README.md` y el `REPORTE.md` de la última etapa. Si una etapa quedó a medias, retomar desde el primer bloque sin terminar. No depender de marcas en los commits.
-2. **Plan.** Si el pedido deja decisiones abiertas, primero se interroga a Juan (skill `interrogar`). Crear `etapas/<n>-<nombre>/` y escribir `PLAN.md` antes de tocar código. Debe incluir:
+1. **Al empezar la sesión**, hacer `git pull` en `planificacion/` y leer `planificacion/README.md` y el `REPORTE.md` de la última etapa. Si una etapa quedó a medias, mirar sus bloques en `INDICE-BLOQUES.md` y retomar desde el primero sin terminar que no tenga en curso otra persona. No depender de marcas en los commits.
+2. **Plan.** Si el pedido deja decisiones abiertas, primero se interroga a Juan (skill `interrogar`). Apartar la etapa ("Apartar antes de empezar", arriba), crear `etapas/<n>-<nombre>/` y escribir `PLAN.md` antes de tocar código. Debe incluir:
    - qué se pidió y qué hay hoy (con rutas);
    - las decisiones, con su porqué;
    - los bloques, con quién los hace, sus rutas y las olas;
@@ -76,15 +82,15 @@ En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive den
 
    **Escenario sin ventana en etapas de pantallas:** cada cambio de comportamiento que se ve en una pantalla lleva en la verificación del plan un escenario sin ventana (headless) que abre la pantalla real, llega a ella por la navegación real y lee su estado, con datos de prueba o con datos reales y toda escritura bloqueada. Es parte del plan, no algo opcional del cierre: atrapa lo que las pruebas unitarias fijan a mano y la ruta real no trae.
 
-   Agregar la fila de la etapa al README marcada "en curso". Si un riesgo técnico puede tumbar el plan, hacer un prototipo en el scratchpad y dejar la evidencia en `revision/`. Esperar la aprobación.
-3. **Bloques.** Por cada bloque delegado, escribir `tarea.md` autocontenida:
+   Si la etapa no se apartó (se trabaja solo), agregar su fila al README marcada "en curso". Si un riesgo técnico puede tumbar el plan, hacer un prototipo en el scratchpad y dejar la evidencia en `revision/`. Esperar la aprobación.
+3. **Bloques.** Apartar los bloques del PR que se va a trabajar ("Apartar antes de empezar", arriba). Por cada bloque delegado, escribir `tarea.md` autocontenida:
    - objetivo;
    - rutas permitidas y prohibidas;
    - la parte del plan con textos y firmas exactas;
    - las pruebas que hay que ajustar;
    - los criterios de aceptación del bloque.
 
-   Armar `instruccion.md = comun/base.md + tarea.md` en UTF-8 sin BOM. Empieza con `[MODO EJECUTOR]` porque `base.md` empieza así; el script rechaza la instrucción que no la tenga. Escribir `criterios.md` y `ciclo.json` como dice la skill `ciclo-verificado` (sección 2) y agregar la fila del bloque a `INDICE-BLOQUES.md`.
+   Armar `instruccion.md = comun/base.md + tarea.md` en UTF-8 sin BOM. Empieza con `[MODO EJECUTOR]` porque `base.md` empieza así; el script rechaza la instrucción que no la tenga. Escribir `criterios.md` y `ciclo.json` como dice la skill `ciclo-verificado` (sección 2) y agregar la fila del bloque a `INDICE-BLOQUES.md`, si no quedó puesta al apartarlo.
 
    **Permisos de agy:** si el implementador es agy y quien lanza no tiene `always-proceed` en su agy (Miguel, por ejemplo), el bloque necesita su lista de comandos permitidos en `comun/agy-permisos.json` (skill `ciclo-verificado`, `referencia/agy.md`).
 4. **Lanzar el ciclo** como dice la skill `ciclo-verificado` (sección 3): en segundo plano, un proceso por bloque, con `con-limite`. Los ciclos de una misma ola van en paralelo según la memoria libre, y sobre el mismo repositorio cada uno en su worktree.
@@ -105,7 +111,7 @@ En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive den
 
 ## Mantener el README corto
 
-`README.md` se lee al empezar cada sesión, así que solo lleva la estructura, la tabla de etapas (una fila por etapa), el comando del ciclo, cómo clonar y sincronizar su repo, y lo propio del proyecto (por ejemplo, Engram o el formato de los PR). No lleva modelos, cuotas ni comandos de agy: esos están en el `CLAUDE.md` global. El detalle de cada bloque (contenido, commits, log) va en `INDICE-BLOQUES.md`, que se abre solo cuando hace falta ubicar un bloque. Si la tabla de etapas pasa de unas 40 filas, mover las más antiguas a `ETAPAS-ANTERIORES.md` y dejar una línea que lo diga.
+`README.md` se lee al empezar cada sesión, así que solo lleva la estructura, la tabla de etapas (una fila por etapa), el comando del ciclo, cómo clonar y sincronizar su repo, y lo propio del proyecto (por ejemplo, Engram o el formato de los PR). No lleva modelos, cuotas ni comandos de agy: esos están en el `CLAUDE.md` global. El detalle de cada bloque (contenido, commits, log) va en `INDICE-BLOQUES.md`, que se abre solo cuando hace falta ubicar, apartar o retomar un bloque. Si la tabla de etapas pasa de unas 40 filas, mover las más antiguas a `ETAPAS-ANTERIORES.md` y dejar una línea que lo diga.
 
 ## Arrancar la estructura en un proyecto nuevo
 
