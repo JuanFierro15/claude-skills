@@ -14,7 +14,8 @@ const IMPORTAR = "import { describe, test } from 'node:test';";
 
 // Grupos hechos para engañar al reparto: nombres con caracteres de expresión
 // regular, uno que empieza igual que otro, una subprueba y un subgrupo que se
-// llaman como otro grupo, y grupos que gruposDe no reconoce.
+// llaman como otro grupo (también con t.test, que node no ve hasta correr a su
+// padre), y grupos que gruposDe no reparte.
 const GRUPOS = [
   "describe('Uno: a.b (c)', () => { test('x', () => {}); test('Dos', () => {}); });",
   "describe('Uno: aXb (c)', () => { test('parecido', () => {}); });",
@@ -25,6 +26,8 @@ const GRUPOS = [
   "describe(`con ${1 + 1}`, () => { test('t', () => {}); });",
   "describe(\n  'en otra línea', () => { test('s', () => {}); });",
   "test('suelta', () => {});",
+  "describe('Cuatro', () => { test('q', () => {}); });",
+  "test('con t.test', async (t) => { await t.test('Cuatro', () => {}); });",
 ];
 
 function crearRepo(t, archivos) {
@@ -77,12 +80,12 @@ function unirPartes(raiz, total) {
 }
 
 describe('reparto de la suite', () => {
-  for (const total of [1, 2, 3, 5]) {
+  for (const total of [1, 2, 3, 4]) {
     test(`las ${total} partes juntas corren lo mismo que el archivo entero`, (t) => {
       const raiz = crearRepo(t, { [REPARTIDO]: [IMPORTAR, ...GRUPOS] });
       const entero = correr(raiz);
       assert.equal(entero.codigo, 0, entero.salida);
-      assert.equal(entero.nombres.length, 20, entero.nombres.join('\n'));
+      assert.equal(entero.nombres.length, 24, entero.nombres.join('\n'));
       assert.deepEqual(unirPartes(raiz, total), [...new Set(entero.nombres)].sort());
     });
   }
@@ -108,8 +111,8 @@ describe('reparto de la suite', () => {
     ]);
   });
 
-  test('gruposDe deja fuera los nombres con escapes o expresiones', () => {
-    assert.deepEqual(gruposDe(GRUPOS.join('\n')), ['Uno: a.b (c)', 'Uno: aXb (c)', 'Dos', 'Dos y medio', 'Tres']);
+  test('gruposDe deja fuera los nombres con escapes, con expresiones o repetidos', () => {
+    assert.deepEqual(gruposDe(GRUPOS.join('\n')), ['Uno: a.b (c)', 'Uno: aXb (c)', 'Dos y medio']);
   });
 
   test('una prueba rota deja en rojo su parte', (t) => {
@@ -159,6 +162,31 @@ describe('archivos de la suite', () => {
     const res = correr(raiz, 'archivos 1/1');
     assert.equal(res.codigo, 1);
     assert.match(res.salida, /No corrió ninguna prueba de: otra\/vacia\.test\.mjs/);
+  });
+
+  test('si todo se salta o el grupo está vacío, falla', (t) => {
+    for (const linea of ["test('a', { skip: true }, () => {});", "describe('a', () => {});"]) {
+      const res = correr(crearRepo(t, { 'a.test.mjs': [IMPORTAR, linea] }), 'archivos 1/1');
+      assert.equal(res.codigo, 1, linea);
+      assert.match(res.salida, /No pasó ninguna prueba/);
+    }
+  });
+
+  test('si node no llega a escribir el .tap, falla y no lee uno viejo', (t) => {
+    const raiz = crearRepo(t, { 'a.test.mjs': [IMPORTAR, "test('a', () => {});"] });
+    const tap = path.join(raiz, 'viejo.tap');
+    fs.writeFileSync(tap, 'ok 1 - a\n# pass 1\n');
+    // Un node que no existe: la suite de adentro no arranca.
+    const guion = `process.execPath = ${JSON.stringify(path.join(raiz, 'no-existe.exe'))}; process.argv[1] = ${JSON.stringify(SUITE)}; await import(${JSON.stringify(new URL('./suite.mjs', import.meta.url).href)});`;
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', guion], {
+      cwd: raiz,
+      env: { ...process.env, SUITE_PARTE: '', SUITE_TAP: tap },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /suite: .*ENOENT/);
+    assert.equal(fs.existsSync(tap), false);
   });
 
   test('una prueba con el nombre de otro archivo no cuenta como archivo vacío', () => {
