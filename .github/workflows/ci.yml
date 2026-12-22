@@ -32,8 +32,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          package-manager-cache: false
+      # En bash, como en el PC. Desde PowerShell, `sh` es Git\bin\sh.exe, que pone el
+      # git real por delante del git falso de las pruebas de los ganchos.
       - run: npm test
+        shell: bash
         timeout-minutes: 20
         env:
           SUITE_PARTE: ${{ matrix.parte }}
