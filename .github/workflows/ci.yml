@@ -45,7 +45,7 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       # El .tap trae el código de salida de cada archivo.
-      - if: always()
+      - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: suite-${{ strategy.job-index }}
