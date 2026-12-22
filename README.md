@@ -99,9 +99,10 @@ criterios.md + instruccion.md
   caso, está en la sección 5 de su `SKILL.md`. El bloque
   termina con código 0 (`APROBADO`), 1 (`ESCALADO`) o 2 (`ERROR` de
   configuración).
-- **Antes del PR**: se fusionan los worktrees, se corren todas las pruebas,
-  el lint y el build, y el PR lo revisa un modelo distinto del que implementó
-  y del que verificó (quién revisa y cómo se lanza está en
+- **Antes de fusionar el PR**: se fusionan los worktrees, se corren el lint,
+  el build y la suite completa (en el CI, si el repositorio tiene), y el PR lo
+  revisa un modelo distinto del que implementó y del que verificó (quién
+  revisa, cuándo corre la suite y cómo se lanza está en
   [revision-pr.md](ciclo-verificado/referencia/revision-pr.md)).
 
 ## Instalación
@@ -127,6 +128,10 @@ Ese comando reemplaza el `core.hooksPath` global que tengas (revísalo antes
 con `git config --global core.hooksPath`). Para desactivarlos:
 `git config --global --unset core.hooksPath`, que no restaura el valor
 anterior.
+
+El gancho de Claude Code que exige el CI en verde antes de fusionar se activa
+aparte, en `~/.claude/settings.json`: ver
+[hooks/README.md](hooks/README.md#gancho-de-claude-code-la-suite-completa-en-github).
 
 Requisitos de `ciclo-verificado`:
 
@@ -184,7 +189,7 @@ claude-skills/
 ├── planificacion-por-etapas/  la estructura de planificación
 ├── depurar/                   buscar la causa de un bug
 ├── interrogar/                la entrevista antes de planear
-└── hooks/                     los ganchos de git
+└── hooks/                     los ganchos de git y el de Claude Code
 ```
 
 ## Licencia

@@ -27,7 +27,7 @@ export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVer
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';
 export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './lib/presupuesto-gemini.mjs';
-export { auditarAccesosOpencode } from './lib/auditoria.mjs';
+export { auditarAccesosOpencode, leerSegmentos } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude, carpetaRepoClaude, buscarSesionClaudeNueva, llamadasDesdeSesionClaude, leerLlamadasTurnoClaude } from './lib/sesion-claude.mjs';
 export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy, buscarConversacionAgyNueva, llamadasDesdeConversacionAgy, leerLlamadasTurnoAgy } from './lib/sesion-agy.mjs';
 export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoNegacion, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
@@ -934,13 +934,13 @@ export async function main() {
         }
       }
 
-      const envTurno = esOpencode
-        ? {
-            ...process.env,
-            OPENCODE_DISABLE_CLAUDE_CODE: '1',
-            OPENCODE_CONFIG_CONTENT: configOpencodeContent,
-          }
-        : undefined;
+      // CICLO_TURNO deja correr al agente las pruebas del bloque: el gancho
+      // hooks/claude/suite-en-github.mjs no le aplica la regla de la suite.
+      const envTurno = { ...process.env, CICLO_TURNO: '1' };
+      if (esOpencode) {
+        envTurno.OPENCODE_DISABLE_CLAUDE_CODE = '1';
+        envTurno.OPENCODE_CONFIG_CONTENT = configOpencodeContent;
+      }
 
       const inicioTurno = Date.now();
       let decisionCorte = null;

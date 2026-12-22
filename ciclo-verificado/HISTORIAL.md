@@ -195,6 +195,12 @@ reglas de delegación y de cuotas está en
   servidor rechaza: cada envío del formulario habría dado 500. En los dos,
   el plan fijó una forma propia del dato, más débil que la del lector, y el
   verificador probó contra esa forma.
+- **Entrada larga y repetida, con tiempo** (22-12-2026, decisión de Juan):
+  segundo escape del mismo tipo. En el PR #35 el lector de comandos se
+  colgaba con `cmd /c ` repetido 30 veces; en el PR #81 la expresión regular
+  del gancho de la suite aceptaba `-R=a` por tres caminos y con 25
+  repeticiones agotaba su tiempo. Los criterios traían entradas para
+  engañar la forma, pero ninguna larga, y las pruebas pasaban.
 
 ## Preparar y lanzar (secciones 2 y 3)
 
@@ -320,6 +326,25 @@ reglas de delegación y de cuotas está en
   tokens releídos de caché y 4 a 15 k de salida por cierre; en las dos
   etapas completas, del 10 al 20 % de lo que gastó Opus (es un techo: el
   tramo incluye fusionar y correr pruebas).
+
+## Revisión del PR (`referencia/revision-pr.md`)
+
+- **Repos de planificación sin revisor** (decisión de Juan, 21-12-2026): los
+  PR de `<proyecto>-planificacion` son planes y reportes, y cada
+  actualización habría costado una revisión de minutos con cuota de Gemini.
+  Siguen en rama y PR (los ganchos de git no dejan empujar a `main`), con
+  una búsqueda de secretos antes del commit. La carga inicial de
+  `sitios-planificacion` sí se revisó: dos rondas, por la falta de
+  `*.jpeg binary` en `.gitattributes`.
+
+- **La suite completa, una vez por versión del código** (decisión de Juan,
+  22-12-2026): en el PR #22 de pharos-dev, la suite (casi 7 minutos en el PC)
+  se lanzó a la vez que la revisión, y los detalles que salieron obligaron a
+  empezarla de nuevo. Como regla escrita dependía de acordarse, así que va en
+  dos piezas: el CI corre la suite en cada push (4 min 17 s en la primera
+  corrida de pharos-dev, contra casi 7 en el PC) y el gancho
+  `hooks/claude/suite-en-github.mjs` no deja fusionar sin ese verde ni
+  repetirla en el PC. Por eso los turnos del ciclo llevan `CICLO_TURNO=1`.
 
 ## Poda del 10-12-2026
 

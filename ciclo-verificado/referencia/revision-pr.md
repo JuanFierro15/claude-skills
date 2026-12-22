@@ -19,6 +19,39 @@ pida:
 
 El revisor es de solo lectura: no edita, no comenta en el PR y no fusiona.
 
+**La suite completa** corre una vez por versión del código. Lanzarla en el PC
+a la vez que la revisión la duplica: cualquier arreglo obliga a repetirla.
+
+- **Con CI en el repositorio** (un flujo de `.github/workflows` que corre en
+  los PR), la corre GitHub en cada push, a la vez que la revisión. En el PC
+  van solo las pruebas de lo que cambió. Se fusiona con el CI en verde sobre
+  el último commit. Un gancho de Claude Code lo hace cumplir
+  ([../../hooks/README.md](../../hooks/README.md)).
+- **Sin CI,** el orden es: pruebas de lo que cambió, revisión, arreglos y una
+  sola suite completa sobre el último commit, antes de fusionar.
+- **La suite va antes de la revisión** solo cuando es probable que algo esté
+  roto y la revisión se desperdicie: se unieron varios bloques o ramas, el PR
+  es de contratos o seguridad, o cambia código que usan muchas partes. Con CI,
+  eso es esperar su verde antes de lanzar al revisor.
+
+**Excepción: los repos de planificación** (`<proyecto>-planificacion`, los
+que guardan la carpeta `planificacion/` de la skill `planificacion-por-etapas`)
+no llevan revisor (decisión de Juan): son planes y reportes, no código. Sus
+cambios siguen yendo en rama y PR:
+
+1. Después de `git add` y antes del commit, Opus mira `git status` y
+   `git diff --cached --stat`, para que entre solo lo que se quería subir y
+   ningún archivo que no debía (`.env`, `config.php`, volcados de datos).
+2. En el mismo momento busca secretos dentro de lo que entra con
+   `git grep --cached` (llaves, tokens, contraseñas, cadenas de conexión).
+   Si encuentra algo, lo saca del commit y avisa.
+3. Hace el commit, el push y el PR, y lo fusiona enseguida
+   (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su comando), sin
+   rondas y sin esperar a nadie.
+
+Si el PR trae algo que no sea de planificación (un script nuevo que otros
+corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
+
 ## 1. Quién revisa
 
 1. **Candidatos, en este orden:** Neon `medium`, Carbon `high`, Sonnet `high`
@@ -131,7 +164,7 @@ porque el revisor puede no tener ese archivo.
 - Da los commits exactos y el diff de código y pruebas, no el de
   `planificacion/`.
 - Marca los puntos de riesgo que Opus encontró.
-- Si el CI pasó sobre ese commit, dice que no corra pruebas.
+- Dice que no corra pruebas: las corre el CI, o el orquestador al final.
 
 **En una re-revisión**, el encargo lista los puntos de la ronda anterior y pide
 tres cosas: si cada uno quedó resuelto, lo que la corrección toca o puede
@@ -162,7 +195,7 @@ claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra
 ```
 
 - No corren pruebas: el encargo les pasa el resultado de las pruebas, el lint
-  y el build que Opus corrió antes del PR, o el del CI.
+  y el build que ya haya, de Opus o del CI, y dice cuáles faltan.
 - El veredicto está en `result` y el costo en `total_cost_usd`, que se anota.
 
 Si está instalado el repo `procesos`
@@ -199,8 +232,10 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 
 ## 6. Cuándo se fusiona
 
-Solo con `APROBADO` y sin bloqueantes. Opus arregla los detalles baratos, hace
-push y fusiona a `main` (`gh pr merge --merge`), según quién revisó:
+Solo con `APROBADO`, sin bloqueantes y con la suite completa en verde sobre el
+último commit. Opus arregla los detalles baratos, hace push, espera ese verde
+y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
+comando), según quién revisó:
 
 - **Todos los revisores de Gemini** y sin que falte ninguno: la fusión depende
   de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y

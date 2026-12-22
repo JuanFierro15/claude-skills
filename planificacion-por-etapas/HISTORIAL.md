@@ -22,3 +22,17 @@ la fecha, el motivo y la medición.
   cambió ninguna regla, salvo quitar `/usage` y el paso 7, que ahora dice que una
   regla global se corrige solo donde vive (antes: en el `CLAUDE.md`, el
   `GEMINI.md` y la skill a la vez), con su fecha y su porqué en el historial.
+- **`planificacion/` en su propio repo privado** (decisión de Juan,
+  21-12-2026): solo existía en el PC de Juan, así que Miguel no tenía cómo
+  saber el estado de sitios para ayudar. Sigue fuera del repositorio de
+  código (datos reales, menciones a herramientas de IA, historial interno),
+  pero va en un repo `<proyecto>-planificacion`, uno por proyecto. En sitios,
+  la carpeta pesaba 123 MB y 2.708 archivos. Sin las salidas crudas de los
+  agentes quedaron 419 archivos y 64 MB, casi todo capturas de revisión.
+- **Sus PR sin revisor** (decisión de Juan, 21-12-2026): ver el historial de
+  `ciclo-verificado`, "Revisión del PR".
+- **Apartar antes de empezar** (decisión de Juan, 21-12-2026): la planificación
+  solo se subía al cerrar algo, así que un trabajo empezado no se veía en
+  `main` y dos personas podían hacer el mismo, o abrir dos etapas con el mismo
+  número. Sale de una pregunta de Juan, antes de que pasara: no hay medición.
+  El costo es un PR corto por cada inicio, sin revisor.

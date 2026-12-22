@@ -60,6 +60,13 @@ La consulta de uso va por fechas: el día de la renovación cuenta también las
 horas previas a la hora de renovación, y el error va hacia el lado de usar
 Claude.
 
+## Entorno de los turnos
+
+Todo turno del implementador y del verificador, con cualquier motor, lleva
+`CICLO_TURNO=1`. Con eso un gancho sabe que el comando es de un agente del
+ciclo: `hooks/claude/suite-en-github.mjs` no le aplica la regla de la suite
+completa, porque el agente necesita correr las pruebas del bloque.
+
 ## OpenCode (`motor: "opencode"`)
 
 - El script lo lanza con `opencode run --standalone --archived --auto
@@ -646,9 +653,13 @@ Límites:
   `<>`, `<<<`, `<<`, `<<-`, `>&`, `<&`, `&>` y `&>>`; `>&N`, `<&N`, `>&-` y
   `<&-` no llevan destino aparte (tras ellas no se lee ninguna palabra: lo que
   sigue se lee como cualquier otro texto) y el delimitador de `<<` y `<<-` es
-  su destino, no la cadena de `-c`. Una `\` seguida de salto de línea fuera de
-  comillas simples y del cuerpo de un heredoc, y una redirección sin destino,
-  hacen que el lector no pueda leer el texto: ante la duda, se informa. Un `#`
+  su destino, no la cadena de `-c`. Antes de leer, el lector de bash quita cada
+  `\` seguida de salto de línea como bash (también dentro de comillas dobles;
+  no dentro de comillas simples ni de un comentario); con un heredoc, dentro
+  de `$'...'` o con `\` y `\r` el texto no se lee, y una `\` al final es
+  literal. `$'...'` es una comilla (una `\` escapa el carácter siguiente); `<(`
+  y `>(` al principio de una palabra, o como destino de una redirección, abren
+  un comando aparte, como `$(`. Una redirección sin destino tampoco se lee. Un `#`
   abre comentario solo al principio del texto o después de espacio, tabulador,
   salto de línea, `;`, `&`, `|`, `(` o `)`; después de `{` o `}` es parte de la
   palabra. Las cadenas de `cmd` y de PowerShell se leen además como POSIX: un
@@ -668,7 +679,9 @@ Límites:
   haber avisos de más. Una palabra que es a la vez opción de cadena y nombre
   de terminal (`-c:"... tools/bash"`) se evalúa como opción y después habilita
   su familia. Las opciones de cadena se abren una sola vez por segmento,
-  aunque haya varias terminales de la misma familia antes;
+  aunque haya varias terminales de la misma familia antes. En POSIX, una
+  terminal en un segmento cortado por `<(`, `>(`, `$(` o un acento grave se
+  informa ante la duda;
 - cada cadena interna se revisa contra todas las carpetas que juntaron los
   `cd` anteriores del comando de afuera, además de la base de siempre, se
   revisa palabra por palabra con los valores del lector (los destinos de
@@ -682,10 +695,16 @@ Límites:
 - el análisis siempre termina y, ante la duda, informa: guarda lo ya
   analizado y las cadenas ya revisadas en la misma llamada, corta a los 6
   niveles y a las 64 cadenas distintas, y si el lector no puede leer el texto
-  (comillas sin cerrar, heredoc sin su delimitador, una `\` con salto de
-  línea, una redirección sin destino) informa: una cadena interna informa
-  siempre, y el texto del comando informa si nombra una terminal. Por eso hay
-  avisos de más en comandos raros pero legítimos;
+  (comillas sin cerrar, heredoc sin su delimitador, una redirección sin
+  destino) informa siempre, en cualquier nivel, nombre o no una terminal. Por
+  eso hay avisos de más en comandos raros pero legítimos. El nombre de una
+  terminal se busca en el valor de la palabra, en su texto crudo y en la forma
+  de Windows (el crudo sin `"`, `'`, `^` ni prefijo de unidad: `c^md`,
+  `C:ba"s"h.exe`); una palabra con `$'` o `$"` cuenta como terminal POSIX.
+  `{nombre}>` y `{nombre[indice]}>` (un índice con otro `[` no se lee) cuentan
+  como descriptor (`bash -c {fd}>/dev/null "..."`) y `>&archivo` cuando el archivo
+  empieza con dígito o `-` (`>&1.log`); en `>&`, solo `-`, dígitos o dígitos
+  con `-` son una duplicación (issue #44);
 - las opciones de `cmd` con una barra y una sola letra (`/c`, `/k`, `/d`,
   `/q`...) se leen como la raíz de su unidad, igual que en `main`, sin
   exención que lo tape; las que llevan más (`/e:on`) se leen como una ruta en
