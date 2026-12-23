@@ -851,6 +851,9 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
             stderr,
             combinada,
             transcurridoMs: Date.now() - inicioMs,
+            // Misma regla que descarta la decision mas abajo: quien responde
+            // tarde puede saberlo antes de anotar nada.
+            sigueActivo: () => !settled && !timedOut && finMs === null,
           });
         } catch {
           decision = 'seguir';

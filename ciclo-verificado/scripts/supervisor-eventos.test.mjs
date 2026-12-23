@@ -1874,3 +1874,215 @@ describe('Documentacion B6.3b', () => {
     assert.match(skillMd, /Tiempo hasta relanzar|tiempo hasta relanzar/);
   });
 });
+
+// ------------------------------------------------ correcciones del PR 74 (B6.3c)
+
+const veredictoMalo = (extra = {}) => ({
+  salida: { conversation_id: 'cv', status: 'SUCCESS', structured_output: { veredicto: 'MAL' } },
+  ...extra,
+});
+
+function assertFotos(env, nombres, prefijo) {
+  const carpeta = path.join(env.bloque, 'supervisor');
+  assert.deepEqual(
+    fs.readdirSync(carpeta).filter((nombre) => nombre.startsWith(prefijo)).sort(),
+    nombres,
+  );
+  for (const nombre of nombres) {
+    assert.equal(validarFoto(path.join(carpeta, nombre)).ok, true, nombre);
+  }
+}
+
+describe('B6.3c fotos por turno logico', () => {
+  test('tiempo: el verificador, su reintento y el pedido del supervisor tienen carpetas propias', (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    const banderas = [0, 1, 2, 3].map((i) => path.join(env.raiz, `revisando-${i}.flag`));
+    const extender = (i) =>
+      pasoSup(
+        { accion: 'extender', tipoCausa: 'ninguna', causa: 'sigue', evidencia: ['diff.txt'] },
+        { avisarArchivo: banderas[i] },
+      );
+    const r = correr(env, {
+      claude: [
+        supContinuar(),
+        extender(0),
+        extender(1),
+        extender(2),
+        pasoSup({ accion: 'relanzar', tipoCausa: 'infraestructura', causa: 'pedir', evidencia: ['salida-turno.txt'] }),
+        extender(3),
+      ],
+      agy: [
+        implAgy({ esperarArchivo: banderas[0] }),
+        veredictoMalo({ esperarArchivo: banderas[1] }),
+        veredictoMalo({ esperarArchivo: banderas[2] }),
+        verifAgy({ esperarArchivo: banderas[3] }),
+      ],
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '3000', CICLO_TIMEOUT_AGY_MS: '30000' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.resultado.estado, 'APROBADO');
+    assertFotos(
+      env,
+      [
+        'tiempo-r0-implementador-1',
+        'tiempo-r0-verificador-1',
+        'tiempo-r0-verificador-reintento-1',
+        'tiempo-r0-verificador-supervisor-1',
+      ],
+      'tiempo-',
+    );
+    const sinAuditar = r.resultado.supervisor.sinAuditar.map((s) => s.foto);
+    assert.ok(sinAuditar.includes('tiempo-r0-verificador-reintento-1'), JSON.stringify(sinAuditar));
+  });
+
+  test('negacion: el verificador y su reintento tienen carpetas propias', (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    const negado = (paso) => {
+      paso.salida.denied_actions = [{ display_name: 'cmd' }];
+      return paso;
+    };
+    const relanzar = pasoSup({ accion: 'relanzar', tipoCausa: 'infraestructura', causa: 'otra vez', evidencia: ['foto.json'] });
+    const r = correr(env, {
+      claude: [
+        supContinuar(),
+        relanzar,
+        pasoSup({ accion: 'avisar', tipoCausa: 'orquestador', causa: 'falta permiso', evidencia: ['foto.json'] }),
+      ],
+      agy: [implAgy(), negado(verifAgy()), veredictoMalo(), negado(veredictoMalo())],
+    });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.resultado.codigo, 'PERMISO_NEGADO');
+    assertFotos(env, ['negacion-r0-verificador-1', 'negacion-r0-verificador-reintento-1'], 'negacion-');
+    const sinAuditar = r.resultado.supervisor.sinAuditar.map((s) => s.foto);
+    assert.ok(sinAuditar.includes('negacion-r0-verificador-reintento-1'), JSON.stringify(sinAuditar));
+  });
+});
+
+describe('B6.3c foto del turno relanzado', () => {
+  test('el reintento del verificador relanzado sigue la cuenta en la carpeta del reintento', (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    const negado = (paso) => {
+      paso.salida.denied_actions = [{ display_name: 'cmd' }];
+      return paso;
+    };
+    const negacion = (accion) =>
+      pasoSup({ accion, tipoCausa: 'infraestructura', causa: 'nego', evidencia: ['foto.json'] });
+    const r = correr(env, {
+      claude: [supContinuar(), negacion('relanzar'), negacion('avisar')],
+      agy: [implAgy(), veredictoMalo(), negado(veredictoMalo()), negado(veredictoMalo())],
+    });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.resultado.codigo, 'PERMISO_NEGADO');
+    assert.equal(r.agy.length, 4);
+    assertFotos(env, ['negacion-r0-verificador-reintento-1', 'negacion-r0-verificador-reintento-2'], 'negacion-');
+  });
+});
+
+describe('B6.3c numero de intento mas alto', () => {
+  test('con intentos 2 y 10, el mas alto es 10 aunque se lea antes que el 2', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'met-maximo-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const escribir = (nombre, datos) => fs.writeFileSync(path.join(raiz, nombre), JSON.stringify(datos), 'utf8');
+    escribir('resultado-intento2.json', {
+      estado: 'ESCALADO',
+      horaInicio: '2026-12-19T09:00:00.000Z',
+      horaEscalado: '2026-12-19T09:05:00.000Z',
+    });
+    escribir('resultado-intento10.json', {
+      estado: 'ESCALADO',
+      horaInicio: '2026-12-19T10:00:00.000Z',
+      horaEscalado: '2026-12-19T10:05:00.000Z',
+    });
+    escribir('resultado.json', { estado: 'APROBADO', horaInicio: '2026-12-19T10:12:00.000Z' });
+
+    const met = recolectarMetricas(raiz);
+    assert.deepEqual(met.bloques[0].relanzamientos, [{ intento: 10, minutos: 7 }]);
+  });
+});
+
+describe('B6.3c tiempo hasta relanzar solo entre intentos consecutivos', () => {
+  const escalado = (inicio, fin) => ({
+    estado: 'ESCALADO',
+    horaInicio: `2026-12-19T${inicio}:00.000Z`,
+    horaEscalado: `2026-12-19T${fin}:00.000Z`,
+  });
+  const aprobado = (inicio) => ({ estado: 'APROBADO', horaInicio: `2026-12-19T${inicio}:00.000Z` });
+
+  test('un intento roto o ausente corta el par, sin error y sin afectar otras carpetas', (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'met-consecutivos-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const escribir = (bloque, nombre, datos) => {
+      fs.mkdirSync(path.join(raiz, bloque), { recursive: true });
+      const texto = typeof datos === 'string' ? datos : JSON.stringify(datos);
+      fs.writeFileSync(path.join(raiz, bloque, nombre), texto, 'utf8');
+    };
+
+    // a: el intento 2 esta roto.
+    escribir('a', 'resultado-intento1.json', escalado('10:00', '10:05'));
+    escribir('a', 'resultado-intento2.json', '{roto');
+    escribir('a', 'resultado.json', aprobado('10:30'));
+    // b: no hay intento 2.
+    escribir('b', 'resultado-intento1.json', escalado('10:00', '10:05'));
+    escribir('b', 'resultado-intento3.json', escalado('10:20', '10:25'));
+    escribir('b', 'resultado.json', aprobado('10:29'));
+    // c: completos.
+    escribir('c', 'resultado-intento1.json', escalado('10:00', '10:05'));
+    escribir('c', 'resultado-intento2.json', escalado('10:07', '10:10'));
+    escribir('c', 'resultado.json', aprobado('10:13'));
+    // d: un solo intento, despues de carpetas con numeros mas altos.
+    escribir('d', 'resultado-intento1.json', escalado('10:00', '10:05'));
+    escribir('d', 'resultado.json', aprobado('10:11'));
+    // e: sin resultado.json y sin el intento 2.
+    escribir('e', 'resultado-intento1.json', escalado('10:00', '10:05'));
+    escribir('e', 'resultado-intento3.json', escalado('10:20', '10:25'));
+
+    const met = recolectarMetricas(raiz);
+    assert.deepEqual(
+      met.bloques.map((b) => [b.bloque, b.relanzamientos ?? null]),
+      [
+        ['a', null],
+        ['b', [{ intento: 3, minutos: 4 }]],
+        [
+          'c',
+          [
+            { intento: 1, minutos: 2 },
+            { intento: 2, minutos: 3 },
+          ],
+        ],
+        ['d', [{ intento: 1, minutos: 6 }]],
+        ['e', null],
+      ],
+    );
+    assert.deepEqual(
+      met.errores.map((e) => e.archivo),
+      ['a/resultado-intento2.json'],
+    );
+    const md = formatearMetricasMd(met);
+    assert.ok(md.includes('### Archivos que no se pudieron leer'));
+    assert.ok(md.includes('- Promedio: 3.8 min'));
+  });
+});
+
+describe('B6.3c corte exacto de salida-turno.txt', () => {
+  test('200001 caracteres se cortan a 200000 exactos con el sufijo', (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    const res = armarFotoVeredictoInvalido({
+      bloqueDir: env.bloque,
+      bloque: env.bloqueNombre,
+      repo: env.repo,
+      motor: 'claude',
+      modelo: 'sonnet',
+      ronda: 0,
+      minutosTranscurridos: 0,
+      timeoutMinutos: 60,
+      extensiones: 0,
+      motivo: 'm',
+      prompt: 'p',
+      stdoutTurno: 'b'.repeat(200001),
+      lecturaLlamadas: { disponible: true, llamadas: [] },
+    });
+    const texto = fs.readFileSync(path.join(res.fotoDir, 'salida-turno.txt'), 'utf8');
+    assert.equal(texto.length, 200000);
+    assert.ok(texto.endsWith('b\n[salida cortada]\n'));
+  });
+});

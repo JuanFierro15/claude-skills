@@ -72,7 +72,7 @@ test('armarFotoTiempo en repo sin commits (git diff HEAD falla) lanza no se pudo
         prompt: 'P',
         lecturaLlamadas: { disponible: true, llamadas: [] },
       }),
-    { message: 'no se pudo ejecutar git diff HEAD' },
+    { name: 'Error', message: 'no se pudo ejecutar git diff HEAD' },
   );
 });
 
@@ -116,16 +116,29 @@ test('cortar con nieto desprendido y limite duro dentro de los 500 ms de cierre:
   });
   const codigo = [
     "const { spawn } = require('node:child_process');",
-    'const h = spawn(process.execPath, ["-e", "setTimeout(() => {}, 4000)"], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true });',
+    'const h = spawn(process.execPath, ["-e", "setTimeout(() => {}, 8000)"], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true });',
     'h.unref();',
     `require('node:fs').writeFileSync(${JSON.stringify(pidArchivo)}, String(h.pid));`,
-    'setTimeout(() => {}, 10000);',
+    'setTimeout(() => {}, 20000);',
   ].join(' ');
+  const limiteMs = 4000;
+  const inicio = Date.now();
   const res = await ejecutarProcesoConLimite({
     cmd: process.execPath,
     args: ['-e', codigo],
-    limiteMs: 330,
-    vigia: { avisoMs: 120, alAviso: async () => 'cortar' },
+    limiteMs,
+    vigia: {
+      avisoMs: 120,
+      alAviso: async () => {
+        while (!fs.existsSync(pidArchivo) && Date.now() - inicio < limiteMs) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        // Corta 250 ms antes del limite: este cae dentro del cierre de 500 ms.
+        // El temporizador de esta espera vence antes que el del limite duro.
+        await new Promise((r) => setTimeout(r, Math.max(0, inicio + limiteMs - 250 - Date.now())));
+        return 'cortar';
+      },
+    },
   });
   assert.equal(res.cortado, true);
   assert.equal(res.timedOut, false);

@@ -148,7 +148,9 @@ function acumularConsumo(porModelo, totales, clave, turno) {
   acumularModelo(porModelo, clave, turno);
 }
 
-function construirBloque(nombre, validos) {
+// `intentoMaximo` es el numero mas alto entre los resultado-intento<N>.json de
+// la carpeta, validos o rotos (0 si no hay ninguno).
+function construirBloque(nombre, validos, intentoMaximo) {
   const final = elegirFinal(validos);
   const datosFinal = final ? final.datos : {};
   const ordenados = ordenarIntentos(validos, final);
@@ -209,6 +211,10 @@ function construirBloque(nombre, validos) {
   for (let i = 0; i < ordenados.length - 1; i += 1) {
     const actual = ordenados[i];
     const siguiente = ordenados[i + 1];
+    // Si falta un intento o esta roto, la diferencia sumaria su duracion entera.
+    const consecutivos =
+      siguiente.intento === null ? actual.intento === intentoMaximo : siguiente.intento === actual.intento + 1;
+    if (!consecutivos) continue;
     if (actual.datos?.estado !== 'ESCALADO') continue;
     const horaEscalado = textoNoVacioOnull(actual.datos.horaEscalado);
     const horaInicio = textoNoVacioOnull(siguiente.datos?.horaInicio);
@@ -217,7 +223,7 @@ function construirBloque(nombre, validos) {
     const tIni = Date.parse(horaInicio);
     if (!Number.isFinite(tEsc) || !Number.isFinite(tIni) || tIni < tEsc) continue;
     const minutos = Math.round(((tIni - tEsc) / 60000) * 10) / 10;
-    relanzamientos.push({ intento: actual.intento ?? i + 1, minutos });
+    relanzamientos.push({ intento: actual.intento, minutos });
   }
 
   let correccionesAnteriores = 0;
@@ -338,8 +344,11 @@ export function recolectarMetricas(carpeta) {
 
   const errores = [];
   const porCarpeta = new Map();
+  const intentoMaximoPorCarpeta = new Map();
   for (const encontrado of encontrados) {
     const dir = path.dirname(encontrado.ruta);
+    // resultado.json trae intento null, que Math.max cuenta como 0.
+    intentoMaximoPorCarpeta.set(dir, Math.max(encontrado.intento, intentoMaximoPorCarpeta.get(dir) ?? 0));
     const lectura = leerResultado(encontrado.ruta);
     if (!lectura.ok) {
       errores.push({
@@ -356,7 +365,7 @@ export function recolectarMetricas(carpeta) {
   for (const [dir, validos] of porCarpeta) {
     const relativa = path.relative(rutaCarpeta, dir);
     const nombre = relativa === '' ? '.' : normalizarRuta(relativa);
-    bloques.push(construirBloque(nombre, validos));
+    bloques.push(construirBloque(nombre, validos, intentoMaximoPorCarpeta.get(dir)));
   }
   bloques.sort((a, b) => (a.bloque < b.bloque ? -1 : a.bloque > b.bloque ? 1 : 0));
   errores.sort((a, b) => (a.archivo < b.archivo ? -1 : a.archivo > b.archivo ? 1 : 0));

@@ -335,19 +335,24 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     assert.equal(errSync.cortado, false);
   });
 
-  test('alAviso recibe salida parcial y transcurridoMs, y extender reinicia el limite duro', async () => {
+  test('alAviso recibe salida parcial y transcurridoMs, y extender reinicia el limite duro', async (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'vigia-extender-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const bandera = path.join(raiz, 'segundo-aviso.flag');
     const avisos = [];
     const res = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: [
         '-e',
-        'process.stdout.write("out1\\n"); process.stderr.write("err1\\n"); setTimeout(() => { process.stdout.write("fin"); }, 900);',
+        `process.stdout.write("out1\\n"); process.stderr.write("err1\\n"); const espera = setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(bandera)})) { clearInterval(espera); process.stdout.write("fin"); } }, 20);`,
       ],
-      limiteMs: 600,
+      // El segundo aviso (2 * avisoMs) llega despues del primer limite duro.
+      limiteMs: 4600,
       vigia: {
-        avisoMs: 300,
+        avisoMs: 2500,
         alAviso: async (datos) => {
           avisos.push(datos);
+          if (avisos.length === 2) fs.writeFileSync(bandera, 'listo', 'utf8');
           return 'extender';
         },
       },
@@ -383,22 +388,34 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'vigia-nieto-'));
     t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
 
-    const lanzarConNieto = (archivoPid, salidaPadreMs, nietoMs = 4000) => {
+    // El archivo del PID aparece cuando el intermediario ya salio: desde ahi
+    // taskkill /T no alcanza al nieto. Con `banderaSalida` el padre sale solo.
+    const lanzarConNieto = (archivoPid, banderaSalida, nietoMs = 8000) => {
+      const temporal = `${archivoPid}.tmp`;
       const codigoNieto = `setTimeout(() => {}, ${nietoMs});`;
       const codigoIntermedio = [
         "const { spawn } = require('node:child_process');",
         "const fs = require('node:fs');",
         `const nieto = spawn(process.execPath, ['-e', ${JSON.stringify(codigoNieto)}], { detached: true, stdio: ['ignore', 1, 2], windowsHide: true });`,
         'nieto.unref();',
-        `fs.writeFileSync(${JSON.stringify(archivoPid)}, String(nieto.pid));`,
+        `fs.writeFileSync(${JSON.stringify(temporal)}, String(nieto.pid));`,
       ].join(' ');
       return [
         "const { spawn } = require('node:child_process');",
-        `spawn(process.execPath, ['-e', ${JSON.stringify(codigoIntermedio)}], { stdio: ['ignore', 1, 2], windowsHide: true });`,
-        salidaPadreMs === null
-          ? 'setTimeout(() => {}, 10000);'
-          : `setTimeout(() => process.exit(0), ${salidaPadreMs});`,
+        "const fs = require('node:fs');",
+        `const intermedio = spawn(process.execPath, ['-e', ${JSON.stringify(codigoIntermedio)}], { stdio: ['ignore', 1, 2], windowsHide: true });`,
+        `intermedio.on('exit', () => fs.renameSync(${JSON.stringify(temporal)}, ${JSON.stringify(archivoPid)}));`,
+        banderaSalida === null
+          ? 'setTimeout(() => {}, 20000);'
+          : `setInterval(() => { if (fs.existsSync(${JSON.stringify(archivoPid)}) && fs.existsSync(${JSON.stringify(banderaSalida)})) process.exit(0); }, 20);`,
       ].join(' ');
+    };
+
+    const esperarHecho = async (hecho) => {
+      const tope = Date.now() + 12000;
+      while (!hecho() && Date.now() < tope) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
     };
 
     const matarPid = (archivoPid) => {
@@ -416,14 +433,21 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     // 1) cortar con nieto via intermediario -> taskkill no lo alcanza, close se retrasa >500ms y entra forceTimer de terminarPorCorte.
     const pid1 = path.join(raiz, 'p1.pid');
     t.after(() => matarPid(pid1));
-    const inicioCorte = Date.now();
+    let inicioCorte = null;
     const resCorte = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: ['-e', lanzarConNieto(pid1, null)],
-      limiteMs: 5000,
-      vigia: { avisoMs: 220, alAviso: async () => 'cortar' },
+      limiteMs: 15000,
+      vigia: {
+        avisoMs: 220,
+        alAviso: async () => {
+          await esperarHecho(() => fs.existsSync(pid1));
+          inicioCorte = Date.now();
+          return 'cortar';
+        },
+      },
     });
-    assert.ok(Date.now() - inicioCorte >= 650, `debe esperar los 500ms del forceTimer: ${Date.now() - inicioCorte}`);
+    assert.ok(Date.now() - inicioCorte >= 490, `debe esperar los 500ms del forceTimer: ${Date.now() - inicioCorte}`);
     assert.equal(resCorte.cortado, true);
     assert.equal(resCorte.timedOut, false);
     assert.equal(resCorte.exitCode, null);
@@ -434,7 +458,7 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     const resTimeout = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: ['-e', lanzarConNieto(pid2, null)],
-      limiteMs: 300,
+      limiteMs: 3000,
       vigia: { avisoMs: 100, alAviso: async () => 'seguir' },
     });
     assert.equal(resTimeout.timedOut, true);
@@ -446,11 +470,11 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     const resTardioLimite = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: ['-e', lanzarConNieto(pid3, null)],
-      limiteMs: 260,
+      limiteMs: 3000,
       vigia: {
         avisoMs: 80,
-        alAviso: async () => {
-          await new Promise((r) => setTimeout(r, 320));
+        alAviso: async ({ sigueActivo }) => {
+          await esperarHecho(() => fs.existsSync(pid3) && !sigueActivo());
           return 'cortar';
         },
       },
@@ -461,18 +485,16 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     // 4) padre sale normalmente (finMs !== null) mientras alAviso esta pendiente, pero nieto retiene stdout (settled sigue false).
     const pid4 = path.join(raiz, 'p4.pid');
     t.after(() => matarPid(pid4));
+    const salir4 = path.join(raiz, 'p4.salir');
     const resTardioExit = await ejecutarProcesoConLimite({
       cmd: process.execPath,
-      args: ['-e', lanzarConNieto(pid4, 120, 2200)],
-      limiteMs: 3500,
+      args: ['-e', lanzarConNieto(pid4, salir4, 4000)],
+      limiteMs: 15000,
       vigia: {
         avisoMs: 80,
-        alAviso: async () => {
-          const tope = Date.now() + 2000;
-          while (!fs.existsSync(pid4) && Date.now() < tope) {
-            await new Promise((r) => setTimeout(r, 30));
-          }
-          await new Promise((r) => setTimeout(r, 1000));
+        alAviso: async ({ sigueActivo }) => {
+          fs.writeFileSync(salir4, 'listo', 'utf8');
+          await esperarHecho(() => !sigueActivo());
           return 'cortar';
         },
       },
@@ -768,7 +790,7 @@ describe('C5 y C6. armarFotoTiempo, agregarAvisoMd y lectores de llamadas', () =
           prompt: 'P',
           lecturaLlamadas: { disponible: true, llamadas: [] },
         }),
-      /no se pudo ejecutar git status/,
+      { name: 'Error', message: 'no se pudo ejecutar git status --short' },
     );
 
     const sinCommits = path.join(env.raiz, 'sin-commits');
@@ -791,7 +813,7 @@ describe('C5 y C6. armarFotoTiempo, agregarAvisoMd y lectores de llamadas', () =
           prompt: 'P',
           lecturaLlamadas: { disponible: true, llamadas: [] },
         }),
-      { message: 'no se pudo ejecutar git diff HEAD' },
+      { name: 'Error', message: 'no se pudo ejecutar git diff HEAD' },
     );
   });
 
@@ -1080,15 +1102,10 @@ describe('C5 y C6. armarFotoTiempo, agregarAvisoMd y lectores de llamadas', () =
   test('C6 claude: carpetaRepoClaude a mano, busqueda, lectura, errores y todas las ramas', async (t) => {
     const env = crearEntorno(t, { supervisor: {} });
     // Esperado escrito a mano (sin usar carpetaRepoClaude para armarlo).
-    const repoConMayusYDigitos = path.join(env.raiz, 'MiRepo_2026');
-    const rutaReal = path.resolve(repoConMayusYDigitos);
-    const esperadoAMano = [...rutaReal].map((c) => (/[A-Za-z0-9]/.test(c) ? c : '-')).join('');
-    assert.equal(carpetaRepoClaude(repoConMayusYDigitos), esperadoAMano);
     if (process.platform === 'win32') {
-      assert.equal(
-        carpetaRepoClaude('C:/Users/Ana_1/Proyecto.test'),
-        `${path.resolve('C:/Users/Ana_1/Proyecto.test').slice(0, 1)}--Users-Ana-1-Proyecto-test`,
-      );
+      assert.equal(carpetaRepoClaude('C:/Users/Ana_1/Proyecto.test'), 'C--Users-Ana-1-Proyecto-test');
+    } else {
+      assert.equal(carpetaRepoClaude('/home/ana_1/Proyecto.test'), '-home-ana-1-Proyecto-test');
     }
 
     assert.equal(buscarSesionClaudeNueva(0, '').ok, false);
@@ -1210,7 +1227,7 @@ describe('C7. tres extender seguidos', () => {
         }),
         verifAgy(),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '1150', CICLO_TIMEOUT_AGY_MS: '2500' },
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '1600', CICLO_TIMEOUT_AGY_MS: '4400' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -1631,12 +1648,15 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
       type: 'user',
       message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
     });
+    // Cada turno revisado espera a que el supervisor haya empezado a revisarlo.
+    const revisadoR0 = path.join(envCl.raiz, 'revisado-r0.flag');
+    const revisadoR1 = path.join(envCl.raiz, 'revisado-r1.flag');
     const rCl = correr(envCl, {
       claude: [
         supContinuar(),
         // r0 impl (nueva sesion en carpetaRepo real)
         implClaude({
-          esperarMs: 1400,
+          esperarArchivo: revisadoR0,
           sesion: {
             id: 'ses-impl',
             carpetaRepo: true,
@@ -1644,7 +1664,10 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
           },
         }),
         // aviso r0 impl -> extender
-        pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'ok r0', evidencia: ['llamadas[0]'] }),
+        pasoSup(
+          { accion: 'extender', tipoCausa: 'ninguna', causa: 'ok r0', evidencia: ['llamadas[0]'] },
+          { avisarArchivo: revisadoR0 },
+        ),
         // r0 verif -> CAMBIOS
         verifClaude({
           salida: {
@@ -1668,7 +1691,7 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
         }),
         // r1 impl (continua ses-impl, agrega solo u1)
         implClaude({
-          esperarMs: 1400,
+          esperarArchivo: revisadoR1,
           sesion: {
             id: 'ses-impl',
             carpetaRepo: true,
@@ -1676,11 +1699,14 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
           },
         }),
         // aviso r1 impl -> extender
-        pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'ok r1', evidencia: ['llamadas[0]'] }),
+        pasoSup(
+          { accion: 'extender', tipoCausa: 'ninguna', causa: 'ok r1', evidencia: ['llamadas[0]'] },
+          { avisarArchivo: revisadoR1 },
+        ),
         // r1 verif -> APROBADO
         verifClaude(),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '6000', CICLO_TIMEOUT_AGY_MS: '30000' },
     });
     assert.equal(rCl.status, 0, rCl.stderr);
     assert.equal(rCl.resultado.estado, 'APROBADO');
@@ -1691,10 +1717,14 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
 
     // 2) Agy en r1 continuado: pasosAntes evita releer pasos de r0.
     const envAgy = crearEntorno(t, { supervisor: {} });
+    const revisadoAgy = path.join(envAgy.raiz, 'revisado-agy.flag');
     const rAgy = correr(envAgy, {
       claude: [
         supContinuar(),
-        pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'ok r1', evidencia: ['llamadas[0]'] }),
+        pasoSup(
+          { accion: 'extender', tipoCausa: 'ninguna', causa: 'ok r1', evidencia: ['llamadas[0]'] },
+          { avisarArchivo: revisadoAgy },
+        ),
       ],
       agy: [
         implAgy({
@@ -1720,7 +1750,7 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
           },
         }),
         implAgy({
-          esperarMs: 1400,
+          esperarArchivo: revisadoAgy,
           conversacionAgy: {
             id: 'conv-impl',
             pasos: [{ herramienta: 'run_command', argumentos: { CommandLine: 'echo agy-r1' } }],
@@ -1728,7 +1758,7 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
         }),
         verifAgy(),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '6000', CICLO_TIMEOUT_AGY_MS: '30000' },
     });
     assert.equal(rAgy.status, 0, rAgy.stderr);
     assert.equal(rAgy.resultado.estado, 'APROBADO');
@@ -1848,7 +1878,7 @@ describe('C11. fallas del supervisor en tiempo', () => {
     assert.match(r2.stderr, /supervisor: fallo en tiempo r0 implementador: no se pudo escribir avisos\.md:/);
   });
 
-  test('si el turno termina mientras ejecutarSupervisor esta corriendo, su decision o falla tardia se ignora', (t) => {
+  test('si el turno termina mientras ejecutarSupervisor esta corriendo, su decision tardia se ignora', (t) => {
     const env = crearEntorno(t, { supervisor: {} });
     const r = correr(env, {
       claude: [
@@ -2139,5 +2169,268 @@ describe('C9 conversacion del turno relanzado', () => {
       assert.equal(valorDe(r.agy[1].argv, '--conversation'), 'conv-descubierta');
       assert.equal(r.resultado.conversaciones.implementador, 'conv-descubierta');
     }
+  });
+});
+
+// ------------------------------------------------ correcciones del PR 74 (B6.3c)
+
+const flagExiste = async (ruta) => {
+  const tope = Date.now() + 15000;
+  while (!fs.existsSync(ruta) && Date.now() < tope) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return fs.existsSync(ruta);
+};
+
+describe('B6.3c sigueActivo en ejecutarProcesoConLimite', () => {
+  test('true con el proceso corriendo y false en cuanto el padre sale, aunque un nieto retenga stdout', async (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'activo-salida-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const salir = path.join(raiz, 'salir.flag');
+    const soltar = path.join(raiz, 'soltar.flag');
+    const codigoNieto = `const fs = require("node:fs"); setInterval(() => { if (fs.existsSync(${JSON.stringify(soltar)})) process.exit(0); }, 20); setTimeout(() => process.exit(0), 20000);`;
+    const codigoPadre = [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      `spawn(process.execPath, ['-e', ${JSON.stringify(codigoNieto)}], { detached: true, stdio: ['ignore', 1, 2], windowsHide: true }).unref();`,
+      `setInterval(() => { if (fs.existsSync(${JSON.stringify(salir)})) process.exit(0); }, 20);`,
+    ].join(' ');
+
+    let resuelto = false;
+    let activo = null;
+    const vistos = {};
+    const res = await ejecutarProcesoConLimite({
+      cmd: process.execPath,
+      args: ['-e', codigoPadre],
+      limiteMs: 30000,
+      vigia: {
+        avisoMs: 50,
+        alAviso: async ({ sigueActivo }) => {
+          activo = sigueActivo;
+          vistos.antes = sigueActivo();
+          fs.writeFileSync(salir, 'listo', 'utf8');
+          const tope = Date.now() + 10000;
+          while (sigueActivo() && Date.now() < tope) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          vistos.despues = sigueActivo();
+          vistos.sinClose = !resuelto;
+          fs.writeFileSync(soltar, 'listo', 'utf8');
+          return 'seguir';
+        },
+      },
+    }).then((r) => {
+      resuelto = true;
+      return r;
+    });
+    assert.deepEqual(vistos, { antes: true, despues: false, sinClose: true });
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.timedOut, false);
+    assert.equal(activo(), false);
+  });
+
+  test('false en cuanto vence el limite duro, antes de que llegue el exit', async () => {
+    const limiteMs = 1500;
+    let vistos = null;
+    const res = await ejecutarProcesoConLimite({
+      cmd: process.execPath,
+      args: ['-e', 'setTimeout(() => {}, 20000)'],
+      limiteMs,
+      vigia: {
+        avisoMs: 50,
+        alAviso: ({ sigueActivo }) =>
+          new Promise((resolve) => {
+            const antes = sigueActivo();
+            // Este temporizador vence despues que el del limite; con el bucle
+            // bloqueado, los dos corren seguidos, sin que entre el exit.
+            setTimeout(() => {
+              vistos = { antes, despues: sigueActivo() };
+              resolve('seguir');
+            }, limiteMs);
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, limiteMs + 100);
+          }),
+      },
+    });
+    assert.deepEqual(vistos, { antes: true, despues: false });
+    assert.equal(res.timedOut, true);
+  });
+
+  test('false despues de resolver, aunque el proceso no haya muerto ni llegado el exit', async (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'activo-resuelto-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const salir = path.join(raiz, 'salir.flag');
+    const fuera = path.join(raiz, 'fuera.flag');
+    const codigo = `const fs = require("node:fs"); setInterval(() => { if (fs.existsSync(${JSON.stringify(salir)})) { fs.writeFileSync(${JSON.stringify(fuera)}, "x"); process.exit(0); } }, 20); setTimeout(() => process.exit(0), 20000);`;
+
+    // Con el kill anulado (PATH sin taskkill en Windows, process.kill en Unix)
+    // el cierre forzado resuelve sin que el proceso haya salido.
+    const pathAntes = process.env.PATH;
+    const killAntes = process.kill;
+    const restaurar = () => {
+      process.env.PATH = pathAntes;
+      process.kill = killAntes;
+    };
+    t.after(restaurar);
+
+    let activo = null;
+    const res = await ejecutarProcesoConLimite({
+      cmd: process.execPath,
+      args: ['-e', codigo],
+      limiteMs: 30000,
+      vigia: {
+        avisoMs: 50,
+        alAviso: async ({ sigueActivo }) => {
+          activo = sigueActivo;
+          process.env.PATH = '';
+          process.kill = () => true;
+          return 'cortar';
+        },
+      },
+    });
+    restaurar();
+    const trasResolver = activo();
+    fs.writeFileSync(salir, 'listo', 'utf8');
+    assert.equal(await flagExiste(fuera), true, 'el proceso seguia vivo al resolver');
+    assert.equal(res.finMs, null);
+    assert.equal(res.cortado, true);
+    assert.equal(trasResolver, false);
+  });
+});
+
+describe('B6.3c revision de tiempo que llega con el proceso ya terminado', () => {
+  for (const [accion, tipoCausa] of [
+    ['relanzar', 'infraestructura'],
+    ['cancelar', 'contenido'],
+    ['extender', 'ninguna'],
+  ]) {
+    test(`${accion} tardio queda ignorado y no quita el relanzar de la negacion`, (t) => {
+      const env = crearEntorno(t, { supervisor: {} });
+      const revisando = path.join(env.raiz, 'revisando.flag');
+      const salio = path.join(env.raiz, 'agy-salio.flag');
+      const impl = implAgy({
+        esperarArchivo: revisando,
+        nietoRetieneSalida: { bandera: salio, ms: 3000 },
+      });
+      impl.salida.denied_actions = [{ display_name: 'rm x', action: 'command' }];
+
+      const r = correr(env, {
+        claude: [
+          supContinuar(),
+          pasoSup(
+            { accion, tipoCausa, causa: 'llega tarde', evidencia: ['diff.txt'] },
+            { avisarArchivo: revisando, esperarArchivo: salio },
+          ),
+          pasoSup({ accion: 'relanzar', tipoCausa: 'infraestructura', causa: 'nego', evidencia: ['foto.json'] }),
+        ],
+        agy: [impl, implAgy(), verifAgy()],
+        extraEnv: { CICLO_AVISO_TIEMPO_MS: '6000', CICLO_TIMEOUT_AGY_MS: '30000' },
+      });
+
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.resultado.estado, 'APROBADO');
+      assert.equal(fs.existsSync(salio), true, 'el nieto escribio su bandera: la carrera se ejercito');
+      assert.equal(r.agy.length, 3);
+      assert.ok(
+        valorDe(r.agy[1].argv, '-p').startsWith(
+          '[MODO EJECUTOR] agy nego una accion de tu turno anterior y el supervisor lo relanza: nego.',
+        ),
+      );
+      assert.equal(fs.existsSync(path.join(env.bloque, 'avisos.md')), false);
+
+      const llamadas = r.resultado.supervisor.llamadas.filter((l) => l.evento !== 'revision-previa');
+      assert.deepEqual(
+        llamadas.map((l) => [l.evento, l.accion, l.accionAplicada ?? null]),
+        [
+          ['tiempo', accion, 'ignorada'],
+          ['negacion', 'relanzar', null],
+        ],
+      );
+      assert.equal(typeof llamadas[0].segundos, 'number');
+      assert.equal(llamadas[0].consumo.turno, 'supervisor');
+
+      const negacion = validarFoto(path.join(env.bloque, 'supervisor', 'negacion-r0-implementador-1')).foto;
+      assert.equal(negacion.turno.extensiones, 0);
+      assert.equal(negacion.revisionAnterior, null);
+    });
+  }
+});
+
+describe('B6.3c limites exactos', () => {
+  test('un archivo creado en el mismo milisegundo que inicio es nuevo y en inicio - 1 no (agy y claude)', (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    const carpeta = path.join(env.raizClaude, 'projects', carpetaRepoClaude(env.repo));
+    fs.mkdirSync(carpeta, { recursive: true });
+    fs.writeFileSync(path.join(carpeta, 'limite.jsonl'), '{}\n', 'utf8');
+    fs.mkdirSync(env.raizAgy, { recursive: true });
+    fs.writeFileSync(path.join(env.raizAgy, 'limite.db'), 'x', 'utf8');
+
+    const inicio = 1700000000000;
+    let creado = inicio;
+    conFsReemplazado(t, 'statSync', (original) => (ruta, ...resto) => {
+      if (!String(ruta).includes('limite.')) return original(ruta, ...resto);
+      return { birthtimeMs: creado, ctimeMs: 0, mtimeMs: 0, isFile: () => true };
+    });
+
+    assert.equal(buscarConversacionAgyNueva(inicio, { raiz: env.raizAgy }).conversationId, 'limite');
+    assert.equal(buscarSesionClaudeNueva(inicio, env.repo, { raiz: env.raizClaude }).sessionId, 'limite');
+    creado = inicio - 1;
+    assert.equal(buscarConversacionAgyNueva(inicio, { raiz: env.raizAgy }).ok, false);
+    assert.equal(buscarSesionClaudeNueva(inicio, env.repo, { raiz: env.raizClaude }).ok, false);
+  });
+
+  test('diff.txt de 200000 caracteres queda entero y el de 200001 se corta a 200000 exactos', (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    const diffCon = (largo) => {
+      fs.writeFileSync(path.join(env.repo, 'src', 'base.js'), `// ${'z'.repeat(largo)}\n`, 'utf8');
+      const foto = armarFotoTiempo({
+        bloqueDir: env.bloque,
+        bloque: env.bloqueNombre,
+        repo: env.repo,
+        rol: 'implementador',
+        motor: 'agy',
+        modelo: 'm',
+        ronda: 0,
+        revision: 1,
+        minutosTranscurridos: 0,
+        timeoutMinutos: 60,
+        extensiones: 0,
+        prompt: 'P',
+        lecturaLlamadas: { disponible: true, llamadas: [] },
+      });
+      return fs.readFileSync(path.join(foto.fotoDir, 'diff.txt'), 'utf8');
+    };
+
+    const relleno = 1000 + 200000 - diffCon(1000).length;
+    const exacto = diffCon(relleno);
+    assert.equal(exacto.length, 200000);
+    assert.ok(exacto.endsWith('zzz\n'));
+    assert.equal(exacto.includes('[diff cortado]'), false);
+
+    const cortado = diffCon(relleno + 1);
+    assert.equal(cortado.length, 200000);
+    assert.ok(cortado.endsWith('\n[diff cortado]\n'));
+  });
+});
+
+describe('B6.3c nombre por defecto de la foto tiempo', () => {
+  test('armarFotoTiempo sin turno usa tiempo-r<ronda>-<rol>-<n>', (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    const res = armarFotoTiempo({
+      bloqueDir: env.bloque,
+      bloque: env.bloqueNombre,
+      repo: env.repo,
+      rol: 'verificador',
+      motor: 'agy',
+      modelo: 'm',
+      ronda: 2,
+      revision: 3,
+      minutosTranscurridos: 0,
+      timeoutMinutos: 60,
+      extensiones: 0,
+      prompt: 'P',
+      lecturaLlamadas: { disponible: true, llamadas: [] },
+    });
+    assert.equal(res.fotoDir, path.join(env.bloque, 'supervisor', 'tiempo-r2-verificador-3'));
+    assert.deepEqual(fs.readdirSync(path.join(env.bloque, 'supervisor')), ['tiempo-r2-verificador-3']);
   });
 });

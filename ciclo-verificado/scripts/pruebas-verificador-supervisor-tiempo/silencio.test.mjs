@@ -1,5 +1,4 @@
 // Pruebas del verificador B6.3a: un fallo al dejar el aviso no debe perderse en silencio.
-// Los dos casos marcados `todo` documentan hallazgos; no hacen fallar la suite.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -124,6 +123,7 @@ test(
     );
     const fallas = r.resultado?.supervisor?.fallas ?? [];
     const registrado = fallas.some((f) => f.evento === 'tiempo') || /supervisor: fallo en tiempo/.test(r.stderr);
-    assert.ok(r.resultado?.codigo === 'SUPERVISOR' || registrado, `codigo=${r.resultado?.codigo} fallas=${JSON.stringify(fallas)}`);
+    assert.equal(r.resultado?.codigo, 'SUPERVISOR', r.stderr);
+    assert.ok(registrado, `codigo=${r.resultado?.codigo} fallas=${JSON.stringify(fallas)}`);
   },
 );

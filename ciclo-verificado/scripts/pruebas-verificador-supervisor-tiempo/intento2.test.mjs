@@ -257,15 +257,18 @@ test('C6 claude: la foto del verificador no trae llamadas de la sesion del imple
     usage: { input_tokens: 1, output_tokens: 1 },
     ...extra,
   });
+  // Cada turno espera a que el supervisor haya empezado a revisarlo.
+  const revisadoImpl = path.join(env.raiz, 'revisado-impl.flag');
+  const revisadoVerif = path.join(env.raiz, 'revisado-verif.flag');
   const r = correr(env, {
     claude: [
       supContinuar(),
-      { escribir: { 'src/a.js': 'a\n' }, esperarMs: 1600, salida: salida('ses-impl'), sesion: { id: 'ses-impl', carpetaRepo: true, lineas: [tool('i1', 'echo impl')] } },
-      pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'ok', evidencia: ['llamadas[0]'] }),
-      { esperarMs: 1600, salida: salida('ses-verif', { structured_output: veredicto() }), sesion: { id: 'ses-verif', carpetaRepo: true, lineas: [tool('v1', 'echo verif')] } },
-      pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'ok', evidencia: ['llamadas[0]'] }),
+      { escribir: { 'src/a.js': 'a\n' }, esperarArchivo: revisadoImpl, salida: salida('ses-impl'), sesion: { id: 'ses-impl', carpetaRepo: true, lineas: [tool('i1', 'echo impl')] } },
+      pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'ok', evidencia: ['llamadas[0]'] }, { avisarArchivo: revisadoImpl }),
+      { esperarArchivo: revisadoVerif, salida: salida('ses-verif', { structured_output: veredicto() }), sesion: { id: 'ses-verif', carpetaRepo: true, lineas: [tool('v1', 'echo verif')] } },
+      pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'ok', evidencia: ['llamadas[0]'] }, { avisarArchivo: revisadoVerif }),
     ],
-    extraEnv: { CICLO_AVISO_TIEMPO_MS: '700', CICLO_TIMEOUT_AGY_MS: '6000' },
+    extraEnv: { CICLO_AVISO_TIEMPO_MS: '3000', CICLO_TIMEOUT_AGY_MS: '20000' },
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.resultado.estado, 'APROBADO');

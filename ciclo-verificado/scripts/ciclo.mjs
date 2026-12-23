@@ -826,7 +826,7 @@ export async function main() {
       }
     };
 
-    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase, estadoLogico }) => {
+    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase, turnoFoto, estadoLogico }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
       const esOpencode = motorCfg.motor === 'opencode';
@@ -949,7 +949,7 @@ export async function main() {
       const vigia = cfg.supervisor
         ? {
             avisoMs: resolverAvisoTiempoMs(cfg.timeoutMinutos),
-            alAviso: ({ stdout, combinada }) => {
+            alAviso: ({ stdout, combinada, sigueActivo }) => {
               const promesa = (async () => {
                 estadoLogico.revisiones += 1;
                 const n = estadoLogico.revisiones;
@@ -976,6 +976,7 @@ export async function main() {
                     modelo: motorCfg.modelo,
                     ronda,
                     revision: n,
+                    turno: turnoFoto,
                     minutosTranscurridos,
                     timeoutMinutos: cfg.timeoutMinutos,
                     extensiones: estadoLogico.extensiones,
@@ -1005,7 +1006,9 @@ export async function main() {
                 }
 
                 const { veredicto } = resSup;
-                if (turnoTerminado) {
+                // El proceso puede haber salido o vencido antes de que el turno
+                // se de por terminado: procesos descarta esa decision.
+                if (turnoTerminado || !sigueActivo()) {
                   registrarLlamadaSupervisor({
                     evento: 'tiempo',
                     ronda,
@@ -1390,6 +1393,7 @@ export async function main() {
               modelo: motorCfg.modelo,
               ronda,
               revision: nNeg,
+              turno: turnoFoto,
               minutosTranscurridos: infoTurno.minutosTranscurridos,
               timeoutMinutos: cfg.timeoutMinutos,
               extensiones: infoTurno.extensiones,
@@ -1568,6 +1572,7 @@ export async function main() {
         conversacionId,
         esVerificador,
         logBase,
+        turnoFoto: logBase,
         estadoLogico,
       });
       if (!res1.relanzar) return res1;
@@ -1589,6 +1594,7 @@ export async function main() {
         conversacionId: res1.relanzar.conversacionId,
         esVerificador,
         logBase: `${logBase}-relanzado`,
+        turnoFoto: logBase,
         estadoLogico,
       });
       if (res2.escalado) return res2;

@@ -387,7 +387,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
 | `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
-| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
+| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno, cada turno al 80 % de su tiempo, una negación de agy y un veredicto inválido, con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en

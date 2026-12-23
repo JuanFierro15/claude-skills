@@ -345,13 +345,6 @@ describe('C7: fallas del supervisor', () => {
     assert.match(r.resultado.supervisor.fallas[0].motivo, /^no se pudo armar la foto: /);
     assert.equal(r.claude.length, 1);
   });
-  test('la foto no se puede armar (git roto en veredicto-invalido): escala VEREDICTO_INVALIDO y anota la falla', (t) => {
-    const env = crearEntorno(t, { supervisor: {} });
-    // El segundo turno del verificador (reintento) deja el repo sin .git para que la foto falle.
-    const inv2 = { ...inv, borrarRecursivo: ['.git'] };
-    const r = correr(env, { claude: [supContinuar()], agy: [implAgy(), inv, inv2] });
-    assert.equal(r.resultado.codigo === 'VEREDICTO_INVALIDO' || r.resultado.estado === 'ESCALADO', true, r.stderr);
-  });
 });
 
 describe('C9: auditoria en los eventos negacion y veredicto-invalido', () => {

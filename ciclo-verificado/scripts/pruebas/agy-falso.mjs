@@ -65,6 +65,32 @@ async function lanzarProcesoDelPaso(paso) {
   fs.writeFileSync(cfg.archivoPid, String(hijo.pid), 'utf8');
 }
 
+// `nietoRetieneSalida: { bandera, ms }` deja un nieto con stdout y stderr
+// heredados: cuando este proceso sale, escribe `bandera` y retiene la salida
+// `ms` mas, asi el `close` del turno llega bastante despues del `exit`.
+function lanzarNietoDelPaso(paso) {
+  const cfg = paso.nietoRetieneSalida;
+  if (!cfg) return;
+  const codigo = [
+    "const fs = require('node:fs');",
+    'const padre = Number(process.argv[1]);',
+    'const revisar = setInterval(() => {',
+    '  try { process.kill(padre, 0); return; } catch {}',
+    '  clearInterval(revisar);',
+    "  fs.writeFileSync(process.argv[2], 'listo');",
+    '  setTimeout(() => process.exit(0), Number(process.argv[3]));',
+    '}, 20);',
+    // Tope por si el padre no sale: el nieto no queda suelto.
+    'setTimeout(() => process.exit(0), 30000);',
+  ].join('\n');
+  const nieto = spawn(process.execPath, ['-e', codigo, String(process.pid), cfg.bandera, String(cfg.ms)], {
+    detached: true,
+    stdio: ['ignore', 'inherit', 'inherit'],
+    windowsHide: true,
+  });
+  nieto.unref();
+}
+
 function encontrarCorteMultibyte(buf) {
   for (let i = 0; i < buf.length - 1; i += 1) {
     if (buf[i] >= 0xc0) {
@@ -268,6 +294,7 @@ async function main() {
   }
 
   await lanzarProcesoDelPaso(paso);
+  lanzarNietoDelPaso(paso);
 
   if (typeof paso.stderrParcial === 'string' && paso.stderrParcial.length > 0) {
     process.stderr.write(paso.stderrParcial);

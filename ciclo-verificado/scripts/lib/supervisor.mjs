@@ -375,8 +375,9 @@ function construirLlamadasYDetalle(detalleBase, lecturaLlamadas) {
 }
 
 /**
- * Arma la foto del evento `tiempo` en `<bloqueDir>/supervisor/tiempo-r<ronda>-<rol>-<revision>/`,
- * vaciandola antes si existia.
+ * Arma la foto del evento `tiempo` en `<bloqueDir>/supervisor/tiempo-<turno>-<revision>/`,
+ * vaciandola antes si existia. `turno` es el nombre del turno logico
+ * (`r<ronda>-<rol>` si no se indica).
  */
 export function armarFotoTiempo({
   bloqueDir,
@@ -386,6 +387,7 @@ export function armarFotoTiempo({
   motor,
   modelo,
   ronda,
+  turno = `r${ronda}-${rol}`,
   revision,
   minutosTranscurridos,
   timeoutMinutos,
@@ -396,7 +398,7 @@ export function armarFotoTiempo({
   statAnterior = null,
   lecturaLlamadas,
 }) {
-  const fotoDir = path.join(bloqueDir, 'supervisor', `tiempo-r${ronda}-${rol}-${revision}`);
+  const fotoDir = path.join(bloqueDir, 'supervisor', `tiempo-${turno}-${revision}`);
   fs.rmSync(fotoDir, { recursive: true, force: true });
   fs.mkdirSync(fotoDir, { recursive: true });
 
@@ -438,8 +440,9 @@ export function armarFotoTiempo({
 }
 
 /**
- * Arma la foto del evento `negacion` en `<bloqueDir>/supervisor/negacion-r<ronda>-<rol>-<revision>/`,
- * vaciandola antes si existia.
+ * Arma la foto del evento `negacion` en `<bloqueDir>/supervisor/negacion-<turno>-<revision>/`,
+ * vaciandola antes si existia. `turno` es el nombre del turno logico
+ * (`r<ronda>-<rol>` si no se indica).
  */
 export function armarFotoNegacion({
   bloqueDir,
@@ -449,6 +452,7 @@ export function armarFotoNegacion({
   motor,
   modelo,
   ronda,
+  turno = `r${ronda}-${rol}`,
   revision,
   minutosTranscurridos,
   timeoutMinutos,
@@ -460,7 +464,7 @@ export function armarFotoNegacion({
   lecturaLlamadas,
   ajustesAgy = null,
 }) {
-  const fotoDir = path.join(bloqueDir, 'supervisor', `negacion-r${ronda}-${rol}-${revision}`);
+  const fotoDir = path.join(bloqueDir, 'supervisor', `negacion-${turno}-${revision}`);
   fs.rmSync(fotoDir, { recursive: true, force: true });
   fs.mkdirSync(fotoDir, { recursive: true });
 
