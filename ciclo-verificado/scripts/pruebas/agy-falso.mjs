@@ -24,6 +24,25 @@ function esperarArchivo(ruta, timeoutMs) {
   });
 }
 
+// Como esperarArchivo, pero el hecho esperado es que el archivo contenga `texto`.
+function esperarTexto(ruta, texto, timeoutMs) {
+  const limite = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const revisar = () => {
+      if (fs.existsSync(ruta) && fs.readFileSync(ruta, 'utf8').includes(texto)) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() >= limite) {
+        resolve(false);
+        return;
+      }
+      setTimeout(revisar, 50);
+    };
+    revisar();
+  });
+}
+
 function codigoIntermediario() {
   return [
     "const { spawn } = require('node:child_process');",
@@ -326,6 +345,15 @@ async function main() {
     const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
     const llego = await esperarArchivo(paso.esperarArchivo2, timeoutMs);
     if (!llego) process.stderr.write(`agy-falso: no llego el archivo ${paso.esperarArchivo2}\n`);
+  }
+
+  // `esperarTexto: { archivo, texto }` retiene el turno hasta que otro proceso
+  // escriba `texto` en `archivo`.
+  if (paso.esperarTexto) {
+    const { archivo, texto } = paso.esperarTexto;
+    const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
+    const llego = await esperarTexto(archivo, texto, timeoutMs);
+    if (!llego) process.stderr.write(`agy-falso: no llego el texto ${texto} en ${archivo}\n`);
   }
 
   if (typeof paso.stderr === 'string' && paso.stderr.length > 0) {

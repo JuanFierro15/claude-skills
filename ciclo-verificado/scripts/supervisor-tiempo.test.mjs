@@ -1224,6 +1224,9 @@ describe('C7. tres extender seguidos', () => {
           esperarArchivo: bandera1,
           escribirDespues: { 'src/a.js': 'export const a = 2;\n' },
           esperarArchivo2: bandera3,
+          // El aviso de ext 3 se escribe al aplicar la tercera decision: salir
+          // antes la dejaria ignorada.
+          esperarTexto: { archivo: path.join(env.bloque, 'avisos.md'), texto: 'ext 3' },
         }),
         verifAgy(),
       ],
@@ -2432,5 +2435,69 @@ describe('B6.3c nombre por defecto de la foto tiempo', () => {
     });
     assert.equal(res.fotoDir, path.join(env.bloque, 'supervisor', 'tiempo-r2-verificador-3'));
     assert.deepEqual(fs.readdirSync(path.join(env.bloque, 'supervisor')), ['tiempo-r2-verificador-3']);
+  });
+});
+
+describe('B6.3c esperarTexto de agy-falso', () => {
+  const SALIDA = { status: 'SUCCESS' };
+
+  function carpeta(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-texto-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  }
+
+  function opcionesAgy(dir, nombre, paso) {
+    const escenario = path.join(dir, `${nombre}.escenario.json`);
+    fs.writeFileSync(escenario, JSON.stringify([{ ...paso, salida: SALIDA }]), 'utf8');
+    return {
+      cwd: dir,
+      encoding: 'utf8',
+      timeout: 10000,
+      windowsHide: true,
+      env: { ...process.env, AGY_FALSO_ESCENARIO: escenario, AGY_FALSO_RETRASO_MS: '' },
+    };
+  }
+
+  test('si el texto no llega, avisa por stderr, entrega la salida y sale con 0', (t) => {
+    const dir = carpeta(t);
+    const sinTexto = path.join(dir, 'sin-texto.md');
+    fs.writeFileSync(sinTexto, 'otra cosa\n', 'utf8');
+
+    for (const archivo of [path.join(dir, 'no-existe.md'), sinTexto]) {
+      const r = spawnSync(process.execPath, [AGY_FALSO], opcionesAgy(dir, path.basename(archivo), {
+        esperarTexto: { archivo, texto: 'ext 3' },
+        esperarArchivoTimeoutMs: 300,
+      }));
+      assert.equal(r.status, 0);
+      assert.equal(r.stdout, `${JSON.stringify(SALIDA)}\n`);
+      assert.equal(r.stderr, `agy-falso: no llego el texto ext 3 en ${archivo}\n`);
+    }
+  });
+
+  test('con un tope que no es un numero espera el texto, sin avisar', async (t) => {
+    const dir = carpeta(t);
+    const listo = path.join(dir, 'listo');
+    const archivo = path.join(dir, 'avisos.md');
+    const hijo = spawn(process.execPath, [AGY_FALSO], opcionesAgy(dir, 'tarde', {
+      avisarArchivo: listo,
+      esperarTexto: { archivo, texto: 'ext 3' },
+      esperarArchivoTimeoutMs: null,
+    }));
+    t.after(() => hijo.kill());
+    let stderr = '';
+    hijo.stderr.on('data', (parte) => { stderr += parte; });
+    hijo.stdout.resume();
+    const cierre = new Promise((resolve) => hijo.on('close', resolve));
+
+    // `listo` se escribe justo antes de la primera revision del texto.
+    const limite = Date.now() + 10000;
+    while (!fs.existsSync(listo) && Date.now() < limite) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    fs.writeFileSync(archivo, 'ext 3\n', 'utf8');
+
+    assert.equal(await cierre, 0);
+    assert.equal(stderr, '');
   });
 });
