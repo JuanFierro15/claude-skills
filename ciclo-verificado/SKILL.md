@@ -387,7 +387,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
 | `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
-| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno, cada turno al 80 % de su tiempo, una negación de agy y un veredicto inválido, con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
+| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno, cada turno al 80 % de su tiempo, una negación de agy y un veredicto inválido, y contesta las preguntas del implementador, con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en
@@ -436,6 +436,30 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 360 --etique
   `--dangerously-skip-permissions` sin que Juan lo autorice.
 - El script controla `HEAD` en cada turno; no hace falta anotarlo a mano.
 - Un ciclo interrumpido no se retoma: se relanza el bloque.
+
+### Preguntas durante el ciclo
+
+Con `supervisor`, el implementador puede terminar un turno con una pregunta
+(hasta 3 por ronda). La contesta el supervisor o, si la duda es del
+orquestador, el ciclo se detiene a esperarlo. Qué hace el orquestador:
+
+1. Vigilar con `Monitor` las líneas `AVISO supervisor:`; la de una pregunta
+   termina en `Responde en <ruta de respuesta-<n>.json>`.
+2. Leer `consulta-<n>.md` en la carpeta del bloque.
+3. Corregir lo que haga falta en `instruccion.md`, `criterios.md` o
+   `permitidos` **antes** de escribir la respuesta: el script los relee al
+   recibirla.
+4. Escribir `respuesta-<n>.json`:
+   `{ "tipo": "respuesta", "respuesta": "..." }`. Si hay que preguntarle a la
+   persona que aprobó el plan, primero `{ "tipo": "espera", "motivo": "..." }`,
+   que amplía el plazo de 30 min a 4 h, y después la respuesta en el mismo
+   archivo.
+
+El orquestador resuelve solo sus propios errores (una ruta mal escrita, un
+archivo que faltó en `permitidos` y que el plan ya pedía tocar). Le pregunta a
+esa persona lo que cambie lo aprobado, baje la exigencia de un criterio o
+necesite un permiso nuevo. Si nadie contesta a tiempo, el implementador sigue
+sin ese punto y queda en `avisos.md`.
 
 ## 4. Qué hace el script
 

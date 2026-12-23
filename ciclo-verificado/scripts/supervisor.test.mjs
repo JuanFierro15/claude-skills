@@ -11,6 +11,7 @@ import {
   ACCIONES_SUPERVISOR,
   EVENTOS_SUPERVISOR,
   TIPOS_CAUSA_SUPERVISOR,
+  armarFotoPregunta,
   ejecutarSupervisor,
   leerArgumentosSupervisar,
   validarFoto,
@@ -79,6 +80,10 @@ function veredictoValido(accion) {
       return { accion, tipoCausa: 'contenido', ...base };
     case 'avisar':
       return { accion, tipoCausa: 'orquestador', ...base };
+    case 'responder':
+      return { accion, tipoCausa: 'orquestador', ...base, respuesta: 'una respuesta' };
+    case 'consultar':
+      return { accion, tipoCausa: 'orquestador', ...base };
     default:
       return { accion, tipoCausa: 'infraestructura', ...base };
   }
@@ -90,9 +95,10 @@ const TABLA = {
   tiempo: ['extender', 'cancelar', 'relanzar', 'avisar'],
   negacion: ['relanzar', 'cancelar', 'avisar'],
   'veredicto-invalido': ['relanzar', 'avisar'],
+  pregunta: ['responder', 'consultar'],
 };
 
-const TODAS_LAS_ACCIONES = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar'];
+const TODAS_LAS_ACCIONES = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar'];
 
 function conEntorno(t, variables) {
   const previo = {};
@@ -496,6 +502,7 @@ test('C4: esquemas/supervisor.json es JSON valido, sin campos extra, y sus enum 
     'causa',
     'evidencia',
     'mensajeAgente',
+    'respuesta',
     'tipoCausa',
   ]);
   assert.equal(esquema.properties.evidencia.minItems, 1);
@@ -1272,4 +1279,225 @@ test('B6.1c C4: referencia/script.md documenta el effort de solo espacios, los v
   assert.match(seccion, /un `effort` presente que no es texto, está\s+vacío o solo tiene espacios/);
   assert.match(seccion, /de `--modelo` y de `--effort` es texto no vacío ni solo espacios/);
   assert.match(seccion, /el valor debe dar un entero/);
+});
+
+// ------------------------------------------- evento pregunta y su foto (B6.4a1)
+
+test('B6.4a1 C8: responder exige una respuesta con texto y acepta cualquier tipoCausa', () => {
+  const base = veredictoValido('responder');
+  for (const tipoCausa of ['infraestructura', 'agente', 'orquestador', 'contenido', 'ninguna']) {
+    const res = validarVeredictoSupervisor({ ...base, tipoCausa }, 'pregunta');
+    assert.equal(res.valido, true, `${tipoCausa}: ${res.motivo}`);
+  }
+  for (const respuesta of ['', '   ', '\n\t', 5, null, ['x']]) {
+    assert.deepEqual(validarVeredictoSupervisor({ ...base, respuesta }, 'pregunta'), {
+      valido: false,
+      motivo: 'veredicto invalido: respuesta debe ser texto no vacio',
+    });
+  }
+  const { respuesta: _quitada, ...sinRespuesta } = base;
+  assert.deepEqual(validarVeredictoSupervisor(sinRespuesta, 'pregunta'), {
+    valido: false,
+    motivo: 'veredicto invalido: responder exige respuesta',
+  });
+  assert.deepEqual(validarVeredictoSupervisor({ ...base, mensajeAgente: 'x' }, 'pregunta'), {
+    valido: false,
+    motivo: 'veredicto invalido: mensajeAgente solo va con relanzar y tipoCausa agente',
+  });
+});
+
+test('B6.4a1 C8: respuesta solo va con responder y consultar exige un tipoCausa distinto de ninguna', () => {
+  for (const [evento, acciones] of Object.entries(TABLA)) {
+    for (const accion of acciones.filter((nombre) => nombre !== 'responder')) {
+      const veredicto = { ...veredictoValido(accion), respuesta: 'una respuesta' };
+      assert.deepEqual(
+        validarVeredictoSupervisor(veredicto, evento),
+        { valido: false, motivo: 'veredicto invalido: respuesta solo va con responder' },
+        `${evento} + ${accion}`,
+      );
+    }
+  }
+  const consultar = veredictoValido('consultar');
+  assert.deepEqual(validarVeredictoSupervisor({ ...consultar, tipoCausa: 'ninguna' }, 'pregunta'), {
+    valido: false,
+    motivo: 'veredicto invalido: consultar exige un tipoCausa distinto de ninguna',
+  });
+  for (const tipoCausa of ['infraestructura', 'agente', 'orquestador', 'contenido']) {
+    assert.equal(validarVeredictoSupervisor({ ...consultar, tipoCausa }, 'pregunta').valido, true, tipoCausa);
+  }
+});
+
+test('B6.4a1 C8: con una foto de pregunta, el prompt ofrece responder y consultar y el veredicto llega', async (t) => {
+  const raiz = crearRaiz(t);
+  const veredicto = veredictoValido('responder');
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredicto) }]);
+  const fotoDir = conFoto(raiz, fotoBase('pregunta'));
+
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'm' });
+
+  assert.equal(res.ok, true, res.motivo);
+  assert.deepEqual(res.veredicto, veredicto);
+  const prompt = valorDe(leerLlamadas(escenario)[0].argv, '-p');
+  assert.ok(prompt.includes('de estas: responder, consultar.'));
+  for (const frase of ['- `pregunta`:', '`responder` cuando', '`consultar` cuando', '- `respuesta`:', 'aclaraciones.md']) {
+    assert.ok(prompt.includes(frase), frase);
+  }
+});
+
+test('B6.4a1 C10: ejecutarSupervisor devuelve permissionDenials, tambien cuando falla tras leer la salida', async (t) => {
+  const raiz = crearRaiz(t);
+  const negadas = [{ tool_name: 'Read', tool_use_id: 'u1' }];
+  const veredicto = veredictoValido('extender');
+  prepararMotor(t, raiz, [
+    { salida: salidaClaude(veredicto, { permission_denials: negadas }) },
+    { salida: salidaClaude(veredicto) },
+    { salida: salidaClaude(veredicto, { permission_denials: 'no es un arreglo' }) },
+    { salida: salidaClaude(veredicto, { permission_denials: negadas, is_error: true }) },
+    { salidaCruda: 'basura', codigoSalida: 1 },
+  ]);
+  const fotoDir = conFoto(raiz, fotoBase('tiempo'));
+  const correr = () => ejecutarSupervisor({ fotoDir, modelo: 'm' });
+
+  const con = await correr();
+  assert.equal(con.ok, true, con.motivo);
+  assert.deepEqual(con.permissionDenials, negadas);
+  assert.deepEqual((await correr()).permissionDenials, []);
+  assert.deepEqual((await correr()).permissionDenials, []);
+  const fallida = await correr();
+  assert.equal(fallida.ok, false);
+  assert.deepEqual(fallida.permissionDenials, negadas);
+  const sinSalida = await correr();
+  assert.equal(sinSalida.ok, false);
+  assert.deepEqual(sinSalida.permissionDenials, []);
+});
+
+function escenarioPregunta(t) {
+  const raiz = crearRaiz(t);
+  const repo = path.join(raiz, 'repo');
+  const bloqueDir = path.join(raiz, 'bloque');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(bloqueDir);
+  const git = spawnSync('git', ['-C', repo, 'init'], { windowsHide: true });
+  assert.equal(git.status, 0);
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n', 'utf8');
+  for (const args of [['add', '-A'], ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-m', 'inicial']]) {
+    assert.equal(spawnSync('git', ['-C', repo, ...args], { windowsHide: true }).status, 0, args.join(' '));
+  }
+  for (const nombre of ['ciclo.json', 'instruccion.md', 'criterios.md']) {
+    fs.writeFileSync(path.join(bloqueDir, nombre), `contenido de ${nombre}\n`, 'utf8');
+  }
+  const opciones = {
+    bloqueDir,
+    bloque: 'b-pregunta',
+    repo,
+    rol: 'implementador',
+    motor: 'agy',
+    modelo: 'm',
+    ronda: 0,
+    revision: 1,
+    minutosTranscurridos: 4.8,
+    timeoutMinutos: 60,
+    extensiones: 1,
+    pregunta: 'Cual manda?',
+    prompt: 'Prompt original',
+    lecturaLlamadas: { disponible: true, llamadas: [] },
+  };
+  return { bloqueDir, opciones };
+}
+
+test('B6.4a1 C9: armarFotoPregunta deja los archivos de la tarea en una foto que validarFoto acepta', (t) => {
+  const { bloqueDir, opciones } = escenarioPregunta(t);
+  const esperada = path.join(bloqueDir, 'supervisor', 'pregunta-r0-implementador-1');
+  fs.mkdirSync(esperada, { recursive: true });
+  fs.writeFileSync(path.join(esperada, 'sobra.txt'), 'x', 'utf8');
+  // En la ronda 0 no se copia ningun hallazgos, aunque existan.
+  fs.writeFileSync(path.join(bloqueDir, 'hallazgos-r0.md'), 'h0\n', 'utf8');
+  fs.writeFileSync(path.join(bloqueDir, 'hallazgos-r1.md'), 'h1\n', 'utf8');
+
+  const res = armarFotoPregunta(opciones);
+
+  assert.equal(res.fotoDir, esperada);
+  assert.deepEqual(fs.readdirSync(esperada).sort(), [
+    'ciclo.json',
+    'criterios.md',
+    'diff.txt',
+    'foto.json',
+    'instruccion.md',
+    'log-cola.txt',
+  ]);
+  for (const nombre of ['ciclo.json', 'instruccion.md', 'criterios.md']) {
+    assert.equal(fs.readFileSync(path.join(esperada, nombre), 'utf8'), `contenido de ${nombre}\n`);
+  }
+  assert.equal(fs.readFileSync(path.join(esperada, 'log-cola.txt'), 'utf8'), '');
+  const val = validarFoto(esperada);
+  assert.equal(val.ok, true, val.motivo);
+  assert.deepEqual(val.foto, res.foto);
+  assert.deepEqual(val.foto, {
+    version: 1,
+    evento: 'pregunta',
+    bloque: 'b-pregunta',
+    turno: {
+      rol: 'implementador',
+      motor: 'agy',
+      modelo: 'm',
+      ronda: 0,
+      minutosTranscurridos: 4,
+      timeoutMinutos: 60,
+      extensiones: 1,
+    },
+    llamadas: [],
+    revisionAnterior: null,
+    detalleEvento:
+      'El implementador termino su turno con esta pregunta:\nCual manda?\n\nPrompt con que se lanzo el turno: Prompt original',
+  });
+});
+
+test('B6.4a1 C9: armarFotoPregunta suma aclaraciones, hallazgos de la ronda y permisos, sin pisar la foto anterior', (t) => {
+  const { bloqueDir, opciones } = escenarioPregunta(t);
+  fs.writeFileSync(path.join(bloqueDir, 'aclaraciones.md'), 'aclarado\n', 'utf8');
+  fs.writeFileSync(path.join(bloqueDir, 'hallazgos-r1.md'), 'h1\n', 'utf8');
+  fs.writeFileSync(path.join(bloqueDir, 'hallazgos-r2.md'), 'h2\n', 'utf8');
+  const ajustes = { permissions: { allow: ['command(git status)'] } };
+  const llamadas = Array.from({ length: 35 }, (_, i) => ({ herramienta: 'bash', detalle: `cmd-${i}` }));
+
+  const primera = armarFotoPregunta({
+    ...opciones,
+    ronda: 1,
+    ajustesAgy: ajustes,
+    salidaParcial: 'linea 1\nlinea 2\n',
+    minutosTranscurridos: -3,
+    lecturaLlamadas: { disponible: false, motivo: 'sin db', llamadas },
+  });
+  const segunda = armarFotoPregunta({ ...opciones, ronda: 1, revision: 2 });
+
+  assert.equal(primera.fotoDir, path.join(bloqueDir, 'supervisor', 'pregunta-r1-implementador-1'));
+  assert.equal(segunda.fotoDir, path.join(bloqueDir, 'supervisor', 'pregunta-r1-implementador-2'));
+  assert.deepEqual(fs.readdirSync(primera.fotoDir).sort(), [
+    'aclaraciones.md',
+    'agy-settings.json',
+    'ciclo.json',
+    'criterios.md',
+    'diff.txt',
+    'foto.json',
+    'hallazgos-r1.md',
+    'instruccion.md',
+    'log-cola.txt',
+  ]);
+  assert.equal(fs.readFileSync(path.join(primera.fotoDir, 'aclaraciones.md'), 'utf8'), 'aclarado\n');
+  assert.equal(fs.readFileSync(path.join(primera.fotoDir, 'hallazgos-r1.md'), 'utf8'), 'h1\n');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(primera.fotoDir, 'agy-settings.json'), 'utf8')), ajustes);
+  assert.equal(fs.readFileSync(path.join(primera.fotoDir, 'log-cola.txt'), 'utf8'), 'linea 1\nlinea 2');
+  assert.equal(primera.foto.turno.minutosTranscurridos, 0);
+  assert.equal(primera.foto.llamadas.length, 30);
+  assert.ok(primera.foto.detalleEvento.endsWith('\n\nLlamadas no disponibles: sin db'));
+  assert.equal(validarFoto(primera.fotoDir).ok, true);
+  assert.equal(validarFoto(segunda.fotoDir).ok, true);
+});
+
+test('B6.4a1 C9: armarFotoPregunta usa el turno logico que se le pasa y no exige el hallazgos de la ronda', (t) => {
+  const { bloqueDir, opciones } = escenarioPregunta(t);
+  const res = armarFotoPregunta({ ...opciones, ronda: 2, turno: 'r2-implementador-relanzado' });
+  assert.equal(res.fotoDir, path.join(bloqueDir, 'supervisor', 'pregunta-r2-implementador-relanzado-1'));
+  assert.equal(fs.existsSync(path.join(res.fotoDir, 'hallazgos-r2.md')), false);
+  assert.equal(validarFoto(res.fotoDir).ok, true);
 });

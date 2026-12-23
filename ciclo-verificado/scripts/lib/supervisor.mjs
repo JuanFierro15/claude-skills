@@ -18,9 +18,9 @@ export const RUTA_PLANTILLA_SUPERVISOR = path.join(RAIZ_SKILL, 'plantillas', 'su
 
 export const RUTA_ESQUEMA_SUPERVISOR = path.join(RAIZ_SKILL, 'esquemas', 'supervisor.json');
 
-export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido'];
+export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido', 'pregunta'];
 
-export const ACCIONES_SUPERVISOR = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar'];
+export const ACCIONES_SUPERVISOR = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar'];
 
 export const TIPOS_CAUSA_SUPERVISOR = ['infraestructura', 'agente', 'orquestador', 'contenido', 'ninguna'];
 
@@ -29,6 +29,7 @@ export const ACCIONES_POR_EVENTO = {
   tiempo: ['extender', 'cancelar', 'relanzar', 'avisar'],
   negacion: ['relanzar', 'cancelar', 'avisar'],
   'veredicto-invalido': ['relanzar', 'avisar'],
+  pregunta: ['responder', 'consultar'],
 };
 
 export const HERRAMIENTAS_SUPERVISOR = 'Read,Glob,Grep';
@@ -42,7 +43,7 @@ const CAMPOS_TURNO_TEXTO = ['motor', 'modelo'];
 
 const CAMPOS_TURNO_ENTERO = ['ronda', 'minutosTranscurridos', 'timeoutMinutos', 'extensiones'];
 
-const CAMPOS_VEREDICTO = ['accion', 'tipoCausa', 'causa', 'evidencia', 'mensajeAgente'];
+const CAMPOS_VEREDICTO = ['accion', 'tipoCausa', 'causa', 'evidencia', 'mensajeAgente', 'respuesta'];
 
 const MARCADORES_PLANTILLA = ['{{EVENTO}}', '{{FOTO}}', '{{ACCIONES}}'];
 
@@ -208,6 +209,15 @@ export function validarVeredictoSupervisor(veredicto, evento) {
   if (!exigeMensaje && tieneMensaje) {
     return veredictoInvalido('mensajeAgente solo va con relanzar y tipoCausa agente');
   }
+  const tieneRespuesta = Object.hasOwn(veredicto, 'respuesta');
+  if (tieneRespuesta && (!esTexto(veredicto.respuesta) || veredicto.respuesta.trim().length === 0)) {
+    return veredictoInvalido('respuesta debe ser texto no vacio');
+  }
+  if (accion === 'responder' && !tieneRespuesta) return veredictoInvalido('responder exige respuesta');
+  if (accion !== 'responder' && tieneRespuesta) return veredictoInvalido('respuesta solo va con responder');
+  if (accion === 'consultar' && tipoCausa === 'ninguna') {
+    return veredictoInvalido('consultar exige un tipoCausa distinto de ninguna');
+  }
   return { valido: true, veredicto };
 }
 
@@ -238,8 +248,9 @@ function etiquetaRol(rol) {
     : `${rol.motor}:${rol.modelo}`;
 }
 
-export function promptPrimerTurnoImplementador(rutaInstruccion, motor) {
-  const base = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+export function promptPrimerTurnoImplementador(rutaInstruccion, motor, textoPreguntar = null) {
+  const encargo = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+  const base = textoPreguntar ? `${encargo}\n\n${textoPreguntar}` : encargo;
   return motor === 'opencode' ? `${base}\n\n${TEXTO_TERMINAL_OPENCODE}` : base;
 }
 
@@ -564,6 +575,77 @@ export function armarFotoVeredictoInvalido({
 }
 
 /**
+ * Arma la foto del evento `pregunta` en `<bloqueDir>/supervisor/pregunta-<turno>-<revision>/`,
+ * vaciandola antes si existia. `turno` es el nombre del turno logico
+ * (`r<ronda>-<rol>` si no se indica).
+ */
+export function armarFotoPregunta({
+  bloqueDir,
+  bloque,
+  repo,
+  rol,
+  motor,
+  modelo,
+  ronda,
+  turno = `r${ronda}-${rol}`,
+  revision,
+  minutosTranscurridos,
+  timeoutMinutos,
+  extensiones,
+  pregunta,
+  prompt,
+  salidaParcial = '',
+  lecturaLlamadas,
+  ajustesAgy = null,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', `pregunta-${turno}-${revision}`);
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  escribirDiffYLogCola({ fotoDir, repo, salidaParcial });
+  for (const nombre of ['ciclo.json', 'instruccion.md', 'criterios.md']) {
+    fs.copyFileSync(path.join(bloqueDir, nombre), path.join(fotoDir, nombre));
+  }
+  const opcionales = ['aclaraciones.md'];
+  if (ronda > 0) opcionales.push(`hallazgos-r${ronda}.md`);
+  for (const nombre of opcionales) {
+    const origen = path.join(bloqueDir, nombre);
+    if (fs.existsSync(origen)) fs.copyFileSync(origen, path.join(fotoDir, nombre));
+  }
+  if (ajustesAgy) {
+    fs.writeFileSync(path.join(fotoDir, 'agy-settings.json'), `${JSON.stringify(ajustesAgy, null, 2)}\n`, 'utf8');
+  }
+
+  const detalleBase = [
+    'El implementador termino su turno con esta pregunta:',
+    pregunta,
+    '',
+    `Prompt con que se lanzo el turno: ${prompt}`,
+  ].join('\n');
+  const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
+
+  const foto = {
+    version: 1,
+    evento: 'pregunta',
+    bloque,
+    turno: {
+      rol,
+      motor,
+      modelo,
+      ronda,
+      minutosTranscurridos: Math.max(0, Math.floor(minutosTranscurridos)),
+      timeoutMinutos,
+      extensiones,
+    },
+    llamadas,
+    revisionAnterior: null,
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  return { fotoDir, foto };
+}
+
+/**
  * Agrega una entrada al final de `<bloqueDir>/avisos.md`, creandolo si no existe.
  */
 export function agregarAvisoMd({
@@ -688,7 +770,8 @@ async function supervisarFoto(opciones) {
         costosPorSesion: new Map(),
       })
     : null;
-  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos, sessionId });
+  const permissionDenials = Array.isArray(crudo?.permission_denials) ? crudo.permission_denials : [];
+  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos, sessionId, permissionDenials });
 
   if (proc.exitCode !== 0) return fallo(`claude salio con codigo ${proc.exitCode}`);
   if (!crudo) return fallo('la salida del supervisor no es JSON');
@@ -698,7 +781,7 @@ async function supervisarFoto(opciones) {
   }
   const validacion = validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
   if (!validacion.valido) return fallo(validacion.motivo);
-  return { ok: true, veredicto: validacion.veredicto, consumo, segundos, sessionId };
+  return { ok: true, veredicto: validacion.veredicto, consumo, segundos, sessionId, permissionDenials };
 }
 
 // Lee `--modelo`, `--effort` y `--timeout` de `args`; devuelve null si falta

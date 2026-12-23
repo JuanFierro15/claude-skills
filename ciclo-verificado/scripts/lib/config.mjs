@@ -207,7 +207,12 @@ function parsearSupervisor(valor) {
   return { ok: true, supervisor: { modelo, effort } };
 }
 
-export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
+/**
+ * Lee y valida el bloque. Con `vigente` (la configuracion en uso, en una
+ * recarga), `verificacion.md` conserva su `comandoPrueba` y sus
+ * `pruebasVerificador`.
+ */
+export function validarYLeerConfiguracion(bloqueDir, bloqueNombre, vigente = null) {
   const archivos = ['ciclo.json', 'instruccion.md', 'criterios.md'];
   for (const nombre of archivos) {
     const ruta = path.join(bloqueDir, nombre);
@@ -385,14 +390,15 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
   const rutaInstruccion = path.join(bloqueDir, 'instruccion.md');
   const plantilla = fs.readFileSync(RUTA_PLANTILLA_VERIFICADOR, 'utf8');
   let verificacionMd;
+  const fijos = vigente ?? { pruebasVerificador, comandoPrueba: cfg.comandoPrueba };
   try {
     verificacionMd = generarVerificacionMd({
       plantilla,
       bloque: bloqueNombre,
       rutaInstruccion,
-      pruebasVerificador,
+      pruebasVerificador: fijos.pruebasVerificador,
       permitidos: cfg.permitidos,
-      comandoPrueba: cfg.comandoPrueba,
+      comandoPrueba: fijos.comandoPrueba,
       criteriosContenido,
       salidas: path.join(bloqueDir, 'salidas').replace(/\\/g, '/'),
     });
@@ -424,6 +430,51 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre) {
       criteriosIds: ids,
       criteriosTextos: extraerTextoCriterios(criteriosContenido),
       verificacionMd,
+      instruccionTexto: instruccionCruda,
+      criteriosContenido,
     },
   };
+}
+
+// Lo unico que una recarga cambia en la configuracion en uso.
+const CAMPOS_RECARGABLES = [
+  'permitidos',
+  'criteriosIds',
+  'criteriosTextos',
+  'verificacionMd',
+  'ajustesAgy',
+  'instruccionTexto',
+  'criteriosContenido',
+];
+
+/**
+ * Vuelve a leer el encargo del bloque y lo aplica a `cfg`. Devuelve
+ * `{ ok: true, cambios, criteriosCambiados }` o, sin tocar `cfg`,
+ * `{ ok: false, motivo }`. El par, `repo`, `comandoPrueba`,
+ * `pruebasVerificador` y los limites no se recargan.
+ */
+export function recargarEncargo(cfg, bloqueDir, bloqueNombre) {
+  let leida;
+  try {
+    leida = validarYLeerConfiguracion(bloqueDir, bloqueNombre, cfg);
+  } catch (err) {
+    // Un archivo del bloque que existe pero no se puede leer (abierto en exclusiva por otro programa).
+    return { ok: false, motivo: `configuracion: no se pudo leer el encargo: ${err.message}` };
+  }
+  if (!leida.ok) return { ok: false, motivo: leida.motivo };
+  const nueva = leida.config;
+  const distinto = (campo) => JSON.stringify(cfg[campo]) !== JSON.stringify(nueva[campo]);
+  const cambios = [
+    ['instruccion.md', 'instruccionTexto'],
+    ['criterios.md', 'criteriosContenido'],
+    ['permitidos', 'permitidos'],
+    ['permisos de agy', 'ajustesAgy'],
+  ]
+    .filter(([, campo]) => distinto(campo))
+    .map(([nombre]) => nombre);
+  const criteriosCambiados = nueva.criteriosIds.filter(
+    (id) => cfg.criteriosTextos.get(id) !== nueva.criteriosTextos.get(id),
+  );
+  for (const campo of CAMPOS_RECARGABLES) cfg[campo] = nueva[campo];
+  return { ok: true, cambios, criteriosCambiados };
 }
