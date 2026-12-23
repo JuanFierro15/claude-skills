@@ -286,6 +286,25 @@ export function resolverLimiteMs(nombreEnv, minutos) {
   return Math.min(minutos * 60 * 1000, 2147483647);
 }
 
+/**
+ * Milisegundos del primer aviso del supervisor (80 % de `timeoutMinutos`).
+ */
+export function msAvisoTiempo(timeoutMinutos) {
+  return Math.floor(timeoutMinutos * 60000 * 0.8);
+}
+
+/**
+ * Resuelve los milisegundos del aviso de tiempo: `CICLO_AVISO_TIEMPO_MS` si es
+ * un numero finito mayor que 0, o `msAvisoTiempo(timeoutMinutos)`.
+ */
+export function resolverAvisoTiempoMs(timeoutMinutos, valor = process.env.CICLO_AVISO_TIEMPO_MS) {
+  const ms = Number(valor);
+  if (Number.isFinite(ms) && ms > 0) {
+    return Math.min(Math.max(1, Math.floor(ms)), 2147483647);
+  }
+  return Math.min(msAvisoTiempo(timeoutMinutos), 2147483647);
+}
+
 export function matarArbolPid(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (process.platform === 'win32') {
@@ -724,22 +743,31 @@ export function iniciarObservadorProcesos(pollMs) {
   return { ok: true, vistos, finalizar, detener, motivo };
 }
 
-export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs, env }) {
+export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limiteMs, env, vigia }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let combinada = '';
     let settled = false;
     let timedOut = false;
+    let cortado = false;
     let timer = null;
+    let avisoTimer = null;
     let forceTimer = null;
     let finMs = null;
+
+    const conVigia = Boolean(
+      vigia && typeof vigia.alAviso === 'function' && Number.isFinite(vigia.avisoMs) && vigia.avisoMs > 0,
+    );
+    const avisoMs = conVigia ? Math.min(Math.max(1, Math.floor(vigia.avisoMs)), 2147483647) : 0;
+    const campoCortado = conVigia ? { cortado: false } : {};
 
     const finalizar = (resultado) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
-      if (forceTimer) clearTimeout(forceTimer);
+      clearTimeout(timer);
+      clearTimeout(avisoTimer);
+      clearTimeout(forceTimer);
       resolve(resultado);
     };
 
@@ -758,32 +786,90 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
         combinada: '',
         pid: null,
         finMs: null,
+        ...campoCortado,
       });
       return;
     }
 
+    const inicioMs = Date.now();
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
 
-    timer = setTimeout(() => {
-      timedOut = true;
+    const terminarPorCorte = () => {
+      cortado = true;
+      clearTimeout(timer);
       matarArbolProceso(child);
       forceTimer = setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
         finalizar({
           spawnError: null,
-          timedOut: true,
+          timedOut: false,
           exitCode: null,
           stdout,
           stderr,
           combinada,
           pid: child.pid ?? null,
           finMs,
+          cortado: true,
         });
       }, 500);
       forceTimer.unref();
-    }, limiteMs);
+    };
+
+    const programarLimiteDuro = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        clearTimeout(avisoTimer);
+        matarArbolProceso(child);
+        forceTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finalizar({
+            spawnError: null,
+            timedOut: true,
+            exitCode: null,
+            stdout,
+            stderr,
+            combinada,
+            pid: child.pid ?? null,
+            finMs,
+            ...campoCortado,
+          });
+        }, 500);
+        forceTimer.unref();
+      }, limiteMs);
+    };
+
+    const programarAviso = () => {
+      avisoTimer = setTimeout(async () => {
+        let decision;
+        try {
+          decision = await vigia.alAviso({
+            stdout,
+            stderr,
+            combinada,
+            transcurridoMs: Date.now() - inicioMs,
+            // Misma regla que descarta la decision mas abajo: quien responde
+            // tarde puede saberlo antes de anotar nada.
+            sigueActivo: () => !settled && !timedOut && finMs === null,
+          });
+        } catch {
+          decision = 'seguir';
+        }
+        if (settled || timedOut || finMs !== null) return;
+        if (decision === 'extender') {
+          programarLimiteDuro();
+          programarAviso();
+        } else if (decision === 'cortar') {
+          terminarPorCorte();
+        }
+      }, avisoMs);
+    };
+
+    programarLimiteDuro();
+    if (conVigia) programarAviso();
 
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
@@ -804,6 +890,7 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
         combinada,
         pid: child.pid ?? null,
         finMs,
+        ...campoCortado,
       });
     });
 
@@ -812,18 +899,20 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
     // que se libero el PID de la raiz.
     child.on('exit', () => {
       if (finMs === null) finMs = Date.now();
+      clearTimeout(avisoTimer);
     });
 
     child.on('close', (code) => {
       finalizar({
         spawnError: null,
         timedOut,
-        exitCode: timedOut ? null : (code ?? 1),
+        exitCode: timedOut || cortado ? null : (code ?? 1),
         stdout,
         stderr,
         combinada,
         pid: child.pid ?? null,
         finMs,
+        ...(conVigia ? { cortado } : {}),
       });
     });
   });

@@ -163,6 +163,13 @@ async function main() {
 
   await lanzarProcesoDelPaso(paso);
 
+  if (typeof paso.stderrParcial === 'string' && paso.stderrParcial.length > 0) {
+    process.stderr.write(paso.stderrParcial);
+  }
+  if (typeof paso.stdoutParcial === 'string' && paso.stdoutParcial.length > 0) {
+    process.stdout.write(paso.stdoutParcial);
+  }
+
   if (typeof paso.avisarArchivo === 'string' && paso.avisarArchivo.length > 0) {
     fs.mkdirSync(path.dirname(paso.avisarArchivo), { recursive: true });
     fs.writeFileSync(paso.avisarArchivo, 'listo', 'utf8');

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje } from './lib/comun.mjs';
 import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, ejecutarGit, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
 import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
-import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
+import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverAvisoTiempoMs, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 import { etiquetasPar, leerRutaPermisosAgy, validarYLeerConfiguracion } from './lib/config.mjs';
@@ -13,24 +13,50 @@ import { revisarRutasMotores } from './lib/revision-previa.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
-import { mostrarSupervisor, armarFotoRevisionPrevia, ejecutarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
+import { agregarAvisoMd, armarFotoNegacion, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, llamadasDesdeEventos, mostrarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
 import { elegirLogsMovibles, moverLogsRaiz } from './lib/salidas.mjs';
-import { contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, rutaSesionClaude } from './lib/sesion-claude.mjs';
-import { contarPasosAgy, eventosDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
+import { buscarSesionClaudeNueva, carpetaRepoClaude, contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, leerLlamadasTurnoClaude, llamadasDesdeSesionClaude, rutaSesionClaude } from './lib/sesion-claude.mjs';
+import { buscarConversacionAgyNueva, contarPasosAgy, eventosDesdeConversacionAgy, leerLlamadasTurnoAgy, llamadasDesdeConversacionAgy, rutaConversacionAgy } from './lib/sesion-agy.mjs';
 
 export { TEXTO_TERMINAL_OPENCODE } from './lib/comun.mjs';
 export { parsearPorcelain, coincideGlob, coincideAlgunGlob, estaEnCarpeta, diferenciaInstantaneas } from './lib/archivos.mjs';
 export { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
-export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos, starttimeDeStat, tickMsDeClkTck, bootMsDesdeUptime, inicioMsDesdeTicks, scriptObservadorUnix } from './lib/procesos.mjs';
+export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos, starttimeDeStat, tickMsDeClkTck, bootMsDesdeUptime, inicioMsDesdeTicks, scriptObservadorUnix, msAvisoTiempo, resolverAvisoTiempoMs } from './lib/procesos.mjs';
 export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVeredicto, generarHallazgosMd, generarVerificacionMd, extraerIdsCriterios, extraerTextoCriterios, generarReverificacionMd } from './lib/veredicto.mjs';
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';
 export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './lib/presupuesto-gemini.mjs';
 export { auditarAccesosOpencode, leerSegmentos } from './lib/auditoria.mjs';
-export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude } from './lib/sesion-claude.mjs';
-export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy } from './lib/sesion-agy.mjs';
-export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, armarFotoRevisionPrevia, ejecutarSupervisor, leerArgumentosSupervisar, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude, carpetaRepoClaude, buscarSesionClaudeNueva, llamadasDesdeSesionClaude, leerLlamadasTurnoClaude } from './lib/sesion-claude.mjs';
+export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy, buscarConversacionAgyNueva, llamadasDesdeConversacionAgy, leerLlamadasTurnoAgy } from './lib/sesion-agy.mjs';
+export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoNegacion, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+
+export function leerLlamadasTurno({
+  motor,
+  repo,
+  conversacionId = null,
+  pasosAntes = 0,
+  lineasAntes = 0,
+  inicioTurnoMs = 0,
+  stdoutParcial = '',
+  raizAgy,
+  raizClaude,
+}) {
+  if (motor === 'opencode') {
+    const eventos = parsearEventosOpencode(stdoutParcial);
+    const resumen = resumirEventosOpencode(eventos);
+    return {
+      disponible: true,
+      llamadas: llamadasDesdeEventos(eventos),
+      conversacionId: resumen.sessionID ?? conversacionId ?? null,
+    };
+  }
+  if (motor === 'agy') {
+    return leerLlamadasTurnoAgy({ conversacionId, pasosAntes, inicioTurnoMs, raiz: raizAgy });
+  }
+  return leerLlamadasTurnoClaude({ repo, conversacionId, lineasAntes, inicioTurnoMs, raiz: raizClaude });
+}
 
 // Herramientas que la auditoria traduce (lib/sesion-claude.mjs). Sin Task no hay
 // subagentes, cuyas llamadas no se auditan.
@@ -129,6 +155,7 @@ export async function main() {
       pruebaFinal: null,
       conversaciones: { implementador: null, verificador: null },
       duracionSegundos: 0,
+      horaInicio: new Date(inicioMs).toISOString(),
       consumo: [],
       cuotaGemini: { inicio: null, fin: null },
       modelos: null,
@@ -208,6 +235,8 @@ export async function main() {
     pruebaFinal: estadoCiclo.pruebaFinal,
     conversaciones: { ...estadoCiclo.conversaciones },
     duracionSegundos: Math.round((Date.now() - inicioMs) / 1000),
+    horaInicio: new Date(inicioMs).toISOString(),
+    ...(estado === 'ESCALADO' ? { horaEscalado: new Date().toISOString() } : {}),
     consumo: estadoCiclo.consumo,
     cuotaGemini: { inicio: estadoCiclo.cuotaInicio, fin: estadoCiclo.cuotaFin },
     modelos: estadoCiclo.modelos,
@@ -291,6 +320,8 @@ export async function main() {
       effort: cfg.supervisor.effort,
       llamadas: [],
       fallas: [],
+      accesosFuera: [],
+      sinAuditar: [],
     };
   }
   usaAgy = cfg.implementador.motor === 'agy' || cfg.verificador.motor === 'agy';
@@ -403,6 +434,114 @@ export async function main() {
     const rutaVerificacion = path.join(bloqueDir, 'verificacion.md');
     const rutaAjustesAgy = path.join(logsDir, 'agy-settings.json');
 
+    const auditarSesionSupervisor = ({ fotoDir, resSup }) => {
+      const nombreFoto = path.basename(fotoDir);
+      let motivoSinAuditar = null;
+      try {
+        const sessionId = typeof resSup?.sessionId === 'string' ? resSup.sessionId : '';
+        if (sessionId.length === 0) {
+          motivoSinAuditar = 'la salida no trae session_id';
+        } else {
+          const ruta = rutaSesionClaude(sessionId);
+          if (ruta === null) {
+            motivoSinAuditar = 'no se encontro el historial de la sesion';
+          } else {
+            const lectura = eventosDesdeSesionClaude(leerLineasSesion(ruta, 0), {
+              repo: fotoDir,
+              permissionDenials: [],
+            });
+            if (!lectura.disponible) {
+              motivoSinAuditar = lectura.motivo;
+            } else {
+              const accesos = auditarAccesosOpencode(lectura.eventos, {
+                repo: fotoDir,
+                bloqueDir: fotoDir,
+                temporales: [],
+              });
+              const fuera = accesos.filter((acceso) => acceso.clase === 'fuera');
+              for (const acceso of fuera) {
+                const { clase, ...resto } = acceso;
+                estadoCiclo.supervisor.accesosFuera.push({ foto: nombreFoto, ...resto });
+              }
+              if (fuera.length > 0) {
+                log(`supervisor: auditoria ${nombreFoto}: accesos fuera ${fuera.length}`);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        motivoSinAuditar = `error al leer el historial: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      if (motivoSinAuditar !== null) {
+        estadoCiclo.supervisor.sinAuditar.push({ foto: nombreFoto, motivo: motivoSinAuditar });
+      }
+    };
+
+    const registrarFallaSupervisor = (evento, ronda, rol, motivo, segundos = 0, consumo = null) => {
+      log(`supervisor: fallo en ${evento} r${ronda} ${rol}: ${motivo}`);
+      estadoCiclo.supervisor.fallas.push({
+        evento,
+        turno: `r${ronda}-${rol}`,
+        motivo,
+        segundos,
+        ...(consumo ? { consumo } : {}),
+      });
+    };
+
+    const registrarLlamadaSupervisor = ({
+      evento,
+      ronda,
+      rol,
+      veredicto,
+      accionAplicada,
+      segundos,
+      consumo,
+    }) => {
+      estadoCiclo.supervisor.llamadas.push({
+        evento,
+        turno: `r${ronda}-${rol}`,
+        accion: veredicto.accion,
+        ...(accionAplicada !== veredicto.accion ? { accionAplicada } : {}),
+        tipoCausa: veredicto.tipoCausa,
+        causa: veredicto.causa,
+        evidencia: veredicto.evidencia,
+        segundos,
+        consumo,
+      });
+    };
+
+    const escribirAvisoSupervisor = ({
+      hora,
+      evento,
+      accionAplicada,
+      ronda,
+      rol,
+      motor,
+      modelo,
+      minutosTranscurridos,
+      extensiones,
+      veredicto,
+      nota = null,
+    }) => {
+      agregarAvisoMd({
+        bloqueDir,
+        hora,
+        evento,
+        accionAplicada,
+        ronda,
+        rol,
+        motor,
+        modelo,
+        minutosTranscurridos,
+        extensiones,
+        tipoCausa: veredicto.tipoCausa,
+        causa: veredicto.causa,
+        evidencia: veredicto.evidencia,
+        nota,
+      });
+      process.stderr.write(`AVISO supervisor: ${evento} r${ronda} ${rol} (${accionAplicada}): ${veredicto.causa}\n`);
+    };
+
     if (cfg.supervisor) {
       // Una foto que no se puede armar es una falla del supervisor: se anota y el ciclo sigue.
       const promptImplementadorFoto = promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor);
@@ -430,6 +569,7 @@ export async function main() {
         effort: cfg.supervisor.effort,
         env: process.env,
       });
+      if (fotoDir) auditarSesionSupervisor({ fotoDir, resSup });
       if (!resSup.ok) {
         log(`supervisor: fallo en revision-previa: ${resSup.motivo}`);
         estadoCiclo.supervisor.fallas.push({
@@ -686,7 +826,7 @@ export async function main() {
       }
     };
 
-    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
+    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase, turnoFoto, estadoLogico }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
       const esOpencode = motorCfg.motor === 'opencode';
@@ -781,7 +921,7 @@ export async function main() {
           '--output-format',
           'json',
           '--print-timeout',
-          `${cfg.timeoutMinutos}m`,
+          cfg.supervisor ? '0s' : `${cfg.timeoutMinutos}m`,
         ];
         if (conversacionId) args.push('--conversation', conversacionId);
         if (esVerificador) args.push('--json-schema', RUTA_ESQUEMA_VEREDICTO);
@@ -803,6 +943,177 @@ export async function main() {
       }
 
       const inicioTurno = Date.now();
+      let decisionCorte = null;
+      let turnoTerminado = false;
+      let promesaAvisoEnCurso = null;
+      const vigia = cfg.supervisor
+        ? {
+            avisoMs: resolverAvisoTiempoMs(cfg.timeoutMinutos),
+            alAviso: ({ stdout, combinada, sigueActivo }) => {
+              const promesa = (async () => {
+                estadoLogico.revisiones += 1;
+                const n = estadoLogico.revisiones;
+                const minutosTranscurridos = Math.max(0, Math.floor((Date.now() - estadoLogico.inicioMs) / 60000));
+
+                let lecturaLlamadas;
+                let fotoRes;
+                try {
+                  lecturaLlamadas = leerLlamadasTurno({
+                    motor: motorCfg.motor,
+                    repo: cfg.repo,
+                    conversacionId: conversacionId ?? null,
+                    pasosAntes,
+                    lineasAntes,
+                    inicioTurnoMs: inicioTurno,
+                    stdoutParcial: stdout,
+                  });
+                  fotoRes = armarFotoTiempo({
+                    bloqueDir,
+                    bloque: bloqueNombre,
+                    repo: cfg.repo,
+                    rol,
+                    motor: motorCfg.motor,
+                    modelo: motorCfg.modelo,
+                    ronda,
+                    revision: n,
+                    turno: turnoFoto,
+                    minutosTranscurridos,
+                    timeoutMinutos: cfg.timeoutMinutos,
+                    extensiones: estadoLogico.extensiones,
+                    prompt: promptTurno,
+                    salidaParcial: combinada,
+                    revisionAnterior: estadoLogico.revisionAnterior,
+                    statAnterior: estadoLogico.statAnterior,
+                    lecturaLlamadas,
+                  });
+                } catch (err) {
+                  const mensaje = err instanceof Error ? err.message : String(err);
+                  registrarFallaSupervisor('tiempo', ronda, rol, `no se pudo armar la foto: ${mensaje}`);
+                  return 'seguir';
+                }
+
+                const resSup = await ejecutarSupervisor({
+                  fotoDir: fotoRes.fotoDir,
+                  modelo: cfg.supervisor.modelo,
+                  effort: cfg.supervisor.effort,
+                  env: process.env,
+                });
+                auditarSesionSupervisor({ fotoDir: fotoRes.fotoDir, resSup });
+
+                if (!resSup.ok) {
+                  registrarFallaSupervisor('tiempo', ronda, rol, resSup.motivo, resSup.segundos ?? 0, resSup.consumo);
+                  return 'seguir';
+                }
+
+                const { veredicto } = resSup;
+                // El proceso puede haber salido o vencido antes de que el turno
+                // se de por terminado: procesos descarta esa decision.
+                if (turnoTerminado || !sigueActivo()) {
+                  registrarLlamadaSupervisor({
+                    evento: 'tiempo',
+                    ronda,
+                    rol,
+                    veredicto,
+                    accionAplicada: 'ignorada',
+                    segundos: resSup.segundos,
+                    consumo: resSup.consumo,
+                  });
+                  return 'seguir';
+                }
+
+                const hora = new Date().toISOString();
+                let accionAplicada = veredicto.accion;
+                let nota = null;
+                if (veredicto.accion === 'relanzar' && estadoLogico.relanzoUnaVez) {
+                  accionAplicada = 'avisar';
+                  nota = 'relanzar convertido en avisar: ya se relanzo una vez';
+                }
+
+                const extensionesAviso =
+                  accionAplicada === 'extender' ? estadoLogico.extensiones + 1 : estadoLogico.extensiones;
+                const dejaAviso =
+                  (accionAplicada === 'extender' && extensionesAviso >= 2) ||
+                  accionAplicada === 'avisar' ||
+                  accionAplicada === 'cancelar';
+                if (dejaAviso) {
+                  try {
+                    escribirAvisoSupervisor({
+                      hora,
+                      evento: 'tiempo',
+                      accionAplicada,
+                      ronda,
+                      rol,
+                      motor: motorCfg.motor,
+                      modelo: motorCfg.modelo,
+                      minutosTranscurridos,
+                      extensiones: extensionesAviso,
+                      veredicto,
+                      nota,
+                    });
+                  } catch (err) {
+                    const mensaje = err instanceof Error ? err.message : String(err);
+                    registrarFallaSupervisor(
+                      'tiempo',
+                      ronda,
+                      rol,
+                      `no se pudo escribir avisos.md: ${mensaje}`,
+                      resSup.segundos ?? 0,
+                      resSup.consumo,
+                    );
+                    // Un fallo al escribir el aviso no pierde un cancelar.
+                    if (accionAplicada === 'cancelar') {
+                      decisionCorte = { tipo: 'cancelar', causa: veredicto.causa };
+                      return 'cortar';
+                    }
+                    return 'seguir';
+                  }
+                }
+
+                registrarLlamadaSupervisor({
+                  evento: 'tiempo',
+                  ronda,
+                  rol,
+                  veredicto,
+                  accionAplicada,
+                  segundos: resSup.segundos,
+                  consumo: resSup.consumo,
+                });
+
+                estadoLogico.revisionAnterior = { hora, accion: accionAplicada, causa: veredicto.causa };
+                estadoLogico.statAnterior = fotoRes.statActual;
+
+                if (accionAplicada === 'extender') {
+                  estadoLogico.extensiones = extensionesAviso;
+                  if (extensionesAviso < 2) {
+                    log(`supervisor: tiempo r${ronda} ${rol} -> extender (${veredicto.causa})`);
+                  }
+                  return 'extender';
+                }
+
+                if (accionAplicada === 'avisar') {
+                  return 'seguir';
+                }
+
+                if (accionAplicada === 'cancelar') {
+                  decisionCorte = { tipo: 'cancelar', causa: veredicto.causa };
+                  return 'cortar';
+                }
+
+                estadoLogico.relanzoUnaVez = true;
+                decisionCorte = {
+                  tipo: 'relanzar',
+                  causa: veredicto.causa,
+                  mensajeAgente: veredicto.mensajeAgente ?? null,
+                  conversacionDescubierta: lecturaLlamadas.conversacionId ?? null,
+                };
+                return 'cortar';
+              })();
+              promesaAvisoEnCurso = promesa;
+              return promesa;
+            },
+          }
+        : undefined;
+
       const observador = iniciarObservadorProcesos(resolverPollProcesosMs());
       let proc;
       try {
@@ -812,8 +1123,10 @@ export async function main() {
           cwd: cfg.repo,
           timeoutMinutos: cfg.timeoutMinutos,
           env: envTurno,
+          vigia,
         });
       } finally {
+        turnoTerminado = true;
         // La raiz ya termino: a partir de aqui su PID puede reutilizarse y no
         // debe enlazar procesos que nazcan despues. `finMs` es la hora del
         // evento `exit`; `close` puede llegar mucho mas tarde.
@@ -825,6 +1138,7 @@ export async function main() {
           hastaMs,
           turno: logBase,
         });
+        if (promesaAvisoEnCurso) await promesaAvisoEnCurso;
       }
 
       if (proc.spawnError) {
@@ -960,7 +1274,7 @@ export async function main() {
         return { escalado: { codigo: 'AGY_NO_DISPONIBLE', motivo } };
       }
 
-      if (!esVerificador && status !== 'SUCCESS') {
+      if (!esVerificador && !proc.cortado && status !== 'SUCCESS') {
         log(`r${ronda} ${rol}: termino con status=${status ?? 'sin-json'} (codigo ${proc.exitCode}), continuando a controles`);
       }
 
@@ -1036,19 +1350,171 @@ export async function main() {
         }
       }
 
+      const idSalidaTurno =
+        typeof salidaJson?.conversation_id === 'string' && salidaJson.conversation_id.length > 0
+          ? salidaJson.conversation_id
+          : null;
+      const infoTurno = {
+        promptTurno,
+        stdout: proc.stdout,
+        combinada: proc.combinada,
+        conversacionId: idSalidaTurno ?? conversacionId ?? null,
+        pasosAntes: idSalidaTurno && idSalidaTurno !== conversacionId ? 0 : pasosAntes,
+        lineasAntes: idSalidaTurno && idSalidaTurno !== conversacionId ? 0 : lineasAntes,
+        inicioTurno,
+        minutosTranscurridos: Math.max(0, Math.floor((Date.now() - estadoLogico.inicioMs) / 60000)),
+        extensiones: estadoLogico.extensiones,
+      };
+
       if (motorCfg.motor === 'agy' && negadas.length > 0) {
-        const motivo = `acciones negadas por agy en el turno del ${rol} (r${ronda}): ${resumenAccionesNegadas(negadas)}`;
-        log(`ESCALADO PERMISO_NEGADO: ${motivo}`);
-        return { escalado: { codigo: 'PERMISO_NEGADO', motivo } };
+        const motivoNegacion = `acciones negadas por agy en el turno del ${rol} (r${ronda}): ${resumenAccionesNegadas(negadas)}`;
+        if (!proc.cortado && cfg.supervisor) {
+          estadoLogico.negaciones += 1;
+          const nNeg = estadoLogico.negaciones;
+          let lecturaLlamadas;
+          let fotoRes = null;
+          let falloFoto = null;
+          try {
+            lecturaLlamadas = leerLlamadasTurno({
+              motor: motorCfg.motor,
+              repo: cfg.repo,
+              conversacionId: infoTurno.conversacionId,
+              pasosAntes: infoTurno.pasosAntes,
+              lineasAntes: infoTurno.lineasAntes,
+              inicioTurnoMs: infoTurno.inicioTurno,
+              stdoutParcial: infoTurno.stdout,
+            });
+            fotoRes = armarFotoNegacion({
+              bloqueDir,
+              bloque: bloqueNombre,
+              repo: cfg.repo,
+              rol,
+              motor: motorCfg.motor,
+              modelo: motorCfg.modelo,
+              ronda,
+              revision: nNeg,
+              turno: turnoFoto,
+              minutosTranscurridos: infoTurno.minutosTranscurridos,
+              timeoutMinutos: cfg.timeoutMinutos,
+              extensiones: infoTurno.extensiones,
+              motivoNegacion,
+              prompt: infoTurno.promptTurno,
+              salidaParcial: infoTurno.combinada,
+              revisionAnterior: estadoLogico.revisionAnterior,
+              lecturaLlamadas,
+              ajustesAgy: cfg.ajustesAgy,
+            });
+          } catch (err) {
+            const mensaje = err instanceof Error ? err.message : String(err);
+            falloFoto = { ok: false, motivo: `no se pudo armar la foto: ${mensaje}`, segundos: 0 };
+          }
+
+          const resSup = falloFoto ?? await ejecutarSupervisor({
+            fotoDir: fotoRes.fotoDir,
+            modelo: cfg.supervisor.modelo,
+            effort: cfg.supervisor.effort,
+            env: process.env,
+          });
+          if (fotoRes) auditarSesionSupervisor({ fotoDir: fotoRes.fotoDir, resSup });
+
+          if (!resSup.ok) {
+            registrarFallaSupervisor('negacion', ronda, rol, resSup.motivo, resSup.segundos ?? 0, resSup.consumo);
+            log(`ESCALADO PERMISO_NEGADO: ${motivoNegacion}`);
+            return { escalado: { codigo: 'PERMISO_NEGADO', motivo: motivoNegacion } };
+          }
+
+          const { veredicto } = resSup;
+          const hora = new Date().toISOString();
+          let accionAplicada = veredicto.accion;
+          let nota = null;
+          if (veredicto.accion === 'relanzar' && estadoLogico.relanzoUnaVez) {
+            accionAplicada = 'avisar';
+            nota = 'relanzar convertido en avisar: ya se relanzo una vez';
+          }
+
+          if (accionAplicada === 'avisar' || accionAplicada === 'cancelar') {
+            try {
+              escribirAvisoSupervisor({
+                hora,
+                evento: 'negacion',
+                accionAplicada,
+                ronda,
+                rol,
+                motor: motorCfg.motor,
+                modelo: motorCfg.modelo,
+                minutosTranscurridos: infoTurno.minutosTranscurridos,
+                extensiones: infoTurno.extensiones,
+                veredicto,
+                nota,
+              });
+            } catch (err) {
+              const mensaje = err instanceof Error ? err.message : String(err);
+              registrarFallaSupervisor(
+                'negacion',
+                ronda,
+                rol,
+                `no se pudo escribir avisos.md: ${mensaje}`,
+                resSup.segundos ?? 0,
+                resSup.consumo,
+              );
+              if (accionAplicada === 'cancelar') {
+                const motivo = `supervisor: ${veredicto.causa}`;
+                log(`ESCALADO SUPERVISOR: ${motivo}`);
+                return { escalado: { codigo: 'SUPERVISOR', motivo } };
+              }
+              log(`ESCALADO PERMISO_NEGADO: ${motivoNegacion}`);
+              return { escalado: { codigo: 'PERMISO_NEGADO', motivo: motivoNegacion } };
+            }
+          }
+
+          registrarLlamadaSupervisor({
+            evento: 'negacion',
+            ronda,
+            rol,
+            veredicto,
+            accionAplicada,
+            segundos: resSup.segundos,
+            consumo: resSup.consumo,
+          });
+          estadoLogico.revisionAnterior = { hora, accion: accionAplicada, causa: veredicto.causa };
+          estadoLogico.statAnterior = fotoRes.statActual;
+
+          if (accionAplicada === 'cancelar') {
+            const motivo = `supervisor: ${veredicto.causa}`;
+            log(`ESCALADO SUPERVISOR: ${motivo}`);
+            return { escalado: { codigo: 'SUPERVISOR', motivo } };
+          }
+
+          if (accionAplicada === 'avisar') {
+            log(`ESCALADO PERMISO_NEGADO: ${motivoNegacion}`);
+            return { escalado: { codigo: 'PERMISO_NEGADO', motivo: motivoNegacion } };
+          }
+
+          estadoLogico.relanzoUnaVez = true;
+          const convRelanzar = lecturaLlamadas.conversacionId ?? null;
+          estadoCiclo.conversaciones[rol] = convRelanzar;
+          return {
+            relanzar: {
+              evento: 'negacion',
+              causa: veredicto.causa,
+              mensajeAgente: veredicto.mensajeAgente ?? null,
+              conversacionId: convRelanzar,
+            },
+            cambios,
+          };
+        }
+
+        log(`ESCALADO PERMISO_NEGADO: ${motivoNegacion}`);
+        return { escalado: { codigo: 'PERMISO_NEGADO', motivo: motivoNegacion } };
       }
 
       // Un turno que se cae sin salida y sin tocar el arbol es un motor que no
       // arranco de verdad; escalar aqui evita seguir al siguiente turno con la
-      // causa perdida.
+      // causa perdida. Si fue cortado por el supervisor, sigue a la decision de corte.
       const sinSalidaTurno = esOpencode
         ? eventosOpencode.length === 0
         : salidaCrudo === null;
-      if (proc.exitCode !== 0 && sinSalidaTurno && cambios.length === 0) {
+      if (!proc.cortado && proc.exitCode !== 0 && sinSalidaTurno && cambios.length === 0) {
         const codigoNoDisponible = esClaude
           ? 'CLAUDE_NO_DISPONIBLE'
           : esOpencode
@@ -1061,8 +1527,79 @@ export async function main() {
         return { escalado: { codigo: codigoNoDisponible, motivo } };
       }
 
+      if (proc.cortado) {
+        if (decisionCorte.tipo === 'cancelar') {
+          const motivo = `supervisor: ${decisionCorte.causa}`;
+          log(`ESCALADO SUPERVISOR: ${motivo}`);
+          return { escalado: { codigo: 'SUPERVISOR', motivo } };
+        }
+        const convRelanzar =
+          (typeof salidaJson?.conversation_id === 'string' && salidaJson.conversation_id.length > 0
+            ? salidaJson.conversation_id
+            : null) ?? decisionCorte.conversacionDescubierta;
+        if (convRelanzar) {
+          estadoCiclo.conversaciones[rol] = convRelanzar;
+        }
+        return {
+          relanzar: {
+            evento: 'tiempo',
+            causa: decisionCorte.causa,
+            mensajeAgente: decisionCorte.mensajeAgente,
+            conversacionId: convRelanzar,
+          },
+          cambios,
+        };
+      }
+
       log(`r${ronda} ${rol}: fin (${cambios.length} archivos cambiados)`);
-      return { escalado: null, salidaJson, cambios };
+      return { escalado: null, salidaJson, cambios, infoTurno };
+    };
+
+    const correrTurnoLogico = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
+      const estadoLogico = {
+        inicioMs: Date.now(),
+        revisiones: 0,
+        negaciones: 0,
+        extensiones: 0,
+        relanzoUnaVez: false,
+        revisionAnterior: null,
+        statAnterior: null,
+      };
+      const res1 = await correrTurno({
+        rol,
+        ronda,
+        prompt,
+        conversacionId,
+        esVerificador,
+        logBase,
+        turnoFoto: logBase,
+        estadoLogico,
+      });
+      if (!res1.relanzar) return res1;
+
+      const encabezado =
+        res1.relanzar.evento === 'negacion'
+          ? `[MODO EJECUTOR] agy nego una accion de tu turno anterior y el supervisor lo relanza: ${res1.relanzar.causa}.`
+          : `[MODO EJECUTOR] El supervisor corto tu turno anterior y lo relanza: ${res1.relanzar.causa}.`;
+      const partes = [encabezado];
+      if (res1.relanzar.mensajeAgente) partes.push(res1.relanzar.mensajeAgente);
+      partes.push(prompt);
+      const promptRelanzado = partes.join('\n\n');
+
+      log(`r${ronda} ${rol}: relanzando turno (${res1.relanzar.causa})`);
+      const res2 = await correrTurno({
+        rol,
+        ronda,
+        prompt: promptRelanzado,
+        conversacionId: res1.relanzar.conversacionId,
+        esVerificador,
+        logBase: `${logBase}-relanzado`,
+        turnoFoto: logBase,
+        estadoLogico,
+      });
+      if (res2.escalado) return res2;
+      const cambiosUnidos = [...new Set([...(res1.cambios ?? []), ...(res2.cambios ?? [])])].sort();
+      return { ...res2, cambios: cambiosUnidos };
     };
 
     let verificacionEscrita = false;
@@ -1086,7 +1623,7 @@ export async function main() {
         promptImpl = `[MODO EJECUTOR] El verificador encontro fallas en tu entrega. Lee el archivo ${rutaHallazgosActual} (UTF-8) y corrige solo lo que dice. Termina con tu reporte corto.`;
       }
 
-      const resImpl = await correrTurno({
+      const resImpl = await correrTurnoLogico({
         rol: 'implementador',
         ronda: k,
         prompt: promptImpl,
@@ -1151,7 +1688,7 @@ export async function main() {
           ? validarVeredicto(salida, cfg.criteriosIds)
           : validarVeredictoParcial(salida, idsARevisar, cfg.criteriosIds);
 
-      const resVerif = await correrTurno({
+      const resVerif = await correrTurnoLogico({
         rol: 'verificador',
         ronda: k,
         prompt: promptVerif,
@@ -1176,7 +1713,7 @@ export async function main() {
           ? `[MODO EJECUTOR] Tu respuesta anterior no tiene un veredicto valido: ${validacionVer.motivo}. Responde de nuevo con el formato pedido, ${pedido}.`
           : promptVerif;
 
-        const resReintento = await correrTurno({
+        const resReintento = await correrTurnoLogico({
           rol: 'verificador',
           ronda: k,
           prompt: promptReintento,
@@ -1191,10 +1728,151 @@ export async function main() {
 
         validacionVer = validarSalida(resReintento.salidaJson);
         if (!validacionVer.valido) {
-          const motivo = `el verificador no devolvio un veredicto valido: ${validacionVer.motivo}`;
-          log(`ESCALADO VEREDICTO_INVALIDO: ${motivo}`);
-          await finalizar('ESCALADO', 'VEREDICTO_INVALIDO', motivo, 1);
-          return;
+          const motivoBase = `el verificador no devolvio un veredicto valido: ${validacionVer.motivo}`;
+          if (!cfg.supervisor) {
+            log(`ESCALADO VEREDICTO_INVALIDO: ${motivoBase}`);
+            await finalizar('ESCALADO', 'VEREDICTO_INVALIDO', motivoBase, 1);
+            return;
+          }
+
+          const info = resReintento.infoTurno;
+          let fotoRes = null;
+          let falloFoto = null;
+          try {
+            const lecturaLlamadas = leerLlamadasTurno({
+              motor: cfg.verificador.motor,
+              repo: cfg.repo,
+              conversacionId: info.conversacionId,
+              pasosAntes: info.pasosAntes,
+              lineasAntes: info.lineasAntes,
+              inicioTurnoMs: info.inicioTurno,
+              stdoutParcial: info.stdout,
+            });
+            fotoRes = armarFotoVeredictoInvalido({
+              bloqueDir,
+              bloque: bloqueNombre,
+              repo: cfg.repo,
+              motor: cfg.verificador.motor,
+              modelo: cfg.verificador.modelo,
+              ronda: k,
+              minutosTranscurridos: info.minutosTranscurridos,
+              timeoutMinutos: cfg.timeoutMinutos,
+              extensiones: info.extensiones,
+              motivo: validacionVer.motivo,
+              prompt: info.promptTurno,
+              salidaParcial: info.combinada,
+              stdoutTurno: info.stdout,
+              lecturaLlamadas,
+            });
+          } catch (err) {
+            const mensaje = err instanceof Error ? err.message : String(err);
+            falloFoto = { ok: false, motivo: `no se pudo armar la foto: ${mensaje}`, segundos: 0 };
+          }
+
+          const resSup = falloFoto ?? await ejecutarSupervisor({
+            fotoDir: fotoRes.fotoDir,
+            modelo: cfg.supervisor.modelo,
+            effort: cfg.supervisor.effort,
+            env: process.env,
+          });
+          if (fotoRes) auditarSesionSupervisor({ fotoDir: fotoRes.fotoDir, resSup });
+
+          if (!resSup.ok) {
+            registrarFallaSupervisor(
+              'veredicto-invalido',
+              k,
+              'verificador',
+              resSup.motivo,
+              resSup.segundos ?? 0,
+              resSup.consumo,
+            );
+            log(`ESCALADO VEREDICTO_INVALIDO: ${motivoBase}`);
+            await finalizar('ESCALADO', 'VEREDICTO_INVALIDO', motivoBase, 1);
+            return;
+          }
+
+          const { veredicto } = resSup;
+          const hora = new Date().toISOString();
+          if (veredicto.accion === 'avisar') {
+            try {
+              escribirAvisoSupervisor({
+                hora,
+                evento: 'veredicto-invalido',
+                accionAplicada: 'avisar',
+                ronda: k,
+                rol: 'verificador',
+                motor: cfg.verificador.motor,
+                modelo: cfg.verificador.modelo,
+                minutosTranscurridos: info.minutosTranscurridos,
+                extensiones: info.extensiones,
+                veredicto,
+              });
+            } catch (err) {
+              const mensaje = err instanceof Error ? err.message : String(err);
+              registrarFallaSupervisor(
+                'veredicto-invalido',
+                k,
+                'verificador',
+                `no se pudo escribir avisos.md: ${mensaje}`,
+                resSup.segundos ?? 0,
+                resSup.consumo,
+              );
+              log(`ESCALADO VEREDICTO_INVALIDO: ${motivoBase}`);
+              await finalizar('ESCALADO', 'VEREDICTO_INVALIDO', motivoBase, 1);
+              return;
+            }
+
+            registrarLlamadaSupervisor({
+              evento: 'veredicto-invalido',
+              ronda: k,
+              rol: 'verificador',
+              veredicto,
+              accionAplicada: 'avisar',
+              segundos: resSup.segundos,
+              consumo: resSup.consumo,
+            });
+            log(`ESCALADO VEREDICTO_INVALIDO: ${motivoBase}`);
+            await finalizar('ESCALADO', 'VEREDICTO_INVALIDO', motivoBase, 1);
+            return;
+          }
+
+          registrarLlamadaSupervisor({
+            evento: 'veredicto-invalido',
+            ronda: k,
+            rol: 'verificador',
+            veredicto,
+            accionAplicada: 'relanzar',
+            segundos: resSup.segundos,
+            consumo: resSup.consumo,
+          });
+
+          const convSup = estadoCiclo.conversaciones.verificador;
+          const partesSup = [`[MODO EJECUTOR] El supervisor pide de nuevo tu veredicto: ${veredicto.causa}.`];
+          if (veredicto.mensajeAgente) partesSup.push(veredicto.mensajeAgente);
+          partesSup.push(convSup ? promptReintento : promptVerif);
+          const promptSup = partesSup.join('\n\n');
+
+          log(`r${k} verificador: pidiendo veredicto tras supervisor (${veredicto.causa})`);
+          const resSupVerif = await correrTurnoLogico({
+            rol: 'verificador',
+            ronda: k,
+            prompt: promptSup,
+            conversacionId: convSup,
+            esVerificador: true,
+            logBase: `r${k}-verificador-supervisor`,
+          });
+          if (resSupVerif.escalado) {
+            await finalizar('ESCALADO', resSupVerif.escalado.codigo, resSupVerif.escalado.motivo, 1);
+            return;
+          }
+
+          validacionVer = validarSalida(resSupVerif.salidaJson);
+          if (!validacionVer.valido) {
+            const motivoTras = `el verificador no devolvio un veredicto valido: ${validacionVer.motivo} (tambien tras el pedido del supervisor)`;
+            log(`ESCALADO VEREDICTO_INVALIDO: ${motivoTras}`);
+            await finalizar('ESCALADO', 'VEREDICTO_INVALIDO', motivoTras, 1);
+            return;
+          }
         }
       }
 

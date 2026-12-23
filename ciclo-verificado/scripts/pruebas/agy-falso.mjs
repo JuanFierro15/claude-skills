@@ -24,6 +24,25 @@ function esperarArchivo(ruta, timeoutMs) {
   });
 }
 
+// Como esperarArchivo, pero el hecho esperado es que el archivo contenga `texto`.
+function esperarTexto(ruta, texto, timeoutMs) {
+  const limite = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const revisar = () => {
+      if (fs.existsSync(ruta) && fs.readFileSync(ruta, 'utf8').includes(texto)) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() >= limite) {
+        resolve(false);
+        return;
+      }
+      setTimeout(revisar, 50);
+    };
+    revisar();
+  });
+}
+
 function codigoIntermediario() {
   return [
     "const { spawn } = require('node:child_process');",
@@ -63,6 +82,32 @@ async function lanzarProcesoDelPaso(paso) {
   });
   hijo.unref();
   fs.writeFileSync(cfg.archivoPid, String(hijo.pid), 'utf8');
+}
+
+// `nietoRetieneSalida: { bandera, ms }` deja un nieto con stdout y stderr
+// heredados: cuando este proceso sale, escribe `bandera` y retiene la salida
+// `ms` mas, asi el `close` del turno llega bastante despues del `exit`.
+function lanzarNietoDelPaso(paso) {
+  const cfg = paso.nietoRetieneSalida;
+  if (!cfg) return;
+  const codigo = [
+    "const fs = require('node:fs');",
+    'const padre = Number(process.argv[1]);',
+    'const revisar = setInterval(() => {',
+    '  try { process.kill(padre, 0); return; } catch {}',
+    '  clearInterval(revisar);',
+    "  fs.writeFileSync(process.argv[2], 'listo');",
+    '  setTimeout(() => process.exit(0), Number(process.argv[3]));',
+    '}, 20);',
+    // Tope por si el padre no sale: el nieto no queda suelto.
+    'setTimeout(() => process.exit(0), 30000);',
+  ].join('\n');
+  const nieto = spawn(process.execPath, ['-e', codigo, String(process.pid), cfg.bandera, String(cfg.ms)], {
+    detached: true,
+    stdio: ['ignore', 'inherit', 'inherit'],
+    windowsHide: true,
+  });
+  nieto.unref();
 }
 
 function encontrarCorteMultibyte(buf) {
@@ -268,6 +313,14 @@ async function main() {
   }
 
   await lanzarProcesoDelPaso(paso);
+  lanzarNietoDelPaso(paso);
+
+  if (typeof paso.stderrParcial === 'string' && paso.stderrParcial.length > 0) {
+    process.stderr.write(paso.stderrParcial);
+  }
+  if (typeof paso.stdoutParcial === 'string' && paso.stdoutParcial.length > 0) {
+    process.stdout.write(paso.stdoutParcial);
+  }
 
   if (typeof paso.avisarArchivo === 'string' && paso.avisarArchivo.length > 0) {
     fs.mkdirSync(path.dirname(paso.avisarArchivo), { recursive: true });
@@ -278,6 +331,29 @@ async function main() {
     const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
     const llego = await esperarArchivo(paso.esperarArchivo, timeoutMs);
     if (!llego) process.stderr.write(`agy-falso: no llego el archivo ${paso.esperarArchivo}\n`);
+  }
+
+  if (paso.escribirDespues && typeof paso.escribirDespues === 'object') {
+    for (const [rutaRel, contenido] of Object.entries(paso.escribirDespues)) {
+      const dest = path.resolve(process.cwd(), rutaRel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, contenido, 'utf8');
+    }
+  }
+
+  if (typeof paso.esperarArchivo2 === 'string' && paso.esperarArchivo2.length > 0) {
+    const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
+    const llego = await esperarArchivo(paso.esperarArchivo2, timeoutMs);
+    if (!llego) process.stderr.write(`agy-falso: no llego el archivo ${paso.esperarArchivo2}\n`);
+  }
+
+  // `esperarTexto: { archivo, texto }` retiene el turno hasta que otro proceso
+  // escriba `texto` en `archivo`.
+  if (paso.esperarTexto) {
+    const { archivo, texto } = paso.esperarTexto;
+    const timeoutMs = Number.isFinite(paso.esperarArchivoTimeoutMs) ? paso.esperarArchivoTimeoutMs : 15000;
+    const llego = await esperarTexto(archivo, texto, timeoutMs);
+    if (!llego) process.stderr.write(`agy-falso: no llego el texto ${texto} en ${archivo}\n`);
   }
 
   if (typeof paso.stderr === 'string' && paso.stderr.length > 0) {

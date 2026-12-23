@@ -387,7 +387,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
 | `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
-| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
+| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno, cada turno al 80 % de su tiempo, una negación de agy y un veredicto inválido, con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos) |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en
@@ -444,7 +444,9 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
 1. Valida la configuración, sin lanzar nada si algo falta.
 2. Elige el par: con NaN, según el cupo; con agy, según el presupuesto de
    Gemini. El par no cambia dentro del bloque.
-3. Lanza al implementador con `instruccion.md`.
+3. Lanza al implementador con `instruccion.md`. Con `supervisor`
+   configurado, cada turno del par se revisa al 80 % de `timeoutMinutos`
+   (y puede extenderse, avisar, relanzarse una vez o cancelarse).
 4. Al terminar cada turno, y la prueba final, cierra los procesos que dejó
    el turno (`procesosCerrados`). Con OpenCode, Claude Code y agy, además audita
    los accesos del turno: la web, rutas fuera del repositorio y de la
@@ -477,7 +479,9 @@ En resumen (el detalle está en [referencia/script.md](referencia/script.md)):
 Escala de inmediato, sin gastar rondas, si `HEAD` cambia, si un agente toca
 archivos que no le tocan, si se acaba la cuota, si agy niega una acción, si un
 turno termina con error, sin salida y sin cambios, o si el verificador no
-devuelve un veredicto válido tras un reintento.
+devuelve un veredicto válido tras un reintento. Con `supervisor`
+configurado, una negación de agy y un veredicto inválido pasan primero por él
+antes de escalar.
 
 ## 5. Leer el resultado
 
@@ -486,9 +490,10 @@ devuelve un veredicto válido tras un reintento.
 `hallazgosPendientes`, los archivos que cambió cada agente, la prueba final,
 los ids de conversación y los campos de gasto y de los controles (todos
 descritos en [referencia/script.md](referencia/script.md)). Aunque el bloque
-haya aprobado, leer siempre `accesosFuera` y `senalesDebilitamiento`;
-`turnosSinAuditar`, si el bloque toca algo sensible; `procesosCerrados`, solo
-si algo de otra tarea se cayó:
+haya aprobado, leer siempre `accesosFuera`, `supervisor.accesosFuera` (si hay
+`supervisor`, con el mismo criterio que `accesosFuera`) y
+`senalesDebilitamiento`; `turnosSinAuditar`, si el bloque toca algo sensible;
+`procesosCerrados`, solo si algo de otra tarea se cayó:
 
 - `accesosFuera`, empezando por las escrituras: un acceso a otro repositorio
   o a la web merece una mirada al diff, y lo que se encuentre se anota en el
@@ -517,7 +522,8 @@ si algo de otra tarea se cayó:
   `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
   todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
 
-Según el estado:
+Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
+las líneas `AVISO supervisor:` con `Monitor`):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones).
   Los `detalles` baratos se arreglan en la misma entrega.
@@ -545,6 +551,9 @@ Según el estado:
     antes del primer turno. Leer la causa en el `motivo`, corregir
     `ciclo.json`, `instruccion.md` o la lista de permisos (`permisosAgy`), y
     relanzar.
+  - `SUPERVISOR`: el supervisor canceló el turno. Leer la causa y la evidencia
+    en `avisos.md` y en la foto, y decidir si se corrige el bloque y se
+    relanza.
   - `HEAD_CAMBIO`, `FUERA_DE_PERMITIDOS`, `TOCO_PRUEBAS_VERIFICADOR`,
     `VERIFICADOR_FUERA_DE_CARPETA`: parar, revisar el diff y, si hubo commit,
     avisar a Juan. Los logs nuevos del verificador en `salidas/` de la
@@ -568,7 +577,8 @@ Según el estado:
     - La de agy: [referencia/agy.md](referencia/agy.md).
     - La del plan de Claude: avisar a Juan.
   - `PERMISO_NEGADO`: agy intentó una acción fuera de su lista
-    ([referencia/agy.md](referencia/agy.md)).
+    ([referencia/agy.md](referencia/agy.md)). Con `supervisor`, ya pasó por él
+    (leer `avisos.md`).
   - `AGY_NO_DISPONIBLE`, `CLAUDE_NO_DISPONIBLE`, `OPENCODE_NO_DISPONIBLE`:
     el motor no arrancó, o arrancó y se cayó sin salida y sin cambios (un
     envoltorio que no está, un modelo que no existe, la sesión cerrada). En
@@ -576,7 +586,8 @@ Según el estado:
     error y la ruta del log del turno. Corregir eso antes de relanzar:
     relanzar igual vuelve a fallar.
   - `VEREDICTO_INVALIDO`, `TIEMPO_AGOTADO`, `SIN_CONVERSACION`: relanzar
-    una vez; si se repite, verificar a mano o avisar a Juan.
+    una vez; si se repite, verificar a mano o avisar a Juan. En
+    `VEREDICTO_INVALIDO` con `supervisor`, ya pasó por él (leer `avisos.md`).
   - `ERROR_INTERNO`: el script falló (por ejemplo, git dejó de responder).
     Revisar `git status` y el diff antes de relanzar.
 
@@ -623,7 +634,10 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   sus intentos (suma los `resultado-intento<N>.json`), sus tokens, su costo
   en USD y su duración; un resumen (aprobados por ronda, aparte los que
   aprobaron tras relanzar; escalados por código; relanzados) y una tabla por
-  modelo. Con `--json` da los mismos datos
+  modelo (con una fila aparte `supervisor <motor>:<modelo>` cuando hubo
+  supervisor, más un resumen `### Supervisor` con llamadas, fallas, acciones y
+  USD, y `### Tiempo hasta relanzar` con los minutos entre intentos escalados
+  y su siguiente intento). Con `--json` da los mismos datos
   crudos. Solo lee: no escribe ni lanza nada. Un `resultado.json` roto sale
   en "Archivos que no se pudieron leer", sin cortar el resto; una carpeta
   sin ningún resultado válido no cuenta como bloque. Los bloques sin estado

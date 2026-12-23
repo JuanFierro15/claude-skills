@@ -401,6 +401,7 @@ describe('V-C3/C7 reserva durante el ciclo', () => {
       'pruebaFinal',
       'conversaciones',
       'duracionSegundos',
+      'horaInicio',
       'consumo',
       'cuotaGemini',
       'modelos',

@@ -391,7 +391,9 @@ describe('V-C8 un bloque sano termina igual que en HEAD', () => {
       assert.equal(ahora.resultado.codigo, antes.resultado.codigo);
       assert.equal(ahora.llamadas.length, antes.llamadas.length);
       assert.equal(ahora.claude.length, antes.claude.length);
-      assert.deepStrictEqual(forma(ahora.resultado), forma(antes.resultado));
+      const sinHora = ({ horaInicio, ...resto }) => resto;
+      assert.deepStrictEqual(forma(sinHora(ahora.resultado)), forma(sinHora(antes.resultado)));
+      assert.equal(typeof ahora.resultado.horaInicio, 'string');
     });
   }
 });

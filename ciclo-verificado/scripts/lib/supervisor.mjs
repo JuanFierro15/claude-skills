@@ -3,6 +3,7 @@
 // bloque y devuelve un veredicto en JSON. El supervisor nunca actua: el script
 // decide que hacer con el veredicto.
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +48,10 @@ const MARCADORES_PLANTILLA = ['{{EVENTO}}', '{{FOTO}}', '{{ACCIONES}}'];
 
 const USO_SUPERVISAR =
   'uso: node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]';
+
+const LIMITE_LLAMADAS_FOTO = 30;
+const LIMITE_DIFF_CARACTERES = 200000;
+const LIMITE_LINEAS_LOG_COLA = 200;
 
 function fotoInvalida(campo, requisito) {
   return { ok: false, motivo: `foto invalida: ${campo} ${requisito}` };
@@ -284,6 +289,317 @@ export function armarFotoRevisionPrevia({
   return fotoDir;
 }
 
+function ultimasLineasTexto(texto, n) {
+  const limpio = String(texto ?? '').replace(/\r?\n$/, '');
+  if (!limpio) return '';
+  return limpio.split(/\r?\n/).slice(-n).join('\n');
+}
+
+/**
+ * Convierte eventos JSON de OpenCode en `{ herramienta, detalle, negado? }`
+ * (hasta las ultimas 30 llamadas).
+ */
+export function llamadasDesdeEventos(eventos) {
+  if (!Array.isArray(eventos)) return [];
+  const llamadas = [];
+  for (const ev of eventos) {
+    if (!esObjetoPlano(ev)) continue;
+    const part = esObjetoPlano(ev.part) ? ev.part : {};
+    const esTool = ev.type === 'tool_use' || part.type === 'tool';
+    if (!esTool) continue;
+    const st = esObjetoPlano(part.state) ? part.state : {};
+    const entrada = esObjetoPlano(st.input) ? st.input : {};
+    const valor =
+      entrada.command ??
+      entrada.CommandLine ??
+      entrada.filePath ??
+      entrada.file_path ??
+      entrada.path ??
+      entrada.pattern ??
+      entrada.url ??
+      entrada.query;
+    const detalleCrudo =
+      valor !== undefined && valor !== null ? String(valor) : JSON.stringify(entrada).slice(0, 400);
+    const llamada = {
+      herramienta: String(part.tool ?? 'desconocida'),
+      detalle: detalleCrudo.slice(0, 600),
+    };
+    if (st.status === 'denied' || /permission denied/i.test(String(st.error ?? ''))) {
+      llamada.negado = true;
+    }
+    llamadas.push(llamada);
+  }
+  return llamadas.slice(-LIMITE_LLAMADAS_FOTO);
+}
+
+function correrGitFoto(repo, args) {
+  const res = spawnSync('git', ['-C', repo, ...args], {
+    encoding: 'buffer',
+    windowsHide: true,
+    maxBuffer: 50 * 1024 * 1024,
+  });
+  if (res.status !== 0) {
+    throw new Error(`no se pudo ejecutar git ${args.join(' ')}`);
+  }
+  return res.stdout.toString('utf8').trimEnd();
+}
+
+function escribirDiffYLogCola({ fotoDir, repo, salidaParcial }) {
+  const statusTxt = correrGitFoto(repo, ['status', '--short']);
+  const diffHeadTxt = correrGitFoto(repo, ['diff', 'HEAD']);
+  const statActual = correrGitFoto(repo, ['diff', 'HEAD', '--stat']);
+
+  let diffTexto = [
+    '## git status --short',
+    statusTxt || '(sin cambios)',
+    '',
+    '## git diff HEAD',
+    diffHeadTxt || '(sin cambios)',
+    '',
+  ].join('\n');
+  if (diffTexto.length > LIMITE_DIFF_CARACTERES) {
+    const sufijo = '\n[diff cortado]\n';
+    diffTexto = `${diffTexto.slice(0, LIMITE_DIFF_CARACTERES - sufijo.length)}${sufijo}`;
+  }
+  fs.writeFileSync(path.join(fotoDir, 'diff.txt'), diffTexto, 'utf8');
+  fs.writeFileSync(path.join(fotoDir, 'log-cola.txt'), ultimasLineasTexto(salidaParcial, LIMITE_LINEAS_LOG_COLA), 'utf8');
+  return statActual;
+}
+
+function construirLlamadasYDetalle(detalleBase, lecturaLlamadas) {
+  const llamadas = lecturaLlamadas.llamadas.slice(-LIMITE_LLAMADAS_FOTO);
+  const detalleEvento = lecturaLlamadas.disponible
+    ? detalleBase
+    : `${detalleBase}\n\nLlamadas no disponibles: ${lecturaLlamadas.motivo}`;
+  return { llamadas, detalleEvento };
+}
+
+/**
+ * Arma la foto del evento `tiempo` en `<bloqueDir>/supervisor/tiempo-<turno>-<revision>/`,
+ * vaciandola antes si existia. `turno` es el nombre del turno logico
+ * (`r<ronda>-<rol>` si no se indica).
+ */
+export function armarFotoTiempo({
+  bloqueDir,
+  bloque,
+  repo,
+  rol,
+  motor,
+  modelo,
+  ronda,
+  turno = `r${ronda}-${rol}`,
+  revision,
+  minutosTranscurridos,
+  timeoutMinutos,
+  extensiones,
+  prompt,
+  salidaParcial = '',
+  revisionAnterior = null,
+  statAnterior = null,
+  lecturaLlamadas,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', `tiempo-${turno}-${revision}`);
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  const statActual = escribirDiffYLogCola({ fotoDir, repo, salidaParcial });
+
+  if (revision >= 2 && typeof statAnterior === 'string') {
+    const diffRevision = [
+      '## Revision anterior',
+      statAnterior || '(sin cambios)',
+      '',
+      '## Ahora',
+      statActual || '(sin cambios)',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(fotoDir, 'diff-desde-revision.txt'), diffRevision, 'utf8');
+  }
+
+  const { llamadas, detalleEvento } = construirLlamadasYDetalle(prompt, lecturaLlamadas);
+
+  const foto = {
+    version: 1,
+    evento: 'tiempo',
+    bloque,
+    turno: {
+      rol,
+      motor,
+      modelo,
+      ronda,
+      minutosTranscurridos: Math.max(0, Math.floor(minutosTranscurridos)),
+      timeoutMinutos,
+      extensiones,
+    },
+    llamadas,
+    revisionAnterior: revisionAnterior ?? null,
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  return { fotoDir, foto, statActual };
+}
+
+/**
+ * Arma la foto del evento `negacion` en `<bloqueDir>/supervisor/negacion-<turno>-<revision>/`,
+ * vaciandola antes si existia. `turno` es el nombre del turno logico
+ * (`r<ronda>-<rol>` si no se indica).
+ */
+export function armarFotoNegacion({
+  bloqueDir,
+  bloque,
+  repo,
+  rol,
+  motor,
+  modelo,
+  ronda,
+  turno = `r${ronda}-${rol}`,
+  revision,
+  minutosTranscurridos,
+  timeoutMinutos,
+  extensiones,
+  motivoNegacion,
+  prompt,
+  salidaParcial = '',
+  revisionAnterior = null,
+  lecturaLlamadas,
+  ajustesAgy = null,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', `negacion-${turno}-${revision}`);
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  const statActual = escribirDiffYLogCola({ fotoDir, repo, salidaParcial });
+  fs.copyFileSync(path.join(bloqueDir, 'ciclo.json'), path.join(fotoDir, 'ciclo.json'));
+  fs.copyFileSync(path.join(bloqueDir, 'instruccion.md'), path.join(fotoDir, 'instruccion.md'));
+  if (ajustesAgy) {
+    fs.writeFileSync(path.join(fotoDir, 'agy-settings.json'), `${JSON.stringify(ajustesAgy, null, 2)}\n`, 'utf8');
+  }
+
+  const detalleBase = [
+    motivoNegacion,
+    'En -p, agy cancela el turno entero al negar.',
+    `Prompt con que se lanzo el turno: ${prompt}`,
+  ].join('\n');
+  const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
+
+  const foto = {
+    version: 1,
+    evento: 'negacion',
+    bloque,
+    turno: {
+      rol,
+      motor,
+      modelo,
+      ronda,
+      minutosTranscurridos: Math.max(0, Math.floor(minutosTranscurridos)),
+      timeoutMinutos,
+      extensiones,
+    },
+    llamadas,
+    revisionAnterior: revisionAnterior ?? null,
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  return { fotoDir, foto, statActual };
+}
+
+/**
+ * Arma la foto del evento `veredicto-invalido` en `<bloqueDir>/supervisor/veredicto-invalido-r<ronda>/`,
+ * vaciandola antes si existia.
+ */
+export function armarFotoVeredictoInvalido({
+  bloqueDir,
+  bloque,
+  repo,
+  motor,
+  modelo,
+  ronda,
+  minutosTranscurridos,
+  timeoutMinutos,
+  extensiones,
+  motivo,
+  prompt,
+  salidaParcial = '',
+  stdoutTurno = '',
+  lecturaLlamadas,
+}) {
+  const fotoDir = path.join(bloqueDir, 'supervisor', `veredicto-invalido-r${ronda}`);
+  fs.rmSync(fotoDir, { recursive: true, force: true });
+  fs.mkdirSync(fotoDir, { recursive: true });
+
+  escribirDiffYLogCola({ fotoDir, repo, salidaParcial });
+
+  let salidaTexto = String(stdoutTurno ?? '');
+  if (salidaTexto.length > LIMITE_DIFF_CARACTERES) {
+    const sufijo = '\n[salida cortada]\n';
+    salidaTexto = `${salidaTexto.slice(0, LIMITE_DIFF_CARACTERES - sufijo.length)}${sufijo}`;
+  }
+  fs.writeFileSync(path.join(fotoDir, 'salida-turno.txt'), salidaTexto, 'utf8');
+
+  const detalleBase = [
+    `el verificador no devolvio un veredicto valido: ${motivo} (tambien en el reintento)`,
+    `Prompt con que se lanzo el turno: ${prompt}`,
+  ].join('\n');
+  const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
+
+  const foto = {
+    version: 1,
+    evento: 'veredicto-invalido',
+    bloque,
+    turno: {
+      rol: 'verificador',
+      motor,
+      modelo,
+      ronda,
+      minutosTranscurridos: Math.max(0, Math.floor(minutosTranscurridos)),
+      timeoutMinutos,
+      extensiones,
+    },
+    llamadas,
+    revisionAnterior: null,
+    detalleEvento,
+  };
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
+  return { fotoDir, foto };
+}
+
+/**
+ * Agrega una entrada al final de `<bloqueDir>/avisos.md`, creandolo si no existe.
+ */
+export function agregarAvisoMd({
+  bloqueDir,
+  hora,
+  evento = 'tiempo',
+  accionAplicada,
+  ronda,
+  rol,
+  motor,
+  modelo,
+  minutosTranscurridos,
+  extensiones,
+  tipoCausa,
+  causa,
+  evidencia,
+  nota = null,
+}) {
+  const ruta = path.join(bloqueDir, 'avisos.md');
+  const lineas = [
+    `## ${hora} · ${evento} · ${accionAplicada}`,
+    '',
+    `- Turno: r${ronda} ${rol} (${motor} ${modelo}), ${minutosTranscurridos} min, extensiones ${extensiones}`,
+    `- Causa (${tipoCausa}): ${causa}`,
+    `- Evidencia: ${evidencia.join(' | ')}`,
+  ];
+  if (nota) lineas.push(`- Nota: ${nota}`);
+  const bloqueTexto = `${lineas.join('\n')}\n`;
+  if (fs.existsSync(ruta)) {
+    fs.appendFileSync(ruta, `\n${bloqueTexto}`, 'utf8');
+  } else {
+    fs.writeFileSync(ruta, bloqueTexto, 'utf8');
+  }
+  return ruta;
+}
+
 /**
  * Lanza al supervisor sobre una foto y devuelve su veredicto validado.
  * `rutaPlantilla` permite probar con otra plantilla. No escribe ni borra nada
@@ -360,6 +676,7 @@ async function supervisarFoto(opciones) {
 
   const crudo = parsearSalidaAgy(proc.stdout);
   const normalizada = normalizarSalidaClaude(crudo);
+  const sessionId = typeof crudo?.session_id === 'string' && crudo.session_id.length > 0 ? crudo.session_id : null;
   const consumo = crudo
     ? extraerConsumo({
         turno: 'supervisor',
@@ -371,7 +688,7 @@ async function supervisarFoto(opciones) {
         costosPorSesion: new Map(),
       })
     : null;
-  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos });
+  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos, sessionId });
 
   if (proc.exitCode !== 0) return fallo(`claude salio con codigo ${proc.exitCode}`);
   if (!crudo) return fallo('la salida del supervisor no es JSON');
@@ -381,7 +698,7 @@ async function supervisarFoto(opciones) {
   }
   const validacion = validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
   if (!validacion.valido) return fallo(validacion.motivo);
-  return { ok: true, veredicto: validacion.veredicto, consumo, segundos };
+  return { ok: true, veredicto: validacion.veredicto, consumo, segundos, sessionId };
 }
 
 // Lee `--modelo`, `--effort` y `--timeout` de `args`; devuelve null si falta

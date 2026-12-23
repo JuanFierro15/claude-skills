@@ -708,8 +708,9 @@ describe('C7. fallas del supervisor no detienen ni escalan el ciclo', () => {
       },
       {
         nombre: 'timeout del supervisor',
-        claude: [{ esperarMs: 5000, ...pasoSupervisor({ accion: 'continuar', tipoCausa: 'ninguna', causa: 'x', evidencia: ['a'] }) }],
-        extraEnv: { CICLO_TIMEOUT_AGY_MS: '300' },
+        // El limite tambien corta a los agentes falsos: deja margen para abrir node.
+        claude: [{ esperarMs: 15000, ...pasoSupervisor({ accion: 'continuar', tipoCausa: 'ninguna', causa: 'x', evidencia: ['a'] }) }],
+        extraEnv: { CICLO_TIMEOUT_AGY_MS: '3000' },
         esperarConsumo: false,
         motivoRegex: /paso del tiempo/,
       },

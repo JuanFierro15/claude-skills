@@ -160,13 +160,19 @@ async function main() {
 
   // El historial de sesion que Claude Code deja en <raiz>/projects/<carpeta>/<session_id>.jsonl.
   if (paso.sesion && Array.isArray(paso.sesion.lineas)) {
-    const sessionId = paso.salida?.session_id;
+    const sessionId = typeof paso.sesion.id === 'string' && paso.sesion.id.length > 0
+      ? paso.sesion.id
+      : paso.salida?.session_id;
     if (typeof sessionId === 'string' && sessionId.length > 0) {
       const raizClaude =
         process.env.CLAUDE_CONFIG_DIR && process.env.CLAUDE_CONFIG_DIR.length > 0
           ? process.env.CLAUDE_CONFIG_DIR
           : path.join(os.homedir(), '.claude');
-      const carpetaSesion = path.join(raizClaude, 'projects', 'repo-falso');
+      const carpetaNombre =
+        paso.sesion.carpetaRepo === true
+          ? path.resolve(process.cwd()).replace(/[^A-Za-z0-9]/g, '-')
+          : 'repo-falso';
+      const carpetaSesion = path.join(raizClaude, 'projects', carpetaNombre);
       fs.mkdirSync(carpetaSesion, { recursive: true });
       const texto = paso.sesion.lineas.map((linea) => `${JSON.stringify(linea)}\n`).join('');
       fs.appendFileSync(path.join(carpetaSesion, `${sessionId}.jsonl`), texto, 'utf8');
@@ -192,6 +198,13 @@ async function main() {
   }
 
   await lanzarProcesoDelPaso(paso);
+
+  if (typeof paso.stderrParcial === 'string' && paso.stderrParcial.length > 0) {
+    process.stderr.write(paso.stderrParcial);
+  }
+  if (typeof paso.stdoutParcial === 'string' && paso.stdoutParcial.length > 0) {
+    process.stdout.write(paso.stdoutParcial);
+  }
 
   if (typeof paso.avisarArchivo === 'string' && paso.avisarArchivo.length > 0) {
     fs.mkdirSync(path.dirname(paso.avisarArchivo), { recursive: true });
