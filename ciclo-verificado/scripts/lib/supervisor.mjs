@@ -688,7 +688,8 @@ async function supervisarFoto(opciones) {
         costosPorSesion: new Map(),
       })
     : null;
-  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos, sessionId });
+  const permissionDenials = Array.isArray(crudo?.permission_denials) ? crudo.permission_denials : [];
+  const fallo = (motivo) => ({ ok: false, motivo, consumo, segundos, sessionId, permissionDenials });
 
   if (proc.exitCode !== 0) return fallo(`claude salio con codigo ${proc.exitCode}`);
   if (!crudo) return fallo('la salida del supervisor no es JSON');
@@ -698,7 +699,7 @@ async function supervisarFoto(opciones) {
   }
   const validacion = validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
   if (!validacion.valido) return fallo(validacion.motivo);
-  return { ok: true, veredicto: validacion.veredicto, consumo, segundos, sessionId };
+  return { ok: true, veredicto: validacion.veredicto, consumo, segundos, sessionId, permissionDenials };
 }
 
 // Lee `--modelo`, `--effort` y `--timeout` de `args`; devuelve null si falta

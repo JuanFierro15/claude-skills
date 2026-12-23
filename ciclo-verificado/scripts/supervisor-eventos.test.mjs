@@ -2086,3 +2086,31 @@ describe('B6.3c corte exacto de salida-turno.txt', () => {
     assert.ok(texto.endsWith('b\n[salida cortada]\n'));
   });
 });
+
+// ------------------------------------------------ accesos negados del supervisor (issue #90)
+
+test('un acceso del supervisor negado solo en permission_denials queda en accesosFuera con negado true', (t) => {
+  const env = crearEntorno(t, { supervisor: {} });
+  const sup = supContinuar();
+  sup.salida.permission_denials = [{ tool_name: 'Read', tool_use_id: 'u1' }];
+  sup.sesion = {
+    id: 'ses-sup',
+    carpetaRepo: true,
+    // El historial no marca la negacion: solo la salida la trae.
+    lineas: [
+      {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'u1', name: 'Read', input: { file_path: path.join(env.repo, 'src', 'base.js') } }],
+        },
+      },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'u1', content: 'ok' }] } },
+    ],
+  };
+  const r = correr(env, { claude: [sup], agy: [implAgy(), verifAgy()] });
+
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.resultado.supervisor.accesosFuera.length, 1);
+  assert.equal(r.resultado.supervisor.accesosFuera[0].foto, 'revision-previa');
+  assert.equal(r.resultado.supervisor.accesosFuera[0].negado, true);
+});

@@ -448,7 +448,7 @@ export async function main() {
           } else {
             const lectura = eventosDesdeSesionClaude(leerLineasSesion(ruta, 0), {
               repo: fotoDir,
-              permissionDenials: [],
+              permissionDenials: resSup?.permissionDenials ?? [],
             });
             if (!lectura.disponible) {
               motivoSinAuditar = lectura.motivo;

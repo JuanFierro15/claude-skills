@@ -204,7 +204,10 @@ Con `dontAsk`, claude niega toda lectura fuera de su `cwd`: el supervisor solo
 lee la carpeta de la foto (con `auto` podía leer cualquier archivo de la
 máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
 (`consumo` con la forma de un turno de Claude Code), o `{ ok: false, motivo }`
-(con `consumo` y `segundos` si llegó a lanzar el motor) cuando:
+(con `consumo` y `segundos` si llegó a lanzar el motor). Cuando llegó a leer la
+salida, los dos casos traen además `sessionId` y `permissionDenials` (el
+arreglo `permission_denials` de la salida, o `[]` si no es un arreglo). Da
+`ok: false` cuando:
 
 - la foto es inválida (no lanza el motor);
 - la configuración es inválida (no lanza el motor): el motivo empieza con
@@ -373,7 +376,8 @@ un veredicto inválido:
 Tras cada llamada al supervisor (revisión previa y los tres eventos), con o
 sin éxito, el script audita su sesión de Claude Code (`sessionId` devuelto por
 `ejecutarSupervisor`) con `rutaSesionClaude`, `eventosDesdeSesionClaude` y
-`auditarAccesosOpencode`, usando la carpeta de la foto como única zona
+`auditarAccesosOpencode` (las negadas salen del historial y de
+`permissionDenials`), usando la carpeta de la foto como única zona
 permitida (en lugar del `repo` y de la carpeta del bloque): los accesos de
 clase `fuera` van en `supervisor.accesosFuera` (con `foto` y los campos del
 acceso, y log `supervisor: auditoria <foto>: accesos fuera <n>` si hay
