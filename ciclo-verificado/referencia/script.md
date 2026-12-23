@@ -1009,9 +1009,10 @@ prueba final y los ids de conversación:
   `evidencia`, `segundos`, `consumo`; en `tiempo`, `negacion`, `pregunta` y
   `veredicto-invalido` agrega `turno` como `r<k>-<rol>` y, si difirió de
   `accion`, `accionAplicada`, incluyendo `"ignorada"` cuando una revisión de
-  `tiempo` llega tras terminar el turno), `fallas` guarda solo las llamadas
-  que fallaron (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en
-  `tiempo`, `negacion` y `veredicto-invalido`, `turno` como `r<k>-<rol>`),
+  `tiempo` llega tras terminar el turno), `fallas` guarda las llamadas que
+  fallaron y también los fallos al armar una foto o al escribir un archivo del
+  bloque (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en `tiempo`,
+  `negacion`, `pregunta` y `veredicto-invalido`, `turno` como `r<k>-<rol>`),
   `accesosFuera` guarda los accesos de clase `fuera` del supervisor (con
   `foto`) y `sinAuditar` guarda `{ foto, motivo }` cuando no se pudo auditar
   su sesión. El consumo del supervisor no se suma a `consumo`.

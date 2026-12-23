@@ -1769,6 +1769,7 @@ export async function main() {
       let cambios;
       if (recarga.ok) {
         cambios = recarga.cambios;
+        estadoCiclo.permisosAgy = leerRutaPermisosAgy(bloqueDir);
         if (cambios.length > 0) verificacionEscrita = false;
         for (const id of recarga.criteriosCambiados) criteriosPorRevisar.add(id);
       } else {
@@ -1818,7 +1819,8 @@ export async function main() {
               criteriosPorRevisar,
             });
         // Sin conversacion que retomar, el agente nuevo necesita tambien el encargo.
-        if (!conversacion) siguiente = `${siguiente}\n\n${prompt}`;
+        // Si ya no quedan preguntas, el encargo va sin el texto que las ofrece.
+        if (!conversacion) siguiente = `${siguiente}\n\n${sinMas ? prompt.replace(`\n\n${TEXTO_PREGUNTAR}`, '') : prompt}`;
         res = await lanzar(siguiente, conversacion, `${logBase}-respuesta-${n}`);
         for (const ruta of res.cambios ?? []) cambios.add(ruta);
         if (sinMas) break;

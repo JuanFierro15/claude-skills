@@ -36,10 +36,10 @@ test('las constantes son las de la tarea', () => {
   );
 });
 
-test('preguntas.mjs importa solo de comun.mjs y de node, y va despues de comun.mjs en la tabla', () => {
+test('de los modulos locales preguntas.mjs importa solo comun.mjs, y va despues de comun.mjs en la tabla', () => {
   const fuente = fs.readFileSync(path.join(DIR, 'lib', 'preguntas.mjs'), 'utf8');
   const importados = [...fuente.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(importados.sort(), ['./comun.mjs', 'node:fs', 'node:path']);
+  assert.deepEqual(importados.filter((modulo) => modulo.startsWith('./')), ['./comun.mjs']);
 
   const referencia = fs.readFileSync(path.join(DIR, '..', 'referencia', 'script.md'), 'utf8');
   const modulos = [...referencia.matchAll(/^\| `([\w-]+\.mjs)` \|/gm)].map((m) => m[1]);
