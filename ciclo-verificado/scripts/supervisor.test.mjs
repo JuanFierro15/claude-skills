@@ -59,13 +59,23 @@ function fotoBase(evento = 'tiempo') {
     ],
     revisionAnterior: null,
   };
-  if (evento === 'revision-previa') delete foto.turno;
+  if (evento === 'revision-previa' || evento === 'revision-pr') delete foto.turno;
+  if (evento === 'revision-pr') foto.revisionPr = revisionPrBase();
   return foto;
+}
+
+const ARCHIVOS_REVISION_PR = ['ronda-1.md', 'ronda-2.md', 'propuesta.md', 'diff.patch'];
+
+function revisionPrBase() {
+  return { pr: 51, rondas: 2, modeloPropuesta: 'opus', revisores: ['gemini-4-neon-medium', 'una persona'] };
 }
 
 function conFoto(raiz, foto, nombre = 'foto') {
   const dir = path.join(raiz, nombre);
   escribirFoto(dir, foto);
+  if (foto.evento === 'revision-pr') {
+    for (const archivo of ARCHIVOS_REVISION_PR) fs.writeFileSync(path.join(dir, archivo), `texto de ${archivo}\n`, 'utf8');
+  }
   return dir;
 }
 
@@ -99,6 +109,7 @@ const TABLA = {
   'veredicto-invalido': ['relanzar', 'avisar'],
   pregunta: ['responder', 'consultar'],
   permiso: ['permitir', 'negar'],
+  'revision-pr': ['continuar', 'consultar'],
 };
 
 const TODAS_LAS_ACCIONES = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar', 'permitir', 'negar'];
@@ -1503,4 +1514,371 @@ test('B6.4a1 C9: armarFotoPregunta usa el turno logico que se le pasa y no exige
   assert.equal(res.fotoDir, path.join(bloqueDir, 'supervisor', 'pregunta-r2-implementador-relanzado-1'));
   assert.equal(fs.existsSync(path.join(res.fotoDir, 'hallazgos-r2.md')), false);
   assert.equal(validarFoto(res.fotoDir).ok, true);
+});
+
+// --------------------------------------------------- evento revision-pr (B10.1)
+
+// Una foto de revision-pr con `cambios` encima de `revisionPr`.
+function conRevisionPr(raiz, cambios = {}, nombre = 'foto') {
+  const foto = fotoBase('revision-pr');
+  Object.assign(foto.revisionPr, cambios);
+  return conFoto(raiz, foto, nombre);
+}
+
+function sinMotor(escenario) {
+  assert.equal(fs.existsSync(`${escenario}.llamadas.jsonl`), false, 'no debia lanzar el motor');
+}
+
+test('B10.1 C1: revision-pr acepta continuar con ninguna y consultar con otra causa', () => {
+  for (const tipoCausa of ['infraestructura', 'agente', 'orquestador', 'contenido', 'ninguna']) {
+    const continuar = validarVeredictoSupervisor({ ...veredictoValido('continuar'), tipoCausa }, 'revision-pr');
+    assert.equal(continuar.valido, tipoCausa === 'ninguna', `continuar + ${tipoCausa}`);
+    const consultar = validarVeredictoSupervisor({ ...veredictoValido('consultar'), tipoCausa }, 'revision-pr');
+    assert.equal(consultar.valido, tipoCausa !== 'ninguna', `consultar + ${tipoCausa}`);
+  }
+});
+
+test('B10.1 C2: revision-pr vale sin turno o con turno nulo y rechaza un turno mal armado', (t) => {
+  const raiz = crearRaiz(t);
+  const foto = fotoBase('revision-pr');
+  assert.equal(Object.hasOwn(foto, 'turno'), false);
+  for (const [nombre, extra] of [['sin', {}], ['nulo', { turno: null }], ['completo', { turno: turnoBase() }]]) {
+    const res = validarFoto(conFoto(raiz, { ...foto, ...extra }, nombre));
+    assert.equal(res.ok, true, `${nombre}: ${res.motivo}`);
+  }
+  assert.deepEqual(validarFoto(conFoto(raiz, { ...foto, turno: { rol: 'otro' } }, 'mal')), {
+    ok: false,
+    motivo: 'foto invalida: turno.rol debe ser implementador o verificador',
+  });
+  for (const evento of ['tiempo', 'negacion', 'veredicto-invalido', 'pregunta', 'permiso']) {
+    const res = validarFoto(conFoto(raiz, { ...fotoBase(evento), turno: null }, evento));
+    assert.equal(res.motivo, 'foto invalida: turno debe ser un objeto', evento);
+  }
+});
+
+test('B10.1 C3: revisionPr.rondas solo admite 2 y desde 3 dice que decide una persona', (t) => {
+  const raiz = crearRaiz(t);
+  assert.equal(validarFoto(conRevisionPr(raiz, { rondas: 2 }, 'dos')).ok, true);
+  for (const rondas of [3, 4]) {
+    assert.deepEqual(validarFoto(conRevisionPr(raiz, { rondas }, `r${rondas}`)), {
+      ok: false,
+      motivo: `foto invalida: revisionPr.rondas es ${rondas}: desde la cuarta ronda decide una persona`,
+    });
+  }
+  [0, 1, -2, 2.5, 3.5, '2', '3', null, undefined].forEach((rondas, i) => {
+    assert.deepEqual(
+      validarFoto(conRevisionPr(raiz, { rondas }, `malo-${i}`)),
+      { ok: false, motivo: 'foto invalida: revisionPr.rondas debe ser 2' },
+      String(rondas),
+    );
+  });
+});
+
+test('B10.1 C4: cada archivo ausente, vacio, en blanco o como carpeta invalida la foto y lo nombra', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const casos = [
+    ['ausente', () => {}],
+    ['vacio', (ruta) => fs.writeFileSync(ruta, '', 'utf8')],
+    ['blancos', (ruta) => fs.writeFileSync(ruta, ' \n\t\r\n', 'utf8')],
+    ['carpeta', (ruta) => fs.mkdirSync(ruta)],
+  ];
+  for (const archivo of ARCHIVOS_REVISION_PR) {
+    for (const [nombre, preparar] of casos) {
+      const fotoDir = conRevisionPr(raiz, {}, `${archivo}-${nombre}`);
+      const ruta = path.join(fotoDir, archivo);
+      fs.rmSync(ruta);
+      preparar(ruta);
+      const esperado = { ok: false, motivo: `foto invalida: ${archivo} debe ser un archivo con texto` };
+      assert.deepEqual(validarFoto(fotoDir), esperado, `${archivo} ${nombre}`);
+      assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo: 'sonnet' }), esperado, `${archivo} ${nombre}`);
+    }
+  }
+  sinMotor(escenario);
+});
+
+test('B10.1 C4: un archivo que no es normal o que no se puede leer invalida la foto sin lanzar', (t) => {
+  const raiz = crearRaiz(t);
+  const fotoDir = conRevisionPr(raiz);
+  const esperado = { ok: false, motivo: 'foto invalida: propuesta.md debe ser un archivo con texto' };
+  const rutaPropuesta = path.join(fotoDir, 'propuesta.md');
+
+  // Una tuberia o un dispositivo no se pueden crear aqui: se simula con el stat.
+  const statOriginal = fs.statSync;
+  const stat = t.mock.method(fs, 'statSync', (ruta, ...resto) =>
+    ruta === rutaPropuesta ? { isFile: () => false } : statOriginal(ruta, ...resto),
+  );
+  assert.deepEqual(validarFoto(fotoDir), esperado);
+  stat.mock.restore();
+
+  const leerOriginal = fs.readFileSync;
+  const leer = t.mock.method(fs, 'readFileSync', (ruta, ...resto) => {
+    if (ruta === rutaPropuesta) throw Object.assign(new Error('sin permiso'), { code: 'EACCES' });
+    return leerOriginal(ruta, ...resto);
+  });
+  assert.deepEqual(validarFoto(fotoDir), esperado);
+  leer.mock.restore();
+
+  assert.equal(validarFoto(fotoDir).ok, true);
+});
+
+test('B10.1 C5: cada campo mal armado de revisionPr da su motivo exacto', (t) => {
+  const raiz = crearRaiz(t);
+  const objeto = 'revisionPr debe ser un objeto';
+  const pr = 'revisionPr.pr debe ser un entero mayor que 0';
+  const modelo = 'revisionPr.modeloPropuesta debe ser texto no vacio';
+  const arreglo = 'revisionPr.revisores debe ser un arreglo con al menos un texto';
+  const casos = [
+    [(f) => { delete f.revisionPr; }, objeto],
+    [(f) => { f.revisionPr = null; }, objeto],
+    [(f) => { f.revisionPr = []; }, objeto],
+    [(f) => { f.revisionPr = 'x'; }, objeto],
+    ...[0, -1, 1.5, '51', null, undefined].map((valor) => [(f) => { f.revisionPr.pr = valor; }, pr]),
+    ...[undefined, '', '  \n', 5, null].map((valor) => [(f) => { f.revisionPr.modeloPropuesta = valor; }, modelo]),
+    ...[undefined, [], 'sonnet', {}, null].map((valor) => [(f) => { f.revisionPr.revisores = valor; }, arreglo]),
+    [(f) => { f.revisionPr.revisores = ['a', '']; }, 'revisionPr.revisores[1] debe ser texto no vacio'],
+    [(f) => { f.revisionPr.revisores = ['a', ' \t']; }, 'revisionPr.revisores[1] debe ser texto no vacio'],
+    [(f) => { f.revisionPr.revisores = [7, 'a']; }, 'revisionPr.revisores[0] debe ser texto no vacio'],
+  ];
+  casos.forEach(([mutar, motivo], i) => {
+    const foto = fotoBase('revision-pr');
+    mutar(foto);
+    assert.deepEqual(validarFoto(conFoto(raiz, foto, `c${i}`)), { ok: false, motivo: `foto invalida: ${motivo}` }, `caso ${i}`);
+  });
+  assert.equal(validarFoto(conRevisionPr(raiz, { pr: 1 }, 'uno')).ok, true);
+});
+
+test('B10.1 C5: los chequeos de revisionPr van en orden y despues de los de siempre', (t) => {
+  const raiz = crearRaiz(t);
+  const foto = fotoBase('revision-pr');
+  foto.llamadas = 'x';
+  foto.revisionPr = { pr: 0, rondas: 1, modeloPropuesta: '', revisores: [] };
+  const fotoDir = conFoto(raiz, foto);
+  for (const archivo of ARCHIVOS_REVISION_PR) fs.rmSync(path.join(fotoDir, archivo));
+  const motivo = () => validarFoto(fotoDir).motivo;
+  const reescribir = () => escribirFoto(fotoDir, foto);
+
+  assert.equal(motivo(), 'foto invalida: llamadas debe ser un arreglo');
+  foto.llamadas = [];
+  for (const [campo, valor, esperado] of [
+    ['pr', 51, 'revisionPr.pr debe'],
+    ['rondas', 2, 'revisionPr.rondas debe'],
+    ['modeloPropuesta', 'opus', 'revisionPr.modeloPropuesta debe'],
+    ['revisores', ['a'], 'revisionPr.revisores debe'],
+  ]) {
+    reescribir();
+    assert.ok(motivo().startsWith(`foto invalida: ${esperado}`), motivo());
+    foto.revisionPr[campo] = valor;
+  }
+  reescribir();
+  for (const archivo of ARCHIVOS_REVISION_PR) {
+    assert.equal(motivo(), `foto invalida: ${archivo} debe ser un archivo con texto`);
+    fs.writeFileSync(path.join(fotoDir, archivo), 'texto\n', 'utf8');
+  }
+  assert.equal(validarFoto(fotoDir).ok, true);
+});
+
+const MISMO_AUTOR = (familia) => ({
+  ok: false,
+  motivo: `configuracion: el supervisor (${familia}) es el mismo modelo que propuso el arreglo`,
+});
+const MISMO_REVISOR = (familia) => ({
+  ok: false,
+  motivo: `configuracion: el supervisor (${familia}) es el mismo modelo que reviso una de las rondas`,
+});
+
+test('B10.1 C6: el supervisor no puede ser el autor ni un revisor, se escriba como se escriba', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  let n = 0;
+  for (const nombre of ['sonnet', 'claude-sonnet-5-6', 'Claude-Sonnet-5-6', ' Sonnet ', 'x-sonnet-5', 'sonnet5', 'claude5sonnet']) {
+    const casos = [
+      [{ modeloPropuesta: nombre }, MISMO_AUTOR('sonnet')],
+      [{ revisores: [nombre, 'una persona'] }, MISMO_REVISOR('sonnet')],
+      [{ revisores: ['una persona', nombre] }, MISMO_REVISOR('sonnet')],
+    ];
+    for (const [cambios, esperado] of casos) {
+      n += 1;
+      const fotoDir = conRevisionPr(raiz, cambios, `f${n}`);
+      assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo: 'sonnet' }), esperado, `${nombre} ${n}`);
+    }
+  }
+  const alReves = conRevisionPr(raiz, { revisores: ['sonnet'] }, 'al-reves');
+  for (const modelo of ['claude-sonnet-5-6', ' SONNET ']) {
+    assert.deepEqual(await ejecutarSupervisor({ fotoDir: alReves, modelo }), MISMO_REVISOR('sonnet'), modelo);
+  }
+  for (const familia of ['opus', 'sonnet', 'haiku', 'fable']) {
+    const fotoDir = conRevisionPr(raiz, { modeloPropuesta: `claude-${familia}-5`, revisores: ['gemini'] }, familia);
+    assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo: familia }), MISMO_AUTOR(familia));
+  }
+  sinMotor(escenario);
+});
+
+test('B10.1 C7: un modelo distinto del autor y de los revisores llega al motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const veredicto = veredictoValido('continuar');
+  const fotoDir = conRevisionPr(raiz);
+  for (const modelo of ['sonnet', 'haiku', 'fable', 'sonnet5']) {
+    const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredicto) }]);
+    const res = await ejecutarSupervisor({ fotoDir, modelo });
+    assert.equal(res.ok, true, `${modelo}: ${res.motivo}`);
+    assert.deepEqual(res.veredicto, veredicto);
+    const { argv } = leerLlamadas(escenario)[0];
+    assert.equal(valorDe(argv, '--model'), modelo);
+    assert.ok(valorDe(argv, '-p').includes('de estas: continuar, consultar.'));
+  }
+});
+
+test('B10.1 C8: un supervisor que no nombra exactamente un modelo de Claude se rechaza', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const fotoDir = conRevisionPr(raiz);
+  const esperado = { ok: false, motivo: 'configuracion: en revision-pr modelo debe nombrar opus, sonnet, haiku o fable' };
+  const largo = 'a'.repeat(100000);
+  const nombres = ['opusplan', 'default', 'claude-opus-sonnet', 'misonnet', 'sonnets', 'ñsonnet', 'sonneté', 'claude'];
+  for (const modelo of nombres) {
+    assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo }), esperado, modelo);
+  }
+  const inicio = Date.now();
+  assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo: largo }), esperado, 'texto largo');
+  assert.ok(Date.now() - inicio < 1000, 'debia resolver en menos de un segundo');
+  sinMotor(escenario);
+});
+
+test('B10.1 C8: un autor o revisor de Claude que no dice cual es se rechaza con su campo', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  let n = 0;
+  for (const nombre of ['claude', 'claude-x', 'CLAUDE', 'claude-opus-sonnet', 'claude-sonnets']) {
+    const casos = [
+      [{ modeloPropuesta: nombre }, 'revisionPr.modeloPropuesta'],
+      [{ revisores: [nombre] }, 'revisionPr.revisores[0]'],
+      [{ revisores: ['una persona', nombre] }, 'revisionPr.revisores[1]'],
+    ];
+    for (const [cambios, campo] of casos) {
+      n += 1;
+      const fotoDir = conRevisionPr(raiz, cambios, `f${n}`);
+      assert.deepEqual(
+        await ejecutarSupervisor({ fotoDir, modelo: 'sonnet' }),
+        { ok: false, motivo: `configuracion: ${campo} no dice que modelo de Claude es` },
+        `${nombre} en ${campo}`,
+      );
+    }
+  }
+  sinMotor(escenario);
+});
+
+test('B10.1 C8: un autor o revisor sin claude que no nombra un modelo no choca con nadie', async (t) => {
+  const raiz = crearRaiz(t);
+  const revisores = ['opusplan', 'misonnet', 'sonnets', 'a'.repeat(100000)];
+  prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const fotoDir = conRevisionPr(raiz, { modeloPropuesta: 'default', revisores });
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'sonnet' });
+  assert.equal(res.ok, true, res.motivo);
+});
+
+test('B10.1 C6: el mismo modelo se mira despues de la configuracion y antes de la plantilla', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const fotoDir = conRevisionPr(raiz, { modeloPropuesta: 'sonnet' });
+  const correr = (extra) => ejecutarSupervisor({ fotoDir, modelo: 'sonnet', ...extra });
+
+  assert.match((await correr({ effort: ' ' })).motivo, /^configuracion: effort /);
+  assert.match((await correr({ timeoutMinutos: 0 })).motivo, /^configuracion: timeoutMinutos /);
+  assert.equal((await correr({ modelo: ' ' })).motivo, 'configuracion: modelo debe ser texto no vacio');
+  assert.deepEqual(await correr({ rutaPlantilla: path.join(raiz, 'no-existe.md') }), MISMO_AUTOR('sonnet'));
+  sinMotor(escenario);
+});
+
+test('B10.1 C9: en otros eventos no se piden los archivos ni se compara el modelo', async (t) => {
+  const raiz = crearRaiz(t);
+  prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('extender')) }]);
+  const foto = { ...fotoBase('tiempo'), revisionPr: { rondas: 9, modeloPropuesta: 'opusplan' } };
+  const fotoDir = conFoto(raiz, foto);
+  const res = await ejecutarSupervisor({ fotoDir, modelo: 'opusplan' });
+  assert.equal(res.ok, true, res.motivo);
+});
+
+test('B10.1 C10: --supervisar con revision-pr sale con 0 o con 1 y no cambia la foto', (t) => {
+  const raiz = crearRaiz(t);
+  const veredicto = veredictoValido('continuar');
+  const escenario = crearEscenario(raiz, [
+    { salida: salidaClaude(veredicto) },
+    { salida: salidaClaude(veredicto) },
+  ]);
+  const env = { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario };
+  const buena = conRevisionPr(raiz, {}, 'buena');
+  const antes = instantanea(buena);
+  for (let i = 0; i < 2; i += 1) {
+    const res = correrSupervisar([buena, '--modelo', 'sonnet', '--effort', 'medium'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout).veredicto, veredicto);
+  }
+  assert.deepEqual(instantanea(buena), antes);
+
+  const malas = [
+    [conRevisionPr(raiz, { rondas: 3 }, 'tres'), 'foto invalida: revisionPr.rondas es 3: desde la cuarta ronda decide una persona'],
+    [conRevisionPr(raiz, { modeloPropuesta: 'sonnet' }, 'mismo'), MISMO_AUTOR('sonnet').motivo],
+  ];
+  for (const [fotoDir, motivo] of malas) {
+    const previo = instantanea(fotoDir);
+    for (let i = 0; i < 2; i += 1) {
+      const res = correrSupervisar([fotoDir, '--modelo', 'sonnet'], env);
+      assert.equal(res.status, 1, res.stderr);
+      assert.deepEqual(JSON.parse(res.stdout), { ok: false, motivo });
+    }
+    assert.deepEqual(instantanea(fotoDir), previo);
+  }
+  assert.equal(leerLlamadas(escenario).length, 2);
+});
+
+test('B10.1 C11: la plantilla describe revision-pr, sus archivos y a quien se consulta', () => {
+  const plantilla = fs.readFileSync(path.join(DIR_SCRIPTS, '..', 'plantillas', 'supervisor.md'), 'utf8').replace(/\s+/g, ' ');
+  for (const frase of [
+    '`hallazgos-r<ronda>.md`, y en `revision-pr`, `ronda-1.md`, `ronda-2.md`, `propuesta.md` y `diff.patch`). No modificas',
+    '- `revision-pr`: un PR sigue con bloqueantes después de dos rondas de revisión.',
+    '**Completo:**',
+    '**De raíz:**',
+    '**Dentro del PR:**',
+    '**Sin contratos ni seguridad:**',
+    '`consultar` pasa la duda al orquestador (en `revision-pr`, a una persona) y lleva',
+  ]) {
+    assert.ok(plantilla.includes(frase), frase);
+  }
+  assert.deepEqual([...new Set(plantilla.match(/\{\{[^{}]*\}\}/g))].sort(), ['{{ACCIONES}}', '{{EVENTO}}', '{{FOTO}}']);
+});
+
+test('B10.1 C12: el foto.json de revision-pr.md pasa validarFoto', (t) => {
+  const raiz = crearRaiz(t);
+  const texto = fs.readFileSync(path.join(DIR_SCRIPTS, '..', 'referencia', 'revision-pr.md'), 'utf8');
+  const seccion = texto.slice(texto.indexOf('### Antes de la tercera ronda'), texto.indexOf('## 6. Cuándo se fusiona'));
+  const ejemplo = seccion.match(/```json\r?\n([\s\S]*?)```/)[1].replaceAll('<n>', '7');
+  const res = validarFoto(conFoto(raiz, JSON.parse(ejemplo)));
+  assert.equal(res.ok, true, res.motivo);
+  assert.equal(res.foto.evento, 'revision-pr');
+  for (const archivo of ARCHIVOS_REVISION_PR) assert.ok(seccion.includes(`\`${archivo}\``), archivo);
+});
+
+test('B10.1 C12: referencia/script.md documenta revision-pr con los motivos del codigo', () => {
+  const texto = fs.readFileSync(path.join(DIR_SCRIPTS, '..', 'referencia', 'script.md'), 'utf8');
+  const seccion = texto.slice(texto.indexOf('## Supervisor (`--supervisar`)'), texto.indexOf('## Paso a paso')).replace(/\s+/g, ' ');
+  for (const frase of [
+    '| `revision-pr` | `continuar`, `consultar` |',
+    'salvo en `revision-previa` y `revision-pr`',
+    'foto invalida: revisionPr debe ser un objeto',
+    'foto invalida: revisionPr.pr debe ser un entero mayor que 0',
+    'foto invalida: revisionPr.rondas debe ser 2',
+    'foto invalida: revisionPr.rondas es <n>: desde la cuarta ronda decide una persona',
+    'foto invalida: revisionPr.modeloPropuesta debe ser texto no vacio',
+    'foto invalida: revisionPr.revisores debe ser un arreglo con al menos un texto',
+    'foto invalida: revisionPr.revisores[<i>] debe ser texto no vacio',
+    'foto invalida: <nombre> debe ser un archivo con texto',
+    'configuracion: en revision-pr modelo debe nombrar opus, sonnet, haiku o fable',
+    'configuracion: <campo> no dice que modelo de Claude es',
+    'configuracion: el supervisor (<familia>) es el mismo modelo que propuso el arreglo',
+    'configuracion: el supervisor (<familia>) es el mismo modelo que reviso una de las rondas',
+    '[revision-pr.md](revision-pr.md), sección 5',
+  ]) {
+    assert.ok(seccion.includes(frase), frase);
+  }
 });

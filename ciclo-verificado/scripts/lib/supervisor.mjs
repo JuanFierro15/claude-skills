@@ -18,7 +18,7 @@ export const RUTA_PLANTILLA_SUPERVISOR = path.join(RAIZ_SKILL, 'plantillas', 'su
 
 export const RUTA_ESQUEMA_SUPERVISOR = path.join(RAIZ_SKILL, 'esquemas', 'supervisor.json');
 
-export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido', 'pregunta', 'permiso'];
+export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido', 'pregunta', 'permiso', 'revision-pr'];
 
 export const ACCIONES_SUPERVISOR = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar', 'permitir', 'negar'];
 
@@ -31,7 +31,14 @@ export const ACCIONES_POR_EVENTO = {
   'veredicto-invalido': ['relanzar', 'avisar'],
   pregunta: ['responder', 'consultar'],
   permiso: ['permitir', 'negar'],
+  'revision-pr': ['continuar', 'consultar'],
 };
+
+// En revision-pr la foto trae estos archivos y el supervisor no puede ser del
+// mismo modelo que propuso el arreglo ni que reviso alguna ronda.
+const ARCHIVOS_REVISION_PR = ['ronda-1.md', 'ronda-2.md', 'propuesta.md', 'diff.patch'];
+const EVENTOS_SIN_TURNO = ['revision-previa', 'revision-pr'];
+const FAMILIAS_CLAUDE = ['opus', 'sonnet', 'haiku', 'fable'];
 
 export const HERRAMIENTAS_SUPERVISOR = 'Read,Glob,Grep';
 
@@ -106,6 +113,43 @@ function validarRevisionAnterior(revision) {
   return null;
 }
 
+function tieneTexto(valor) {
+  return esTexto(valor) && valor.trim().length > 0;
+}
+
+// `statSync` antes de leer: una carpeta o una tuberia no cuentan como archivo.
+function esArchivoConTexto(ruta) {
+  try {
+    return fs.statSync(ruta).isFile() && tieneTexto(fs.readFileSync(ruta, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function validarRevisionPr(revisionPr, fotoDir) {
+  if (!esObjetoPlano(revisionPr)) return fotoInvalida('revisionPr', 'debe ser un objeto');
+  const { pr, rondas, modeloPropuesta, revisores } = revisionPr;
+  if (!Number.isInteger(pr) || pr <= 0) return fotoInvalida('revisionPr.pr', 'debe ser un entero mayor que 0');
+  if (rondas !== 2) {
+    const sobran = Number.isInteger(rondas) && rondas >= 3;
+    return fotoInvalida(
+      'revisionPr.rondas',
+      sobran ? `es ${rondas}: desde la cuarta ronda decide una persona` : 'debe ser 2',
+    );
+  }
+  if (!tieneTexto(modeloPropuesta)) return fotoInvalida('revisionPr.modeloPropuesta', 'debe ser texto no vacio');
+  if (!Array.isArray(revisores) || revisores.length === 0) {
+    return fotoInvalida('revisionPr.revisores', 'debe ser un arreglo con al menos un texto');
+  }
+  for (let i = 0; i < revisores.length; i += 1) {
+    if (!tieneTexto(revisores[i])) return fotoInvalida(`revisionPr.revisores[${i}]`, 'debe ser texto no vacio');
+  }
+  for (const nombre of ARCHIVOS_REVISION_PR) {
+    if (!esArchivoConTexto(path.join(fotoDir, nombre))) return fotoInvalida(nombre, 'debe ser un archivo con texto');
+  }
+  return null;
+}
+
 /**
  * Lee y valida `foto.json` de una carpeta. Devuelve `{ ok: true, foto }` o
  * `{ ok: false, motivo }`; nunca lanza.
@@ -135,7 +179,7 @@ export function validarFoto(fotoDir) {
   if (!esTexto(foto.bloque)) return fotoInvalida('bloque', 'debe ser texto');
   if (!esTexto(foto.detalleEvento)) return fotoInvalida('detalleEvento', 'debe ser texto');
 
-  const turnoOpcional = foto.evento === 'revision-previa' && (foto.turno === undefined || foto.turno === null);
+  const turnoOpcional = EVENTOS_SIN_TURNO.includes(foto.evento) && (foto.turno === undefined || foto.turno === null);
   if (!turnoOpcional) {
     const falla = validarTurno(foto.turno);
     if (falla) return falla;
@@ -144,6 +188,10 @@ export function validarFoto(fotoDir) {
   if (fallaLlamadas) return fallaLlamadas;
   if (foto.revisionAnterior !== undefined && foto.revisionAnterior !== null) {
     const falla = validarRevisionAnterior(foto.revisionAnterior);
+    if (falla) return falla;
+  }
+  if (foto.evento === 'revision-pr') {
+    const falla = validarRevisionPr(foto.revisionPr, fotoDir);
     if (falla) return falla;
   }
   return { ok: true, foto };
@@ -723,6 +771,37 @@ function configuracionInvalida(requisito) {
   return { ok: false, motivo: `configuracion: ${requisito}` };
 }
 
+// Familias de Claude que nombra un texto, como palabra entera: `sonnet5` y
+// `claude-sonnet-5-6` nombran sonnet; `sonnets` y `opusplan`, ninguna.
+function familiasDeClaude(nombre) {
+  const minusculas = nombre.toLowerCase();
+  return FAMILIAS_CLAUDE.filter((familia) => new RegExp(`(?<!\\p{L})${familia}(?!\\p{L})`, 'u').test(minusculas));
+}
+
+// En revision-pr el supervisor no puede ser el autor del arreglo ni un revisor.
+// Un nombre de Claude que no dice de que familia es se rechaza.
+function validarModeloRevisionPr(modelo, { modeloPropuesta, revisores }) {
+  const propias = familiasDeClaude(modelo);
+  if (propias.length !== 1) {
+    return configuracionInvalida('en revision-pr modelo debe nombrar opus, sonnet, haiku o fable');
+  }
+  const [familia] = propias;
+  const otros = [
+    { campo: 'revisionPr.modeloPropuesta', nombre: modeloPropuesta, hizo: 'propuso el arreglo' },
+    ...revisores.map((nombre, i) => ({ campo: `revisionPr.revisores[${i}]`, nombre, hizo: 'reviso una de las rondas' })),
+  ];
+  for (const { campo, nombre, hizo } of otros) {
+    const familias = familiasDeClaude(nombre);
+    if (nombre.toLowerCase().includes('claude') && familias.length !== 1) {
+      return configuracionInvalida(`${campo} no dice que modelo de Claude es`);
+    }
+    if (familias.includes(familia)) {
+      return configuracionInvalida(`el supervisor (${familia}) es el mismo modelo que ${hizo}`);
+    }
+  }
+  return null;
+}
+
 async function supervisarFoto(opciones) {
   if (!esObjetoPlano(opciones)) return configuracionInvalida('las opciones deben ser un objeto');
   const { fotoDir, modelo, effort, timeoutMinutos = 10, env, rutaPlantilla = RUTA_PLANTILLA_SUPERVISOR } = opciones;
@@ -738,6 +817,10 @@ async function supervisarFoto(opciones) {
     return configuracionInvalida('timeoutMinutos debe ser un entero mayor que 0');
   }
   const { foto } = lectura;
+  if (foto.evento === 'revision-pr') {
+    const falla = validarModeloRevisionPr(modelo, foto.revisionPr);
+    if (falla) return falla;
+  }
   const carpetaFoto = path.resolve(fotoDir);
 
   let plantilla;
