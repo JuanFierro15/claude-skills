@@ -140,10 +140,15 @@ function sinAdornos(texto) {
   }
   return salida.join(' ');
 }
+// El `(?<!...)` las mantiene lineales con miles de comillas seguidas.
+const COMILLAS_FINALES = /(?<!["'])["']+$/;
+const COLA_DE_COMILLAS = /(?<!["' ])["' ]+$/;
 export function normalizarSuite(texto, scriptTest = null) {
-  const s = sinAdornos(String(texto ?? '')).replace(/^npm (?:t|run test)(?= |$)/, 'npm test');
+  // Las órdenes llegan sin las comillas del final: aquí se quita toda la cola de
+  // comillas y espacios (`x "" ""`), o no coincidirían con el script o el flujo.
+  const s = sinAdornos(String(texto ?? '')).replace(/^npm (?:t|run test)(?= |$)/, 'npm test').replace(COLA_DE_COMILLAS, '');
   const guion = sinAdornos(String(scriptTest ?? ''));
-  return guion && (s === guion || s.startsWith(`${guion} `)) ? `npm test${s.slice(guion.length)}` : s;
+  return guion && (s === guion.replace(COLA_DE_COMILLAS, '') || s.startsWith(`${guion} `)) ? `npm test${s.slice(guion.length)}` : s;
 }
 // Un `cd <ruta>` al principio cambia la carpeta de la suite (un worktree, otro
 // repo). Una ruta que no se entiende deja la de la sesión.
@@ -215,7 +220,9 @@ function ordenesSuite(comando) {
     const desde = tramo.slice(PRE_ORDEN.exec(tramo)[0].length);
     if (!ORDEN_PRUEBA.test(desde)) continue;
     const corte = desde.search(TERMINADOR);
-    resultado.push((corte < 0 ? desde : desde.slice(0, corte)).trim());
+    // `inicios` a veces empareja una comilla que no es la del envoltorio y la
+    // de cierre queda pegada a la orden.
+    resultado.push((corte < 0 ? desde : desde.slice(0, corte)).trim().replace(COMILLAS_FINALES, ''));
   }
   return resultado;
 }

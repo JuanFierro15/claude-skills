@@ -157,8 +157,8 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
 ## Límites
 
 - Es un seguro contra olvidos, no una barrera: una fusión escrita de una forma
-  rara (dentro de un script, con un alias), desde la web de GitHub o fuera de
-  Claude Code no la ve.
+  rara (dentro de un script, con un alias, con `eval` o `bash -xc`), desde la
+  web de GitHub o fuera de Claude Code no la ve.
 - No revisa el texto que en Bash se guarda con `cat > archivo.md <<'EOF'` (o
   `>>`, `.txt`, `<<"EOF"`), porque ahí la terminal no ejecuta nada. Sí puede
   rechazar de más otros textos con la orden al inicio de una línea o después de

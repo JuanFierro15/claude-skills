@@ -34,8 +34,9 @@ for (const [nombre, comando] of Object.entries(RECHAZADAS)) {
     const t0 = process.cpuUsage();
     const salida = procesar({ tool_name: 'Bash', tool_input: { command: comando } }, { env: { CICLO_TURNO: '1' }, ejecutarGh: () => assert.fail('llamó a gh') });
     const uso = process.cpuUsage(t0), ms = (uso.user + uso.system) / 1000;
-    console.log(`${nombre}: ${Math.round(ms)} ms`);
-    assert.equal(JSON.parse(salida).hookSpecificOutput.permissionDecisionReason, MOTIVO_FUSION);
+    const h = JSON.parse(salida).hookSpecificOutput;
+    assert.equal(h.permissionDecision, 'deny');
+    assert.equal(h.permissionDecisionReason, MOTIVO_FUSION);
     assert.ok(ms < 1000, `${ms} ms`);
   });
 }
@@ -44,7 +45,6 @@ test('C6: heredocs completos y un cuerpo muy largo', () => {
     const t0 = process.cpuUsage();
     assert.equal(procesar({ tool_name: 'Bash', tool_input: { command: c } }, { env: {}, ejecutarGh: () => assert.fail('llamó a gh') }), '');
     const uso = process.cpuUsage(t0), ms = (uso.user + uso.system) / 1000;
-    console.log(`completos ${c.length}: ${Math.round(ms)} ms`);
     assert.ok(ms < 1000, `${ms} ms`);
   }
 });

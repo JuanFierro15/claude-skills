@@ -97,6 +97,7 @@ test('C5: la fusión real se decide igual que sin el heredoc', () => {
     assert.equal(con.llamadas.length, 2, bucket);
   }
   assert.equal(correr(`${real}\n${texto}`).salida, '');
+  assert.equal(correr(`${real}\n${texto}`, { bucket: 'fail' }).tipo, 'deny');
   assert.equal(correr(`${real}\n${texto}`, { bucket: 'fail' }).motivo, 'Fallaron los chequeos: pruebas. Corrige y empuja antes de fusionar.');
 });
 
