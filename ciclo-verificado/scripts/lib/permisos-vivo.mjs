@@ -102,8 +102,8 @@ function rutaDentroDe(objetivoReal, baseReal) {
 }
 
 // Resuelve una ruta absoluta siguiendo enlaces simbolicos. Si la punta no
-// existe todavia, resuelve el ancestro mas cercano que existe (sin cruzar un
-// enlace roto) y vuelve a pegar el resto.
+// existe todavia, resuelve el ancestro mas cercano que existe y vuelve a pegar
+// el resto. Un enlace roto, tambien en la punta, no se resuelve: da null.
 function resolverRutaReal(rutaAbs, cache) {
   if (cache && cache.has(rutaAbs)) return cache.get(rutaAbs);
   const guardar = (valor) => {
@@ -118,15 +118,15 @@ function resolverRutaReal(rutaAbs, cache) {
   const cola = [];
   let actual = rutaAbs;
   while (true) {
-    const padre = path.dirname(actual);
-    if (padre === actual) return guardar(null);
-    cola.unshift(path.basename(actual));
-    actual = padre;
     try {
       fs.lstatSync(actual);
     } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      return guardar(null);
+      if (err?.code !== 'ENOENT') return guardar(null);
+      const padre = path.dirname(actual);
+      if (padre === actual) return guardar(null);
+      cola.unshift(path.basename(actual));
+      actual = padre;
+      continue;
     }
     try {
       const baseReal = fs.realpathSync.native(actual);

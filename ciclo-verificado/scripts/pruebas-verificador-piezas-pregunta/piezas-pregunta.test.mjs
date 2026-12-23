@@ -260,11 +260,12 @@ test('C8: la matriz completa de evento, accion y respuesta', () => {
     negacion: ['relanzar', 'cancelar', 'avisar'],
     'veredicto-invalido': ['relanzar', 'avisar'],
     pregunta: ['responder', 'consultar'],
+    permiso: ['permitir', 'negar'],
   };
   assert.deepEqual(ACCIONES_POR_EVENTO, TABLA);
-  const causa = { continuar: 'ninguna', extender: 'ninguna', relanzar: 'infraestructura' };
+  const causa = { continuar: 'ninguna', extender: 'ninguna', permitir: 'ninguna', relanzar: 'infraestructura' };
   for (const evento of Object.keys(TABLA)) {
-    for (const accion of ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar']) {
+    for (const accion of ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar', 'permitir', 'negar']) {
       const v = { accion, tipoCausa: causa[accion] ?? 'orquestador', causa: 'c', evidencia: ['e'] };
       const permitida = TABLA[evento].includes(accion);
       const etiqueta = `${evento}/${accion}`;

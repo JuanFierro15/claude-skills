@@ -360,7 +360,10 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
     const enlaceArchivo = path.join(bloquePermitido, 'enlace.txt');
     const enlaceDir = path.join(bloquePermitido, 'enlace-dir');
     const enlaceRoto = path.join(bloquePermitido, 'enlace-roto');
+    // Windows crea este sin permisos especiales, asi que el caso corre siempre.
+    const enlaceDirRoto = path.join(bloquePermitido, 'enlace-dir-roto');
     crearJunction(path.dirname(secretoFuera), enlaceDir);
+    crearJunction(path.join(env.raiz, 'no-existe-jam-dir'), enlaceDirRoto);
     const conEnlaceArchivo = intentarCrearEnlaceArchivo(secretoFuera, enlaceArchivo);
     const conEnlaceRoto = intentarCrearEnlaceArchivo(path.join(env.raiz, 'no-existe-jam'), enlaceRoto);
 
@@ -401,6 +404,8 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
       path.join(enlaceDir, 'secreto.txt'),
       path.join(enlaceDir, 'aun-no-existe.txt'),
       ...(conEnlaceRoto ? [enlaceRoto] : []),
+      enlaceDirRoto,
+      path.join(enlaceDirRoto, 'x.txt'),
       'C:x',
     ]) {
       assert.equal(
