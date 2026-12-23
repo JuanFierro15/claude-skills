@@ -379,7 +379,9 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre, vigente = nul
   const sup = parsearSupervisor(cfg.supervisor);
   if (!sup.ok) return { ok: false, motivo: sup.motivo };
   const supervisor = sup.supervisor;
-  if (supervisor?.permisosEnVivo && tuvoToolPermission) {
+  // En una recarga manda el `supervisor` que ya corre: ese no se recarga.
+  const supervisorEnUso = vigente ? vigente.supervisor : supervisor;
+  if (supervisorEnUso?.permisosEnVivo && tuvoToolPermission) {
     return {
       ok: false,
       motivo: 'configuracion: permisosAgy.toolPermission no se puede usar con supervisor.permisosEnVivo (agy acp no lo aplica)',

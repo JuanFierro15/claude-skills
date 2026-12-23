@@ -2,8 +2,9 @@
 // clasificador puro, evento permiso, puente ACP, respaldo, limites,
 // continuaciones, auditoria, corte por tiempo y documentacion.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
@@ -433,27 +434,34 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
     fs.writeFileSync(path.join(dirFuera, 'f.txt'), 's', 'utf8');
     crearJunction(dirFuera, path.join(env.repo, 'link-dir'));
     const conEnlaceArchivo = intentarCrearEnlaceArchivo(secretoFuera, path.join(env.repo, 'link-archivo.txt'));
+    // Los sensibles existen: si no, `cat` los negaria solo por no encontrarlos.
+    for (const nombre of [
+      '.env',
+      '.env.local',
+      'a/secrets/b',
+      'a/SECRETS/b',
+      '.ssh/id_rsa',
+      '.aws/credentials',
+      '.credentials/token',
+      'x.pem',
+      'x.KEY',
+    ]) {
+      const ruta = path.join(env.repo, nombre);
+      fs.mkdirSync(path.dirname(ruta), { recursive: true });
+      fs.writeFileSync(ruta, 's', 'utf8');
+    }
 
     const validos = [
       'git status',
       'git status --short',
-      'git diff --stat src/base.js',
-      'git diff -U3 src/base.js',
       'git log -n 5 --oneline',
       'git log -n5',
-      'git show HEAD:src/base.js',
-      'git show HEAD~1',
       'git ls-files src',
       'git ls-tree -r HEAD',
-      'git cat-file -p HEAD',
       'git rev-parse --show-toplevel',
       'git rev-list --count HEAD',
       'git merge-base HEAD HEAD',
       'git describe --tags --always',
-      'git blame src/base.js',
-      'git grep -n const -- src',
-      'rg "const x" src/base.js',
-      'ls -la src',
       'cat src/base.js',
       'head -n 10 src/base.js',
       'tail -n 10 src/base.js',
@@ -463,12 +471,6 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
       'file src/base.js',
       'pwd',
       'sha256sum src/base.js',
-      'Get-Content -Path src/base.js -TotalCount 10',
-      'Get-ChildItem -Path src -Recurse',
-      'Select-String -Pattern x -Path src/base.js',
-      'Test-Path -Path src/base.js',
-      'Get-Item -Path src/base.js',
-      'Get-FileHash -Path src/base.js -Algorithm SHA256',
     ];
     for (const cmd of validos) {
       const res = clasificarPeticion({
@@ -481,6 +483,22 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
 
     const rutaAbs = path.join(env.repo, 'src', 'base.js');
     const enganios = [
+      // salieron de la lista fija
+      'git diff --stat src/base.js',
+      'git diff -U3 src/base.js',
+      'git show HEAD:src/base.js',
+      'git show HEAD~1',
+      'git cat-file -p HEAD',
+      'git blame src/base.js',
+      'git grep -n const -- src',
+      'rg "const x" src/base.js',
+      'ls -la src',
+      'Get-Content -Path src/base.js -TotalCount 10',
+      'Get-ChildItem -Path src -Recurse',
+      'Select-String -Pattern x -Path src/base.js',
+      'Test-Path -Path src/base.js',
+      'Get-Item -Path src/base.js',
+      'Get-FileHash -Path src/base.js -Algorithm SHA256',
       'git status && x',
       'git status; x',
       'git status | x',
@@ -637,20 +655,19 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
       'cat -s flujo src/base.js',
       // demasiado largo para ser una ruta
       `cat ${'a/'.repeat(3000)}b`,
-    ]) {
-      assert.equal(clasificar(cmd).decision, 'negar', `debia negar: ${JSON.stringify(cmd)}`);
-    }
-
-    for (const cmd of [
-      'git log --oneline -n 5 -- src/a.js',
+      // salieron de la lista fija
       'git show HEAD:src/a.js',
       'git blame -L 1,20 a.js',
       'git log -L 1,20 src/base.js',
       'git log --since=10:00',
       'git log --since=2.weeks',
       'Get-Content -Path "dos palabras.txt" -Tail 5',
-      'cat "src/base.js"',
     ]) {
+      assert.equal(clasificar(cmd).decision, 'negar', `debia negar: ${JSON.stringify(cmd)}`);
+    }
+
+    fs.writeFileSync(path.join(env.repo, 'dos palabras.txt'), 'x\n', 'utf8');
+    for (const cmd of ['git log --oneline -n 5 -- src/a.js', 'cat "src/base.js"', 'cat "dos palabras.txt"']) {
       const res = clasificar(cmd);
       assert.equal(res.decision, 'supervisor', `${cmd} -> ${res.motivo}`);
     }
@@ -678,14 +695,14 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
     if (fs.existsSync(path.join(env.repo, 'ENV~1'))) assert.equal(decidir('cat ENV~1'), 'negar');
 
     // Desde la raiz `enlace` no existe; desde `src` sale del repositorio.
-    assert.equal(decidir('cat enlace/f.txt'), 'supervisor');
-    assert.equal(decidir('cat enlace/f.txt', 'src'), 'negar');
+    assert.equal(decidir('git log -- enlace/f.txt'), 'supervisor');
+    assert.equal(decidir('git log -- enlace/f.txt', 'src'), 'negar');
     assert.equal(decidir('cat enlace/f.txt', path.join(env.repo, 'src')), 'negar');
     assert.equal(decidir('cat base.js', path.join(env.repo, 'src')), 'supervisor');
-    assert.equal(decidir('ls', 'secrets'), 'negar');
-    assert.equal(decidir('ls', 'interno'), 'negar');
-    assert.equal(decidir('ls', fuera), 'negar');
-    assert.equal(decidir('ls', 'src/..'), 'negar');
+    assert.equal(decidir('pwd', 'secrets'), 'negar');
+    assert.equal(decidir('pwd', 'interno'), 'negar');
+    assert.equal(decidir('pwd', fuera), 'negar');
+    assert.equal(decidir('pwd', 'src/..'), 'negar');
   });
 
   test('C3: una expresion que solo compila envuelta no cubre nada', (t) => {
@@ -712,17 +729,12 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
 
     // Cada comando aceptado, con los argumentos que la funcion valido.
     const nativos = [
-      ['git blame -L 1,20 a.js', ['blame', '-L', '1,20', 'a.js']],
-      ['git log --since=2.weeks -n10 -U3', ['log', '--since=2.weeks', '-n10', '-U3']],
-      ['git show HEAD:src/a.js HEAD~1 a^', ['show', 'HEAD:src/a.js', 'HEAD~1', 'a^']],
-      ['git grep -n "dos palabras" -- src a=b+c', ['grep', '-n', 'dos palabras', '--', 'src', 'a=b+c']],
+      ['git log -n10 --max-count=5 --skip 1', ['log', '-n10', '--max-count=5', '--skip', '1']],
+      ['git rev-list --count main..HEAD HEAD~1 a^ a@b', ['rev-list', '--count', 'main..HEAD', 'HEAD~1', 'a^', 'a@b']],
+      ['git log --oneline "dos palabras" -- src b+c', ['log', '--oneline', 'dos palabras', '--', 'src', 'b+c']],
       ['git log 010 1e3 1kb 0x10 1.50', ['log', '010', '1e3', '1kb', '0x10', '1.50']],
     ];
-    const cmdlets = [
-      'Get-Content -Path "dos palabras.txt" -Tail 5',
-      'cat 010',
-      'Get-Content 1kb',
-    ];
+    const cmdlets = ['cat "dos palabras.txt"', 'cat 010', 'cat 1kb'];
     for (const cmd of [...nativos.map(([cmd]) => cmd), ...cmdlets]) {
       const res = clasificarPeticion({ toolCall: { name: 'run_command', args: { CommandLine: cmd } }, allow: [], repo: env.repo });
       assert.equal(res.decision, 'supervisor', cmd);
@@ -757,7 +769,7 @@ describe('C3, C4, C5: clasificarPeticion pura', () => {
         nombres.push(`a${i}`);
         usado += nombres.at(-1).length + 1;
       }
-      return `cat ${nombres.join(' ')} sal/f.txt`;
+      return `git log ${nombres.join(' ')} sal/f.txt`;
     };
     const largos = [
       `cat ${'a '.repeat(50000)}../x`,
@@ -845,6 +857,7 @@ describe('C3 y C4: bordes del clasificador', () => {
     const env = crearEntorno(t);
     fs.mkdirSync(path.join(env.raiz, 'fuera'));
     crearJunction(path.join(env.raiz, 'fuera'), path.join(env.repo, 'sal'));
+    for (const nombre of ['a', 'aa', 'aaa']) fs.writeFileSync(path.join(env.repo, nombre), 'x', 'utf8');
     const del = (largo) => `cat ${'a '.repeat(2045)}${'a'.repeat(largo - 4094)}`;
     assert.equal(del(4096).length, 4096);
 
@@ -872,19 +885,21 @@ describe('C3 y C4: bordes del clasificador', () => {
       'head -5x src/base.js',
       'tail -5x src/base.js',
       del(4097),
+      'rg "x --follow" src',
+      'ls src/',
+      'git show HEAD:',
+      'git diff -U3',
+      'git log -U3',
+      'git show -U3',
     ]) {
       assert.equal(comando(env.repo, cmd).decision, 'negar', cmd.slice(0, 80));
     }
 
     for (const cmd of [
-      'rg "x --follow" src',
-      'ls src/',
+      'git log "x --follow" src',
+      'git log src/',
       'cat ./src/base.js',
-      'git show HEAD:',
       'git log -- -x',
-      'git diff -U3',
-      'git log -U3',
-      'git show -U3',
       'git rev-list -n5 HEAD',
       'head -5 src/base.js',
       'tail -5 src/base.js',
@@ -1793,7 +1808,7 @@ describe('C7-C11: ciclo completo con permisosEnVivo', () => {
             {
               permisos: [
                 cmd('git status'),
-                cmd('git diff --stat'),
+                cmd('git ls-files'),
                 cmd('git log -n 1'),
                 cmd('cat src/base.js'),
                 cmd('git status'), // repetido -> cache, no gasta cupo ni llama supervisor
@@ -1829,7 +1844,7 @@ describe('C7-C11: ciclo completo con permisosEnVivo', () => {
       permisosR0.map((p) => [p.detalle, p.decision, p.quien]),
       [
         ['git status', 'permitir', 'supervisor'],
-        ['git diff --stat', 'permitir', 'supervisor'],
+        ['git ls-files', 'permitir', 'supervisor'],
         ['git log -n 1', 'permitir', 'supervisor'],
         ['cat src/base.js', 'permitir', 'supervisor'],
         ['git status', 'permitir', 'supervisor'],
@@ -2064,7 +2079,7 @@ describe('C7-C11: ciclo completo con permisosEnVivo', () => {
 
     // Linea rota en permisos-*.jsonl se anota como falla sin tumbar el ciclo y detalle se recorta a 500
     const envRota = crearEntorno(t, { supervisor: { permisosEnVivo: true } });
-    const cmdLargo = `cat ${'a/'.repeat(300)}b.txt`;
+    const cmdLargo = `git log -- ${'a/'.repeat(300)}b.txt`;
     const rRota = correr(envRota, {
       claude: [supContinuar(), supPermitir('comando largo permitido')],
       agy: [
@@ -2195,5 +2210,791 @@ describe('C12: documentacion actualizada', () => {
     const esquema = JSON.parse(fs.readFileSync(path.join(RAIZ_SKILL, 'esquemas', 'supervisor.json'), 'utf8'));
     assert.ok(esquema.properties.accion.enum.includes('permitir'));
     assert.ok(esquema.properties.accion.enum.includes('negar'));
+  });
+});
+
+// ------------------------------ Correcciones de la revision: la lista fija
+
+describe('lista fija recortada', () => {
+  const preparar = (t) => {
+    const env = crearEntorno(t);
+    fs.writeFileSync(path.join(env.repo, 'src', 'a.js'), '1\n', 'utf8');
+    fs.writeFileSync(path.join(env.repo, 'src', 'b.js'), '2\n', 'utf8');
+    fs.writeFileSync(path.join(env.repo, 'dos palabras.txt'), 'x\n', 'utf8');
+    const clasificar = (CommandLine, extra = {}, allow = []) =>
+      clasificarPeticion({ toolCall: { name: 'run_command', args: { CommandLine, ...extra } }, allow, repo: env.repo });
+    const todos = (decision, comandos) => {
+      for (const cmd of comandos) {
+        const res = clasificar(cmd);
+        assert.equal(res.decision, decision, `${cmd} -> ${res.motivo}`);
+      }
+    };
+    return { env, clasificar, todos };
+  };
+
+  test('cada programa, subcomando y opcion de la tabla llega al supervisor', (t) => {
+    const { todos } = preparar(t);
+    const banderasGit = {
+      status: ['--short', '-s', '--branch', '-b', '--porcelain', '--long'],
+      log: ['--oneline', '--stat', '--shortstat', '--numstat', '--name-only', '--name-status', '--graph', '--decorate', '--all', '--merges', '--no-merges', '--first-parent', '--reverse'],
+      'ls-files': ['--cached', '-c', '--modified', '-m', '--deleted', '-d', '--others', '-o', '--exclude-standard', '--stage', '-s'],
+      'ls-tree': ['-r', '-d', '-t', '-l', '--long', '--name-only', '--full-name'],
+      'rev-parse': ['--short', '--abbrev-ref', '--verify', '--show-toplevel', '--is-inside-work-tree'],
+      'rev-list': ['--count', '--all', '--merges', '--no-merges', '--first-parent', '--reverse'],
+      'merge-base': ['--is-ancestor', '--all'],
+      describe: ['--tags', '--always', '--long', '--all'],
+    };
+    for (const [sub, banderas] of Object.entries(banderasGit)) {
+      todos('supervisor', [`git ${sub}`, ...banderas.map((bandera) => `git ${sub} ${bandera} HEAD`)]);
+    }
+    for (const [sub, conNumero] of Object.entries({ log: ['-n', '--max-count', '--skip'], 'rev-list': ['-n', '--max-count'], describe: ['--abbrev'] })) {
+      for (const opcion of conNumero) {
+        const pegado = opcion.startsWith('--') ? `${opcion}=5` : `${opcion}5`;
+        todos('supervisor', [`git ${sub} ${opcion} 5 HEAD`, `git ${sub} ${pegado} HEAD`]);
+      }
+    }
+    for (const programa of ['cat', 'nl', 'stat', 'sha256sum', 'file', 'wc', 'head', 'tail']) {
+      todos('supervisor', [`${programa} src/a.js`, `${programa} src/a.js src/b.js`, `${programa} -- src/a.js`]);
+    }
+    todos(
+      'supervisor',
+      ['file -b', 'file --brief', 'wc -l', 'wc -w', 'wc -c', 'wc -m', 'head -5', 'tail -5', 'head -n 5', 'head -n5', 'head -c 5', 'head -c5', 'tail -n 5', 'tail -n5', 'tail -c 5', 'tail -c5', 'head -123456789', 'head -n 123456789', 'tail -n123456789'].map(
+        (inicio) => `${inicio} src/a.js`,
+      ),
+    );
+    todos('supervisor', ['pwd', 'git log -n999999999', 'git log --max-count=999999999', 'git log --skip 999999999']);
+  });
+
+  test('lo que no esta en la tabla se niega, con o sin archivo', (t) => {
+    const { todos } = preparar(t);
+    todos('negar', [
+      'git diff',
+      'git show HEAD',
+      'git blame src/a.js',
+      'git grep a',
+      'git cat-file -p HEAD',
+      'rg a src/a.js',
+      'ls',
+      'ls src',
+      'Get-Content src/a.js',
+      'Get-ChildItem',
+      'Select-String x src/a.js',
+      'Test-Path src/a.js',
+      'Get-Item src/a.js',
+      'Get-FileHash src/a.js',
+      // opciones que salieron o que nunca entraron
+      'git status -u',
+      'git status --untracked-files',
+      'git status --ignored',
+      'git status -v',
+      'git status --porcelain=v1',
+      'git log -p',
+      'git log -n 1 -p',
+      'git log --patch',
+      'git log --format a',
+      'git log --since 2',
+      'git log -5',
+      'git log -U3',
+      'git log --oneline=1',
+      'git ls-files -i',
+      'git ls-tree -z HEAD',
+      'git rev-parse --short=7 HEAD',
+      'git rev-parse --all',
+      'git rev-list --objects HEAD',
+      'git rev-list --skip 1 HEAD',
+      'git merge-base --fork-point HEAD',
+      'git describe --dirty',
+      'cat -n src/a.js',
+      'nl -b a src/a.js',
+      'stat -L src/a.js',
+      'sha256sum -b src/a.js',
+      'file -L src/a.js',
+      'wc -L src/a.js',
+      'wc -5 src/a.js',
+      'cat -5 src/a.js',
+      'head --lines 5 src/a.js',
+      'head -q src/a.js',
+      'tail -f src/a.js',
+      'pwd -P',
+    ]);
+  });
+
+  test('el valor de una opcion con numero es de 1 a 9 cifras', (t) => {
+    const { todos } = preparar(t);
+    todos('negar', [
+      'git log -n',
+      'git log --max-count',
+      'git log --max-count=',
+      'git log -n=5',
+      'git log --skip5',
+      'git log -n x',
+      'git log -n -5',
+      'git log --max-count=x',
+      'git log --max-count=5x',
+      'git log -n5x',
+      'git log --x-n5',
+      'git log --x=5',
+      'git log --oneline=5',
+      'git describe --abbrev=',
+      'git log -n 1234567890',
+      'git log -n1234567890',
+      'git log --max-count=1234567890',
+      'head -1234567890 src/a.js',
+      'head -n 1234567890 src/a.js',
+      'head -n src/a.js',
+      'head -n -5 src/a.js',
+      'tail -c x src/a.js',
+    ]);
+  });
+
+  test('caracteres: ni dos puntos, comas ni iguales; ~ ^ @ solo en git y no al comienzo', (t) => {
+    const { env, todos } = preparar(t);
+    for (const nombre of ['a~b', 'a^b', 'a@b', 'a+b', 'a=b', 'a b']) {
+      fs.writeFileSync(path.join(env.repo, nombre), 'x', 'utf8');
+    }
+    todos('supervisor', ['git log a~1', 'git log b^', 'git log c@d', 'git log e+f', 'cat a+b', 'cat "a b"']);
+    todos('negar', [
+      'git log ~x',
+      'git log @x',
+      'git log a:b',
+      'git log a,b',
+      'git log a=b',
+      'git log "a=b"',
+      'git log " "',
+      'cat a~b',
+      'cat a^b',
+      'cat a@b',
+      'cat a=b',
+      'cat "a=b"',
+    ]);
+  });
+
+  test('cat y los demas solo leen archivos que existen, dentro del repositorio y nombrados uno por uno', (t) => {
+    const { env, todos } = preparar(t);
+    for (const programa of ['cat', 'nl', 'stat', 'sha256sum', 'file', 'wc', 'head', 'tail']) {
+      todos('negar', [programa, `${programa} src`, `${programa} .`, `${programa} noexiste.txt`, `${programa} src/a.js src`, `${programa} src/a.js noexiste`]);
+    }
+    todos('negar', ['wc -l', 'head -n 5', 'cat --', 'pwd src', 'pwd -- src/a.js']);
+    // Un enlace interno a un archivo normal vale; a `.env`, no.
+    fs.writeFileSync(path.join(env.repo, '.env'), 'CLAVE=1\n', 'utf8');
+    if (intentarCrearEnlaceArchivo(path.join(env.repo, 'src', 'a.js'), path.join(env.repo, 'bueno'))) {
+      todos('supervisor', ['cat bueno']);
+      intentarCrearEnlaceArchivo(path.join(env.repo, '.env'), path.join(env.repo, 'malo'));
+      todos('negar', ['cat malo']);
+    }
+  });
+
+  test('nada que muestre lo que no se nombra, salga del repositorio o sea sensible', (t) => {
+    const { env, todos } = preparar(t);
+    const en = (...partes) => path.join(env.repo, ...partes);
+    fs.mkdirSync(en('secrets'));
+    fs.mkdirSync(en('certs'));
+    for (const nombre of ['secrets/clave.txt', 'certs/privada.key', '.env', '.env.production', 'src/.env']) {
+      fs.writeFileSync(en(nombre), 'CLAVE=1\n', 'utf8');
+    }
+    git(env.repo, ['add', '-A', '-f']);
+    git(env.repo, ['commit', '-m', 'secretos']);
+    fs.mkdirSync(path.join(env.raiz, 'fuera'));
+    crearJunction(path.join(env.raiz, 'fuera'), en('enlace'));
+    intentarCrearEnlaceArchivo(en('.env'), en('src', 'enlace.txt'));
+    todos('negar', [
+      'rg .',
+      'rg a',
+      'rg --passthrough a .',
+      'git grep .',
+      'git show HEAD',
+      'git diff',
+      'git log -p',
+      'git log -n 1 -p',
+      'git blame a',
+      'git show :0:enlace',
+      'git diff ::enlace',
+      'git log -L :x:ENV~1',
+      'Get-Content -Path src -Filter enlace.txt',
+      'Get-Content -Path src -Filter ENV~1',
+      'Get-ChildItem -Recurse -Hidden',
+      'cat src',
+      'cat .',
+      'cat enlace',
+      'wc -l',
+      'cat noexiste.txt',
+      'cat a,b',
+      'cat ENV~1',
+      'cat src/enlace.txt',
+      'cat secrets/clave.txt',
+      'cat certs/privada.key',
+      'cat .env.production',
+      'cat src/.env',
+    ]);
+  });
+
+  test('siguen llegando al supervisor los comandos de lectura de siempre', (t) => {
+    const { todos } = preparar(t);
+    todos('supervisor', [
+      'git rev-list --count HEAD',
+      'git log --oneline -n 5 -- src/a.js',
+      'git log --stat main..HEAD',
+      'git ls-tree -r --name-only HEAD',
+      'cat src/a.js',
+      'head -n 5 src/a.js',
+      'tail -5 src/a.js',
+      'wc -l src/a.js src/b.js',
+      'cat "dos palabras.txt"',
+    ]);
+  });
+
+  test('el sandbox y la carpeta se niegan antes de mirar la lista del bloque', (t) => {
+    const { env, clasificar } = preparar(t);
+    const allow = ['command(npm test)'];
+    fs.mkdirSync(path.join(env.raiz, 'fuera'));
+    fs.mkdirSync(path.join(env.repo, 'secrets'));
+    crearJunction(path.join(env.raiz, 'fuera'), path.join(env.repo, 'sale'));
+    crearJunction(path.join(env.raiz, 'no-existe'), path.join(env.repo, 'roto'));
+    const resultado = (extra) => {
+      const res = clasificar('npm test', extra, allow);
+      return [res.decision, res.motivo];
+    };
+
+    for (const BypassSandbox of [true, 'true', 'false', 1, 0, '', {}]) {
+      assert.deepEqual(resultado({ BypassSandbox }), ['negar', 'pide correr fuera del sandbox'], JSON.stringify(BypassSandbox));
+    }
+    for (const BypassSandbox of [false, null, undefined]) {
+      assert.equal(resultado({ BypassSandbox })[0], 'permitir', String(BypassSandbox));
+    }
+    assert.deepEqual(clasificar('git status', { BypassSandbox: true }).motivo, 'pide correr fuera del sandbox');
+
+    const fueraDelRepo = ['..', 'src/..', 'sale', env.raiz, path.join(env.raiz, 'fuera'), 'roto/x', 5, 0, false, true, {}, ['src']];
+    if (process.platform === 'win32') fueraDelRepo.push('D:x', `${path.parse(env.repo).root.slice(0, 2)}src`);
+    for (const Cwd of fueraDelRepo) {
+      assert.deepEqual(resultado({ Cwd }), ['negar', 'carpeta fuera del repositorio'], JSON.stringify(Cwd));
+    }
+    for (const Cwd of [undefined, null, '', '.', 'src', path.join(env.repo, 'src'), env.repo, 'aun-no-existe', 'secrets']) {
+      assert.equal(clasificar('npm test', { Cwd }, allow).decision, 'permitir', String(Cwd));
+    }
+    // Sin repositorio no hay carpeta que entender; sin `Cwd`, la lista vale como antes.
+    const sinRepo = (Cwd) =>
+      clasificarPeticion({ toolCall: { name: 'run_command', args: { CommandLine: 'npm test', Cwd } }, allow }).decision;
+    assert.equal(sinRepo('src'), 'negar');
+    assert.equal(sinRepo(undefined), 'permitir');
+    assert.equal(sinRepo(''), 'permitir');
+
+    // Un repositorio vacio o que no se puede resolver niega el `Cwd`, sin lanzar.
+    const conRepo = (repo, Cwd) =>
+      clasificarPeticion({ toolCall: { name: 'run_command', args: { CommandLine: 'npm test', Cwd } }, allow, repo }).motivo;
+    assert.equal(conRepo('', 'src'), 'carpeta fuera del repositorio');
+    assert.equal(conRepo(path.join(env.repo, 'roto', 'x'), env.repo), 'carpeta fuera del repositorio');
+  });
+
+  test('el sandbox y la carpeta solo se miran en run_command', (t) => {
+    const { env } = preparar(t);
+    const res = clasificarPeticion({
+      toolCall: { name: 'read_file', args: { Path: 'src/a.js', Cwd: '..', BypassSandbox: true } },
+      allow: [`read_file(${env.repo})`],
+      repo: env.repo,
+    });
+    assert.equal(res.decision, 'permitir', res.motivo);
+  });
+
+  test('un guion solo con punto se niega; el guion en medio o el doble no', (t) => {
+    const { env, todos } = preparar(t);
+    for (const nombre of ['-x.y', '-a.env', '--x.y', 'mi-archivo.js']) {
+      fs.writeFileSync(path.join(env.repo, nombre), 'x', 'utf8');
+    }
+    todos('negar', ['cat -- -x.y', 'cat -- -a.env', 'git log -- -a.env', 'git log -- -x.y']);
+    todos('supervisor', ['cat mi-archivo.js', 'cat -- --x.y']);
+  });
+
+  test('guion bajo y barra invertida valen; las opciones entre comillas y un segundo -- no', (t) => {
+    const { env, todos } = preparar(t);
+    for (const nombre of [path.join('src', 'a_b.js'), 'src\\a.js']) {
+      fs.writeFileSync(path.join(env.repo, nombre), 'x', 'utf8');
+    }
+    todos('supervisor', ['cat src/a_b.js', 'cat src\\a.js']);
+    todos('negar', ['git status "--short"', 'cat -- src/a.js --']);
+  });
+
+  test('una ruta que empieza en la raiz o sube con .. se niega aunque caiga dentro del repositorio', (t) => {
+    const { env, todos } = preparar(t);
+    // La ruta larga, sin `~` de nombres cortos, y sin la unidad de Windows.
+    const desdeRaiz = path.join(fs.realpathSync.native(env.repo), 'src', 'a.js').replace(/^[A-Za-z]:/, '');
+    for (const ruta of [desdeRaiz.replace(/\\/g, '/'), desdeRaiz.replace(/\//g, '\\')]) {
+      todos('negar', [`cat "${ruta}"`, `git log "${ruta}"`]);
+    }
+    todos('negar', ['cat src/../src/a.js', 'git log src/../src/a.js']);
+  });
+});
+
+// ------------------------------ Correcciones de la revision: el puente
+
+/** Corre el puente en el proceso con un supervisor a medida. */
+async function correrCon(t, pasos, supervisor, cambios = {}) {
+  const puente = prepararPuente(t, pasos);
+  Object.assign(puente.pedido, cambios);
+  const restaurar = conVariables(t, puente.variables);
+  const consultas = [];
+  const res = await correrPuenteAcp(puente.pedido, {
+    armarFotoPermiso,
+    ejecutarSupervisor: async (datos) => {
+      consultas.push(datos.fotoDir);
+      return supervisor(consultas.length, puente);
+    },
+  });
+  restaurar();
+  const eventos = jsonl(`${puente.esc}.acp.jsonl`);
+  return {
+    ...puente,
+    res,
+    consultas,
+    eventos,
+    registro: jsonl(puente.pedido.registro),
+    sueltas: eventos.filter((e) => e.tipo === 'respuesta_suelta').map((e) => [e.resp.id, e.resp.result.outcome.outcome]),
+    opciones: eventos.filter((e) => e.tipo === 'permiso').map((e) => e.respuesta.result.outcome.optionId ?? 'cancelled'),
+    prompts: eventos.filter((e) => e.tipo === 'session/prompt').map((e) => e.prompt),
+  };
+}
+
+const suelta = (id, CommandLine) => ({
+  jsonrpc: '2.0',
+  id,
+  method: 'session/request_permission',
+  params: {
+    sessionId: 'c',
+    toolCall: { toolCallId: id, name: 'run_command', args: { CommandLine } },
+    options: [
+      { optionId: 'allow', kind: 'allow_once' },
+      { optionId: 'deny', kind: 'reject_once' },
+    ],
+  },
+});
+
+const pausa = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Espera a que aparezca `ruta`. */
+async function esperarRuta(ruta) {
+  const limite = Date.now() + 30000;
+  while (!fs.existsSync(ruta) && Date.now() < limite) await pausa(20);
+}
+
+describe('peticiones fuera de turno', () => {
+  test('antes del prompt, con un paso previo que despues falla', async (t) => {
+    const r = await correrCon(
+      t,
+      [{ alPedir: { 'session/set_model': [suelta('s1', 'git status')] }, fallarEn: 'session/set_model' }, respaldoOk],
+      () => veredicto('permitir'),
+    );
+    assert.equal(r.res.respaldo, true);
+    assert.equal(r.consultas.length, 0);
+    assert.deepEqual(r.registro.map((l) => l.decision), ['respaldo']);
+    assert.deepEqual(r.sueltas, [['s1', 'cancelled']]);
+  });
+
+  test('en el mismo volcado que la respuesta del prompt, antes o despues de ella', async (t) => {
+    const r = await correrCon(
+      t,
+      [
+        {
+          turnos: [
+            {
+              texto: 'ya entregado',
+              antesDeRespuesta: [suelta('a1', 'git status')],
+              trasRespuesta: [suelta('a2', 'git status'), suelta('a3', 'npm test'), suelta('a4', 'x;1')],
+            },
+          ],
+        },
+      ],
+      () => veredicto('permitir'),
+      { allow: ['command(npm test)'] },
+    );
+    assert.equal(r.consultas.length, 0);
+    assert.deepEqual(r.registro, []);
+    assert.equal(r.prompts.length, 1);
+    assert.equal(r.res.salida.response, 'ya entregado');
+    assert.deepEqual(r.sueltas, ['a1', 'a2', 'a3', 'a4'].map((id) => [id, 'cancelled']));
+  });
+
+  test('durante el cierre', async (t) => {
+    const r = await correrCon(t, [{ alCerrar: [suelta('c1', 'git status'), suelta('c2', 'x;1')], turnos: [{ texto: 'ok' }] }], () =>
+      veredicto('permitir'),
+    );
+    assert.equal(r.res.salida.status, 'SUCCESS');
+    assert.equal(r.consultas.length, 0);
+    assert.deepEqual(r.registro, []);
+    assert.equal(r.prompts.length, 1);
+  });
+
+  test('con agy muerto: ni la que se decidia ni las que hacian cola', async (t) => {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'permisos-cola-'));
+    t.after(() => fs.rmSync(raiz, { recursive: true, force: true }));
+    const archivoPid = path.join(raiz, 'pid');
+    const bandera = path.join(raiz, 'consultado');
+    const turno = {
+      escribirPid: archivoPid,
+      lineasSueltas: [suelta('m1', 'git status'), suelta('m2', 'cat src/base.js'), suelta('m3', 'x;1')],
+      esperarArchivo: bandera,
+      morir: true,
+    };
+    const r = await correrCon(t, [{ turnos: [turno] }], async () => {
+      fs.writeFileSync(bandera, 'si', 'utf8');
+      await esperarRuta(archivoPid);
+      const pid = Number(fs.readFileSync(archivoPid, 'utf8'));
+      const limite = Date.now() + 30000;
+      while (!terminoProceso(pid) && Date.now() < limite) await pausa(20);
+      await pausa(300);
+      return veredicto('permitir');
+    });
+    assert.equal(r.res.salida.status, 'ERROR');
+    assert.equal(r.consultas.length, 1);
+    assert.deepEqual(r.registro, []);
+  });
+
+  // Cada senal de que agy murio basta por si sola; se provocan sobre el proceso real.
+  test('con el stdin roto o el proceso ya terminado no se anota lo decidido', async (t) => {
+    const spawnReal = childProcess.spawn;
+    let hijo = null;
+    let cerrado = null;
+    t.mock.method(childProcess, 'spawn', (...args) => {
+      const creado = spawnReal(...args);
+      if (args[1]?.includes('acp')) {
+        hijo = creado;
+        cerrado = new Promise((resolve) => creado.once('close', resolve));
+      }
+      return creado;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const matar = {
+      stdin: () => hijo.stdin.emit('error', new Error('EPIPE')),
+      codigo: () => {
+        hijo.exitCode = 1;
+      },
+      senal: () => {
+        hijo.signalCode = 'SIGKILL';
+      },
+    };
+    for (const [nombre, provocar] of Object.entries(matar)) {
+      const r = await correrCon(
+        t,
+        [{ turnos: [{ permisos: [permiso('p1', 'git status')], texto: 'fin' }] }],
+        () => {
+          provocar();
+          return veredicto('permitir');
+        },
+        { allow: [] },
+      );
+      // El puente creyo muerto a un agy vivo: se espera a que salga antes de borrar su carpeta.
+      await cerrado;
+      assert.equal(r.consultas.length, 1, nombre);
+      assert.deepEqual(r.registro, [], nombre);
+    }
+  });
+});
+
+describe('revalidar, cache, preguntas, respaldo y uso', () => {
+  test('si atender la peticion lanza, se contesta cancelled', async (t) => {
+    // `String()` de este valor lanza.
+    const rara = { toolCall: { toolCallId: 'p1', name: 'search_web', args: { query: { toString: null, valueOf: null } } } };
+    const r = await correrCon(t, [{ turnos: [{ permisos: [{ ...rara, cortarAlNegar: false }], texto: 'fin' }] }], () =>
+      veredicto('permitir'),
+    );
+    assert.deepEqual(r.opciones, ['cancelled']);
+    assert.equal(r.res.salida.status, 'SUCCESS');
+    assert.deepEqual(r.registro, []);
+  });
+
+  /** Cambia `src` por un enlace a una carpeta de fuera con su propio `base.js`. */
+  const sacarSrc = (env) => {
+    const fuera = path.join(env.raiz, 'fuera');
+    fs.mkdirSync(fuera);
+    fs.writeFileSync(path.join(fuera, 'base.js'), 'secreto\n', 'utf8');
+    fs.rmSync(path.join(env.repo, 'src'), { recursive: true, force: true });
+    crearJunction(fuera, path.join(env.repo, 'src'));
+  };
+
+  test('si la ruta deja de valer mientras decide el supervisor, se niega aunque permita', async (t) => {
+    const r = await correrCon(t, [{ turnos: [{ permisos: [permiso('p1', 'cat src/base.js')], texto: 'fin' }] }], (n, { env }) => {
+      sacarSrc(env);
+      return veredicto('permitir');
+    });
+    assert.deepEqual(r.opciones, ['deny']);
+    assert.deepEqual(
+      [r.registro[0].decision, r.registro[0].quien, r.registro[0].causa],
+      ['negar', 'regla', 'comando fuera de la lista fija'],
+    );
+    assert.equal(r.registro[0].veredicto.accion, 'permitir');
+  });
+
+  test('una negacion del supervisor sigue siendo suya aunque la ruta ya no valga', async (t) => {
+    const r = await correrCon(t, [{ turnos: [{ permisos: [permiso('p1', 'cat src/base.js')], texto: 'fin' }] }], (n, { env }) => {
+      sacarSrc(env);
+      return veredicto('negar', 'no hace falta');
+    });
+    assert.deepEqual([r.registro[0].quien, r.registro[0].causa], ['supervisor', 'no hace falta']);
+  });
+
+  test('una decision guardada tampoco vale si la ruta ya no vale', async (t) => {
+    const r = await correrCon(
+      t,
+      [{ turnos: [{ permisos: [permiso('p1', 'cat src/base.js'), permiso('p2', 'pwd'), permiso('p3', 'cat src/base.js')], texto: 'fin' }] }],
+      (n, { env }) => {
+        if (n === 2) sacarSrc(env);
+        return veredicto('permitir');
+      },
+    );
+    assert.equal(r.consultas.length, 2);
+    assert.deepEqual(r.opciones, ['allow', 'allow', 'deny']);
+    assert.deepEqual([r.registro[2].decision, r.registro[2].quien], ['negar', 'regla']);
+  });
+
+  test('el mismo comando en otra carpeta se consulta de nuevo; en la misma, no', async (t) => {
+    const env = { carpetas: [undefined, '.', 'src', null, 'src/'] };
+    const puenteRepo = (Cwd, i) => {
+      const pedido = permiso(`p${i}`, 'git status');
+      if (Cwd !== undefined) pedido.toolCall.args.Cwd = Cwd;
+      return pedido;
+    };
+    const r = await correrCon(t, [{ turnos: [{ permisos: env.carpetas.map(puenteRepo), texto: 'fin' }] }], () => veredicto('permitir'));
+    assert.equal(r.consultas.length, 2);
+    assert.deepEqual(
+      r.registro.map((l) => l.cacheado === true),
+      [false, true, false, true, true],
+    );
+  });
+
+  test('la continuacion ofrece preguntar solo si el pedido lo admite', async (t) => {
+    const pasos = [{ turnos: [{ permisos: [permiso('p1', 'x;1')] }, { texto: 'fin' }] }];
+    const linea =
+      '[MODO EJECUTOR] El supervisor nego esta accion: run_command x;1. No la intentes de otra forma. Sigue con lo demas y termina la tarea.';
+    for (const [admitePreguntas, esperado] of [
+      [true, `${linea}\n\n${TEXTO_PREGUNTAR}`],
+      [false, linea],
+      [undefined, linea],
+      ['true', linea],
+    ]) {
+      const r = await correrCon(t, pasos, () => veredicto('permitir'), { admitePreguntas });
+      assert.equal(r.prompts[1], esperado, String(admitePreguntas));
+    }
+  });
+
+  test('un error sincrono de spawn en el respaldo deja su mensaje en stderr', async (t) => {
+    const r = await correrCon(t, [{ fallarEn: 'initialize' }], () => veredicto('permitir'), { argsRespaldo: ['-p', 'a\0b'] });
+    assert.deepEqual([r.res.respaldo, r.res.exitCode, r.res.stdout], [true, 1, '']);
+    assert.match(r.res.stderr, /^no se pudo ejecutar agy: .*null bytes/s);
+  });
+
+  test('sin usage en ningun prompt la salida no lo lleva; con uno basta', async (t) => {
+    const sin = await correrCon(t, [{ turnos: [{ texto: 'fin', sinUsage: true }] }], () => veredicto('permitir'));
+    assert.equal(sin.res.salida.status, 'SUCCESS');
+    assert.equal(Object.hasOwn(sin.res.salida, 'usage'), false);
+
+    const uno = await correrCon(
+      t,
+      [{ turnos: [{ permisos: [permiso('p1', 'x;1')] }, { texto: 'fin', sinUsage: true }] }],
+      () => veredicto('permitir'),
+    );
+    assert.equal(uno.res.salida.usage.total_tokens, 18);
+  });
+
+  test('el detalle del registro se recorta a 500 caracteres', async (t) => {
+    const r = await correrCon(t, [{ turnos: [{ permisos: [permiso('p1', 'x'.repeat(500)), permiso('p2', `${'x'.repeat(500)}y`)], texto: 'fin' }] }], () =>
+      veredicto('permitir'),
+    );
+    assert.deepEqual(
+      r.registro.map((l) => l.detalle),
+      ['x'.repeat(500), 'x'.repeat(500)],
+    );
+  });
+
+  test('de stderr se guardan los ultimos 32 000 caracteres', async (t) => {
+    for (const [largo, empieza] of [
+      [32000, 'A'],
+      [32001, 'x'],
+    ]) {
+      const stderr = `A${'x'.repeat(largo - 1)}`;
+      const r = await correrCon(t, [{ turnos: [{ morir: true, stderr }] }], () => veredicto('permitir'));
+      assert.equal(r.res.stderr.length, 32000);
+      assert.equal(r.res.stderr[0], empieza, String(largo));
+    }
+  });
+
+  test('la foto lleva las ultimas 30 llamadas de la sesion', async (t) => {
+    for (const [previas, primera] of [
+      [29, 'c0'],
+      [30, 'c1'],
+    ]) {
+      const lineasSueltas = Array.from({ length: previas }, (_, i) => ({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 'c', update: { sessionUpdate: 'tool_call', toolCallId: `c${i}`, name: 'read', args: { Path: `c${i}` } } },
+      }));
+      let llamadas;
+      const puente = prepararPuente(t, [{ turnos: [{ lineasSueltas, permisos: [permiso('p1', 'git status')], texto: 'fin' }] }]);
+      const restaurar = conVariables(t, puente.variables);
+      await correrPuenteAcp(puente.pedido, {
+        armarFotoPermiso: (datos) => {
+          llamadas = datos.lecturaLlamadas.llamadas;
+          return armarFotoPermiso(datos);
+        },
+        ejecutarSupervisor: async () => veredicto('permitir'),
+      });
+      restaurar();
+      assert.equal(llamadas.length, 30);
+      assert.equal(llamadas[0].detalle, primera);
+      assert.equal(llamadas[29].detalle, 'git status');
+    }
+  });
+});
+
+// ------------------------------ Correcciones de la revision: fotos y configuracion
+
+describe('fotos y configuracion', () => {
+  const datosFoto = (env) => ({
+    bloqueDir: env.bloque,
+    bloque: env.bloqueNombre,
+    repo: env.repo,
+    rol: 'implementador',
+    motor: 'agy',
+    modelo: 'm',
+    ronda: 0,
+    revision: 1,
+    minutosTranscurridos: 0,
+    timeoutMinutos: 60,
+    extensiones: 0,
+    accion: 'run_command',
+    detalle: 'git status',
+    prompt: 'p',
+    lecturaLlamadas: { disponible: true, llamadas: [] },
+  });
+
+  test('un archivo opcional que es una carpeta se deja fuera de la foto', (t) => {
+    const env = crearEntorno(t);
+    fs.mkdirSync(path.join(env.bloque, 'aclaraciones.md'));
+    const { fotoDir } = armarFotoPermiso(datosFoto(env));
+    assert.equal(validarFoto(fotoDir).ok, true);
+    assert.equal(fs.existsSync(path.join(fotoDir, 'aclaraciones.md')), false);
+
+    fs.rmSync(path.join(env.bloque, 'aclaraciones.md'), { recursive: true });
+    fs.writeFileSync(path.join(env.bloque, 'aclaraciones.md'), 'dicho', 'utf8');
+    const otra = armarFotoPermiso(datosFoto(env));
+    assert.equal(fs.readFileSync(path.join(otra.fotoDir, 'aclaraciones.md'), 'utf8'), 'dicho');
+  });
+
+  test('una recarga rechaza toolPermission segun el supervisor vigente, no el nuevo', (t) => {
+    for (const [vigente, nuevo, ok] of [
+      [{ permisosEnVivo: true }, {}, false],
+      [{}, { permisosEnVivo: true }, true],
+    ]) {
+      const env = crearEntorno(t, { supervisor: vigente });
+      const { config } = validarYLeerConfiguracion(env.bloque, env.bloqueNombre);
+      fs.writeFileSync(
+        path.join(env.bloque, 'permisos.json'),
+        JSON.stringify({ toolPermission: 'strict', permissions: { allow: ['command(git status)'] } }),
+      );
+      const rutaCiclo = path.join(env.bloque, 'ciclo.json');
+      const ciclo = JSON.parse(fs.readFileSync(rutaCiclo, 'utf8'));
+      fs.writeFileSync(rutaCiclo, JSON.stringify({ ...ciclo, supervisor: nuevo, permisosAgy: 'permisos.json' }));
+      const recarga = recargarEncargo(config, env.bloque, env.bloqueNombre);
+      assert.equal(recarga.ok, ok, recarga.motivo);
+      if (!ok) assert.match(recarga.motivo, /toolPermission/);
+    }
+  });
+
+  const supRelanzar = () =>
+    pasoSup({ accion: 'relanzar', tipoCausa: 'agente', causa: 'no insistas', evidencia: ['foto.json'], mensajeAgente: 'sigue sin escribir' });
+  const negada = (id) => ({ toolCall: { toolCallId: id, name: 'write_file', args: { Path: id } } });
+  const fotoNegacion = (env, nombre) =>
+    JSON.parse(fs.readFileSync(path.join(env.bloque, 'supervisor', nombre, 'foto.json'), 'utf8')).detalleEvento;
+
+  test('sin mas preguntas no se ofrece preguntar, tampoco al relanzar; las fotos del primer intento quedan', (t) => {
+    const env = crearEntorno(t, { supervisor: { permisosEnVivo: true } });
+    const pregunta = (texto) => ({
+      sessionId: 'conv-q',
+      turnos: [{ texto: `PREGUNTA AL SUPERVISOR\n${texto}` }],
+    });
+    const lectura = { toolCall: { toolCallId: 'g1', name: 'run_command', args: { CommandLine: 'git status' } } };
+    const supResponder = () =>
+      pasoSup({ accion: 'responder', tipoCausa: 'ninguna', causa: 'claro', evidencia: ['instruccion.md'], respuesta: 'si' });
+    const r = correr(env, {
+      claude: [
+        supContinuar(),
+        supResponder(),
+        supResponder(),
+        supResponder(),
+        supPermitir('primer intento'),
+        supRelanzar(),
+        supPermitir('relanzado'),
+      ],
+      agy: [
+        // El primer turno si ofrece preguntar tras una negacion.
+        { sessionId: 'conv-q', turnos: [{ permisos: [negada('n0')] }, { texto: 'PREGUNTA AL SUPERVISOR\nP1' }] },
+        pregunta('P2'),
+        pregunta('P3'),
+        pregunta('P4'),
+        { sessionId: 'conv-q', turnos: [{ permisos: [lectura, negada('n1')] }] },
+        { sessionId: 'conv-q', turnos: [{ permisos: [lectura, negada('n2')] }, { texto: 'fin', escribir: { 'src/a.js': 'a' } }] },
+        verifAgy(),
+      ],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const prompts = r.acp.filter((e) => e.tipo === 'session/prompt').map((e) => e.prompt);
+    const continuaciones = prompts.filter((p) => p.startsWith('[MODO EJECUTOR] El supervisor nego esta accion'));
+    assert.equal(continuaciones.length, 7);
+    assert.equal(continuaciones[0].endsWith(TEXTO_PREGUNTAR), true);
+    assert.deepEqual(
+      continuaciones.slice(1).filter((p) => p.includes('PREGUNTA AL SUPERVISOR')),
+      [],
+    );
+
+    const carpeta = (nombre) => path.join(env.bloque, 'supervisor', nombre);
+    assert.equal(fs.existsSync(carpeta('permiso-r0-implementador-respuesta-4-1')), true);
+    assert.equal(fs.existsSync(carpeta('permiso-r0-implementador-respuesta-4-relanzado-1')), true);
+
+    const detalle = fotoNegacion(env, 'negacion-r0-implementador-respuesta-4-1');
+    assert.ok(detalle.includes('Por agy acp, el turno siguio 5 veces tras negar y se agoto.'));
+    assert.equal(detalle.includes('En -p'), false);
+  });
+
+  test('tras caer a agy -p, la foto de la negacion dice lo de -p', (t) => {
+    const env = crearEntorno(t, { supervisor: { permisosEnVivo: true } });
+    const r = correr(env, {
+      claude: [supContinuar(), pasoSup({ accion: 'avisar', tipoCausa: 'agente', causa: 'negado', evidencia: ['foto.json'] })],
+      agy: [
+        { fallarEn: 'initialize' },
+        { salida: { conversation_id: 'conv-resp', status: 'SUCCESS', denied_actions: [{ display_name: 'npm test', action: 'command' }] } },
+      ],
+    });
+    assert.equal(r.resultado.codigo, 'PERMISO_NEGADO', r.stderr);
+    const detalle = fotoNegacion(env, 'negacion-r0-implementador-1');
+    assert.ok(detalle.includes('En -p, agy cancela el turno entero al negar.'));
+    assert.equal(detalle.includes('Por agy acp'), false);
+  });
+
+  test('un veredicto anulado por una regla cuenta como llamada del supervisor', (t) => {
+    const env = crearEntorno(t, { supervisor: { permisosEnVivo: true } });
+    const registro = path.join(env.bloque, 'supervisor', 'permisos-r0-implementador.jsonl');
+    const entrada = {
+      accion: 'run_command',
+      detalle: 'cat src/base.js',
+      decision: 'negar',
+      quien: 'regla',
+      causa: 'comando fuera de la lista fija',
+      veredicto: { accion: 'permitir', tipoCausa: 'ninguna', causa: 'ok', evidencia: ['foto.json'] },
+    };
+    const r = correr(env, {
+      claude: [supContinuar()],
+      agy: [
+        {
+          sessionId: 'conv-anulada',
+          turnos: [{ escribir: { [registro]: `${JSON.stringify(entrada)}\n`, 'src/a.js': 'a' }, texto: 'ok' }],
+        },
+        verifAgy(),
+      ],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const [llamada] = r.resultado.supervisor.llamadas.filter((l) => l.evento === 'permiso');
+    assert.deepEqual([llamada.accion, llamada.accionAplicada], ['permitir', 'negar']);
   });
 });

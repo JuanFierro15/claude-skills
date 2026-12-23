@@ -509,21 +509,34 @@ demás motores no cambian.
 
 - `agy acp` no acepta `--settings`: con `permisosEnVivo`, la lista global de
   agy sigue valiendo además de `permisosAgy`, y `permisosAgy` no puede traer
-  `toolPermission`.
-- **Quién decide** (`clasificarPeticion` en `lib/permisos-vivo.mjs`): 1) la
-  lista `allow` de `permisosAgy` (`command(...)`, `command(regex:...)` entero
-  con `^(?:...)$` y `read_file(...)` por ruta real); 2) la forma fija de
-  lectura (un `run_command` de una sola línea, separado por un espacio, con
-  programa/subcomando y opciones de tabla fija, sin caracteres prohibidos ni
-  rutas fuera de `repo` ni segmentos sensibles) consulta al supervisor con
-  `armarFotoPermiso` en `supervisor/permiso-<turno>-<n>/`; 3) todo lo demás se
-  niega. La forma sigue cómo parte los argumentos PowerShell 5.1 (comillas
-  que encierran el argumento entero, coma solo en `-L <número>,<número>` de
-  git, dos puntos solo en git, sin `.` ni `:` tras un solo guion) y resuelve
-  las rutas reales desde `args.Cwd`; el detalle está en [agy.md](agy.md).
+  `toolPermission` (en una recarga cuenta el `supervisor` que ya corre). La
+  lista fija no cubre lo que la lista global de agy ya deja correr.
+- **Fuera de turno:** solo se atiende un permiso mientras hay un
+  `session/prompt` sin respuesta y agy sigue vivo. Antes del prompt, después de
+  su respuesta (aunque venga en el mismo volcado), durante el cierre o con agy
+  muerto, incluidas las que hacían cola, no se consulta, no se anota ni cuenta
+  como negación; con stdin abierto se contesta `cancelled`.
+- **Quién decide** (`clasificarPeticion` en `lib/permisos-vivo.mjs`): 0) antes
+  de la lista del bloque, un `run_command` con `BypassSandbox` (salvo `false` o
+  `null`) o con un
+  `Cwd` que sale de `repo` o no se entiende se niega; 1) la lista `allow` de
+  `permisosAgy` (`command(...)`, `command(regex:...)` entero con `^(?:...)$` y
+  `read_file(...)` por ruta real); 2) la lista fija consulta al supervisor con
+  `armarFotoPermiso` en `supervisor/permiso-<logBase>-<n>/`; 3) todo lo demás
+  se niega.
+- **La lista fija** sigue un principio: un comando muestra solo nombres,
+  conteos e identificadores del repositorio, o lee archivos nombrados uno por
+  uno; nunca recorre carpetas leyendo contenido ni muestra el contenido de una
+  revisión. Son `git` con `status`, `log`, `ls-files`, `ls-tree`, `rev-parse`,
+  `rev-list`, `merge-base` y `describe` (argumentos: revisiones o rutas);
+  `cat`, `nl`, `stat`, `sha256sum`, `file`, `wc`, `head` y `tail` (al menos un
+  archivo que exista, nunca una carpeta); y `pwd`. La tabla de opciones y la
+  forma están en [agy.md](agy.md).
 - **Topes, respaldo y registro:** máximo 5 consultas al supervisor por turno
-  (sin repetir el mismo comando) y máximo 5 continuaciones automáticas en la
-  misma sesión tras una negación sin texto posterior; si falla algo antes de
+  (sin repetir el mismo comando en la misma carpeta; tras el permiso del
+  supervisor, o con uno guardado, se clasifica otra vez antes de contestar) y
+  máximo 5 continuaciones automáticas en la misma sesión tras una negación sin
+  texto posterior; si falla algo antes de
   `session/prompt`, o un paso previo no contesta en 60 s (`CICLO_ACP_PASO_MS`
   en las pruebas), cierra ese `agy acp`, anota el fallo en el registro y
   corre `agy` con `argsRespaldo`. Un error al escribirle a un agy muerto
@@ -1051,7 +1064,8 @@ prueba final y los ids de conversación:
   `tiempo` llega tras terminar el turno), `fallas` guarda las llamadas que
   fallaron y también los fallos al armar una foto o al escribir un archivo del
   bloque (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en `tiempo`,
-  `negacion`, `pregunta` y `veredicto-invalido`, `turno` como `r<k>-<rol>`),
+  `negacion`, `pregunta`, `permiso` y `veredicto-invalido`, `turno` como
+  `r<k>-<rol>`),
   `accesosFuera` guarda los accesos de clase `fuera` del supervisor (con
   `foto`) y `sinAuditar` guarda `{ foto, motivo }` cuando no se pudo auditar
   su sesión. El consumo del supervisor no se suma a `consumo`.

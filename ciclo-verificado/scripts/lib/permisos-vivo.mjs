@@ -7,656 +7,76 @@ import path from 'node:path';
 
 import { esObjetoPlano, normalizarRuta } from './comun.mjs';
 
-const CARACTER_ARGUMENTO = /^[A-Za-z0-9._/\\:=,+\-^~@]$/;
+// `=` solo sirve para pegarle el valor a una opcion larga: ningun argumento lo lleva.
+const CARACTER_ARGUMENTO = /^[A-Za-z0-9._/\\+\-~^@=]$/;
+
+// El valor de una opcion con numero.
+const NUMERO = /^\d{1,9}$/;
 
 const SEGMENTOS_SENSIBLES = new Set(['.git', '.ssh', '.aws', '.credentials', 'secrets', '.env']);
 
 // Cada argumento se resuelve en disco: sin tope, un comando enorme tarda segundos.
 const LIMITE_COMANDO = 4096;
 
-const TABLA_OPCIONES_GIT = {
-  status: {
-    bandera: new Set([
-      '--short',
-      '-s',
-      '--branch',
-      '-b',
-      '--porcelain',
-      '--untracked-files',
-      '-u',
-      '--ignored',
-      '--long',
-      '-v',
-      '--verbose',
-      '--show-stash',
-      '--ahead-behind',
-      '--no-ahead-behind',
-      '--renames',
-      '--no-renames',
-      '-z',
-      '--null',
-    ]),
-    conValor: new Set(['--porcelain', '--untracked-files', '-u', '--ignore-submodules']),
-    cortoNumerico: null,
-  },
-  diff: {
-    bandera: new Set([
-      '--staged',
-      '--cached',
-      '--stat',
-      '--numstat',
-      '--shortstat',
-      '--summary',
-      '--name-only',
-      '--name-status',
-      '--check',
-      '--patch',
-      '-p',
-      '--no-patch',
-      '-s',
-      '--raw',
-      '--abbrev',
-      '--full-index',
-      '--binary',
-      '--color',
-      '--no-color',
-      '--word-diff',
-      '--color-words',
-      '--compact-summary',
-      '--dirstat',
-      '--cumulative',
-      '--find-renames',
-      '-M',
-      '--find-copies',
-      '-C',
-      '--no-renames',
-      '--ignore-all-space',
-      '-w',
-      '--ignore-space-change',
-      '-b',
-      '--ignore-space-at-eol',
-      '--ignore-blank-lines',
-      '--function-context',
-      '-W',
-      '--no-prefix',
-      '--relative',
-      '--exit-code',
-      '--quiet',
-      '--no-ext-diff',
-      '--no-textconv',
-      '-R',
-      '--patience',
-      '--minimal',
-      '--histogram',
-    ]),
-    conValor: new Set([
-      '-U',
-      '--unified',
-      '--diff-filter',
-      '--find-renames',
-      '-M',
-      '--find-copies',
-      '-C',
-      '--abbrev',
-      '--relative',
-      '--word-diff',
-      '--submodule',
-      '--color',
-      '--inter-hunk-context',
-      '--dirstat',
-      '--diff-algorithm',
-    ]),
-    cortoNumerico: /^-U\d+$/,
-  },
-  log: {
-    bandera: new Set([
+// Principio de la lista fija: un comando muestra solo nombres, conteos e
+// identificadores del repositorio, o lee archivos nombrados uno por uno. Nunca
+// recorre carpetas leyendo contenido ni muestra el contenido de una revision.
+function opciones(bandera, conNumero = []) {
+  return { bandera: new Set(bandera), conNumero: new Set(conNumero) };
+}
+
+// Sus argumentos son revisiones o rutas.
+const TABLA_GIT = {
+  status: opciones(['--short', '-s', '--branch', '-b', '--porcelain', '--long']),
+  log: opciones(
+    [
       '--oneline',
       '--stat',
-      '--numstat',
       '--shortstat',
-      '--summary',
+      '--numstat',
       '--name-only',
       '--name-status',
       '--graph',
       '--decorate',
-      '--no-decorate',
       '--all',
-      '--branches',
-      '--tags',
-      '--remotes',
-      '--first-parent',
       '--merges',
       '--no-merges',
+      '--first-parent',
       '--reverse',
-      '--patch',
-      '-p',
-      '--no-patch',
-      '-s',
-      '--raw',
-      '--abbrev-commit',
-      '--no-abbrev-commit',
-      '--full-history',
-      '--simplify-by-decoration',
-      '--follow',
-      '--color',
-      '--no-color',
-      '--date-order',
-      '--author-date-order',
-      '--topo-order',
-      '--relative-date',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--parents',
-      '--children',
-      '--left-right',
-      '--cherry-pick',
-      '--cherry-mark',
-      '--boundary',
-      '-R',
-      '--all-match',
-      '--invert-grep',
-      '-i',
-      '--regexp-ignore-case',
-      '-E',
-      '--extended-regexp',
-      '-F',
-      '--fixed-strings',
-      '--pickaxe-all',
-      '--pickaxe-regex',
-    ]),
-    conValor: new Set([
-      '-n',
-      '--max-count',
-      '--skip',
-      '--since',
-      '--after',
-      '--until',
-      '--before',
-      '--author',
-      '--committer',
-      '--grep',
-      '-S',
-      '-G',
-      '--format',
-      '--pretty',
-      '--date',
-      '--decorate',
-      '--abbrev',
-      '-U',
-      '--unified',
-      '--diff-filter',
-      '-L',
-    ]),
-    cortoNumerico: /^-(?:n|U)\d+$/,
-  },
-  show: {
-    bandera: new Set([
-      '--stat',
-      '--numstat',
-      '--shortstat',
-      '--summary',
-      '--name-only',
-      '--name-status',
-      '--oneline',
-      '--patch',
-      '-p',
-      '--no-patch',
-      '-s',
-      '--raw',
-      '--abbrev-commit',
-      '--color',
-      '--no-color',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--quiet',
-      '-q',
-      '--first-parent',
-    ]),
-    conValor: new Set(['--format', '--pretty', '--date', '--abbrev', '-U', '--unified', '--diff-filter']),
-    cortoNumerico: /^-U\d+$/,
-  },
-  'ls-files': {
-    bandera: new Set([
-      '--cached',
-      '-c',
-      '--deleted',
-      '-d',
-      '--modified',
-      '-m',
-      '--others',
-      '-o',
-      '--ignored',
-      '-i',
-      '--stage',
-      '-s',
-      '--unmerged',
-      '-u',
-      '--killed',
-      '-k',
-      '--directory',
-      '--no-empty-directory',
-      '--full-name',
-      '--exclude-standard',
-      '--error-unmatch',
-      '-z',
-      '--eol',
-      '--deduplicate',
-      '--sparse',
-    ]),
-    conValor: new Set(['--exclude', '-x', '--exclude-from', '-X', '--exclude-per-directory', '--abbrev', '--format']),
-    cortoNumerico: null,
-  },
-  'ls-tree': {
-    bandera: new Set(['-d', '-r', '-t', '-l', '--long', '--name-only', '--name-status', '--full-name', '--full-tree', '-z', '--object-only']),
-    conValor: new Set(['--abbrev', '--format']),
-    cortoNumerico: null,
-  },
-  'cat-file': {
-    bandera: new Set(['-t', '-s', '-e', '-p']),
-    conValor: new Set(),
-    cortoNumerico: null,
-  },
-  'rev-parse': {
-    bandera: new Set([
-      '--verify',
-      '-q',
-      '--quiet',
-      '--short',
-      '--abbrev-ref',
-      '--symbolic',
-      '--symbolic-full-name',
-      '--show-toplevel',
-      '--show-cdup',
-      '--show-prefix',
-      '--is-inside-work-tree',
-      '--is-inside-git-dir',
-      '--is-bare-repository',
-      '--show-superproject-working-tree',
-      '--all',
-      '--branches',
-      '--tags',
-      '--remotes',
-    ]),
-    conValor: new Set(['--short', '--abbrev-ref', '--branches', '--tags', '--remotes']),
-    cortoNumerico: null,
-  },
-  'rev-list': {
-    bandera: new Set([
-      '--count',
-      '--oneline',
-      '--header',
-      '--parents',
-      '--children',
-      '--first-parent',
-      '--merges',
-      '--no-merges',
-      '--reverse',
-      '--left-right',
-      '--cherry-pick',
-      '--cherry-mark',
-      '--boundary',
-      '--all',
-      '--branches',
-      '--tags',
-      '--remotes',
-      '--topo-order',
-      '--date-order',
-      '--author-date-order',
-      '--abbrev-commit',
-      '--objects',
-      '--quiet',
-      '-q',
-    ]),
-    conValor: new Set(['-n', '--max-count', '--skip', '--since', '--after', '--until', '--before', '--author', '--committer', '--grep', '--abbrev']),
-    cortoNumerico: /^-n\d+$/,
-  },
-  'merge-base': {
-    bandera: new Set(['--is-ancestor', '--fork-point', '--independent', '--octopus', '--all']),
-    conValor: new Set(),
-    cortoNumerico: null,
-  },
-  describe: {
-    bandera: new Set(['--all', '--tags', '--always', '--long', '--first-parent', '--dirty', '--broken', '--exact-match', '--contains']),
-    conValor: new Set(['--abbrev', '--match', '--exclude', '--dirty', '--broken', '--candidates']),
-    cortoNumerico: null,
-  },
-  blame: {
-    bandera: new Set([
-      '-l',
-      '-t',
-      '-f',
-      '--show-name',
-      '-n',
-      '--show-number',
-      '-s',
-      '-e',
-      '--show-email',
-      '-w',
-      '-M',
-      '-C',
-      '-p',
-      '--porcelain',
-      '--line-porcelain',
-      '--incremental',
-      '--root',
-      '--first-parent',
-      '--color-lines',
-      '--color-by-age',
-    ]),
-    conValor: new Set(['-L', '-S', '--since', '--abbrev', '-M', '-C']),
-    cortoNumerico: null,
-  },
-  grep: {
-    bandera: new Set([
-      '-n',
-      '--line-number',
-      '-i',
-      '--ignore-case',
-      '-w',
-      '--word-regexp',
-      '-v',
-      '--invert-match',
-      '-h',
-      '-H',
-      '--full-name',
-      '-E',
-      '--extended-regexp',
-      '-G',
-      '--basic-regexp',
-      '-F',
-      '--fixed-strings',
-      '-P',
-      '--perl-regexp',
-      '-l',
-      '--files-with-matches',
-      '--name-only',
-      '-L',
-      '--files-without-match',
-      '-c',
-      '--count',
-      '--heading',
-      '--break',
-      '--show-function',
-      '-p',
-      '--function-context',
-      '-W',
-      '--all-match',
-      '--quiet',
-      '-q',
-      '-z',
-      '--null',
-      '--cached',
-      '--color',
-      '--no-color',
-      '--column',
-      '-o',
-      '--only-matching',
-    ]),
-    conValor: new Set(['-e', '-A', '-B', '-C', '--context', '--after-context', '--before-context', '-m', '--max-count', '--max-depth', '--color', '--threads']),
-    cortoNumerico: null,
-  },
+    ],
+    ['-n', '--max-count', '--skip'],
+  ),
+  'ls-files': opciones([
+    '--cached',
+    '-c',
+    '--modified',
+    '-m',
+    '--deleted',
+    '-d',
+    '--others',
+    '-o',
+    '--exclude-standard',
+    '--stage',
+    '-s',
+  ]),
+  'ls-tree': opciones(['-r', '-d', '-t', '-l', '--long', '--name-only', '--full-name']),
+  'rev-parse': opciones(['--short', '--abbrev-ref', '--verify', '--show-toplevel', '--is-inside-work-tree']),
+  'rev-list': opciones(['--count', '--all', '--merges', '--no-merges', '--first-parent', '--reverse'], ['-n', '--max-count']),
+  'merge-base': opciones(['--is-ancestor', '--all']),
+  describe: opciones(['--tags', '--always', '--long', '--all'], ['--abbrev']),
 };
 
-const TABLA_OPCIONES_PROGRAMA = {
-  rg: {
-    bandera: new Set([
-      '-n',
-      '--line-number',
-      '-N',
-      '--no-line-number',
-      '-i',
-      '--ignore-case',
-      '-s',
-      '--case-sensitive',
-      '-S',
-      '--smart-case',
-      '-w',
-      '--word-regexp',
-      '-x',
-      '--line-regexp',
-      '-v',
-      '--invert-match',
-      '-F',
-      '--fixed-strings',
-      '-l',
-      '--files-with-matches',
-      '--files-without-match',
-      '-c',
-      '--count',
-      '--count-matches',
-      '-H',
-      '--with-filename',
-      '-I',
-      '--no-filename',
-      '--heading',
-      '--no-heading',
-      '--column',
-      '--no-column',
-      '-o',
-      '--only-matching',
-      '--files',
-      '--stats',
-      '--json',
-      '--multiline',
-      '-U',
-      '--pcre2',
-      '-P',
-      '--no-messages',
-      '-q',
-      '--quiet',
-      '--vimgrep',
-      '--passthrough',
-      '-0',
-      '--null',
-    ]),
-    conValor: new Set([
-      '-e',
-      '--regexp',
-      '-g',
-      '--glob',
-      '--iglob',
-      '-t',
-      '--type',
-      '-T',
-      '--type-not',
-      '-m',
-      '--max-count',
-      '-d',
-      '--max-depth',
-      '-A',
-      '--after-context',
-      '-B',
-      '--before-context',
-      '-C',
-      '--context',
-      '-M',
-      '--max-columns',
-      '--sort',
-      '--sortr',
-      '--color',
-      '--encoding',
-      '-E',
-      '--threads',
-      '-j',
-    ]),
-    cortoNumerico: null,
-  },
-  ls: {
-    bandera: new Set([
-      '-l',
-      '-a',
-      '-A',
-      '-h',
-      '-R',
-      '-t',
-      '-S',
-      '-r',
-      '-1',
-      '-d',
-      '-F',
-      '-i',
-      '-n',
-      '-G',
-      '-g',
-      '-o',
-      '-p',
-      '-Q',
-      '-m',
-      '-la',
-      '-al',
-      '-lh',
-      '-lah',
-      '-lA',
-      '--all',
-      '--almost-all',
-      '--human-readable',
-      '--recursive',
-      '--reverse',
-      '--directory',
-      '--classify',
-      '--color',
-      '--full-time',
-      '--group-directories-first',
-      '--one-file-system',
-    ]),
-    conValor: new Set(['--color', '--sort', '--time-style', '--hide', '--ignore', '-I']),
-    cortoNumerico: null,
-  },
-  cat: {
-    // En PowerShell `cat` es Get-Content y `-s` es `-Stream` (flujos alternos).
-    bandera: new Set([
-      '-n',
-      '-b',
-      '-E',
-      '-T',
-      '-A',
-      '-e',
-      '-t',
-      '-v',
-      '-u',
-      '--number',
-      '--number-nonblank',
-      '--squeeze-blank',
-      '--show-ends',
-      '--show-tabs',
-      '--show-all',
-      '--show-nonprinting',
-    ]),
-    conValor: new Set(),
-    cortoNumerico: null,
-  },
-  head: {
-    bandera: new Set(['-q', '-v', '--quiet', '--silent', '--verbose', '-z', '--zero-terminated']),
-    conValor: new Set(['-n', '-c', '--lines', '--bytes']),
-    cortoNumerico: /^-\d+$/,
-  },
-  tail: {
-    bandera: new Set(['-q', '-v', '--quiet', '--silent', '--verbose', '-z', '--zero-terminated']),
-    conValor: new Set(['-n', '-c', '--lines', '--bytes']),
-    cortoNumerico: /^-\d+$/,
-  },
-  wc: {
-    bandera: new Set(['-l', '-w', '-c', '-m', '-L', '--lines', '--words', '--bytes', '--chars', '--max-line-length']),
-    conValor: new Set(),
-    cortoNumerico: null,
-  },
-  nl: {
-    bandera: new Set(['-p', '--no-renumber']),
-    conValor: new Set([
-      '-b',
-      '-n',
-      '-s',
-      '-w',
-      '-i',
-      '-v',
-      '-l',
-      '--body-numbering',
-      '--number-format',
-      '--number-separator',
-      '--number-width',
-      '--line-increment',
-      '--starting-line-number',
-      '--join-blank-lines',
-    ]),
-    cortoNumerico: null,
-  },
-  stat: {
-    bandera: new Set(['-L', '-f', '-t', '--dereference', '--file-system', '--terse']),
-    conValor: new Set(['-c', '--format', '--printf']),
-    cortoNumerico: null,
-  },
-  file: {
-    bandera: new Set([
-      '-b',
-      '-i',
-      '-L',
-      '-N',
-      '--brief',
-      '--mime',
-      '--mime-type',
-      '--mime-encoding',
-      '--dereference',
-      '--no-pad',
-      '-s',
-      '--special-files',
-    ]),
-    conValor: new Set(),
-    cortoNumerico: null,
-  },
-  pwd: {
-    bandera: new Set(['-L', '-P', '--logical', '--physical']),
-    conValor: new Set(),
-    cortoNumerico: null,
-  },
-  sha256sum: {
-    bandera: new Set(['-b', '-t', '-w', '-z', '--binary', '--text', '--warn', '--quiet', '--status', '--strict', '--zero', '--tag']),
-    conValor: new Set(),
-    cortoNumerico: null,
-  },
-  'Get-Content': {
-    bandera: new Set(['-Raw']),
-    conValor: new Set([
-      '-Path',
-      '-LiteralPath',
-      '-TotalCount',
-      '-First',
-      '-Head',
-      '-Tail',
-      '-Last',
-      '-ReadCount',
-      '-Encoding',
-      '-Filter',
-      '-Include',
-      '-Exclude',
-      '-Delimiter',
-    ]),
-    cortoNumerico: null,
-  },
-  'Get-ChildItem': {
-    bandera: new Set(['-Name', '-Recurse', '-Directory', '-File', '-Hidden', '-ReadOnly', '-System']),
-    conValor: new Set(['-Path', '-LiteralPath', '-Filter', '-Include', '-Exclude', '-Depth', '-Attributes']),
-    cortoNumerico: null,
-  },
-  'Select-String': {
-    bandera: new Set(['-SimpleMatch', '-CaseSensitive', '-Quiet', '-List', '-AllMatches', '-NotMatch', '-Raw', '-NoEmphasis']),
-    conValor: new Set(['-Pattern', '-Path', '-LiteralPath', '-Include', '-Exclude', '-Encoding', '-Context']),
-    cortoNumerico: null,
-  },
-  'Test-Path': {
-    bandera: new Set(['-IsValid']),
-    conValor: new Set(['-Path', '-LiteralPath', '-PathType', '-Filter', '-Include', '-Exclude']),
-    cortoNumerico: null,
-  },
-  'Get-Item': {
-    bandera: new Set(),
-    conValor: new Set(['-Path', '-LiteralPath', '-Filter', '-Include', '-Exclude']),
-    cortoNumerico: null,
-  },
-  'Get-FileHash': {
-    bandera: new Set(),
-    conValor: new Set(['-Path', '-LiteralPath', '-Algorithm']),
-    cortoNumerico: null,
-  },
+// `argumentos`: `archivos` (al menos uno) o `ninguno`. `guionNumero`: acepta `-<numero>`.
+const TABLA_PROGRAMAS = {
+  cat: { ...opciones([]), argumentos: 'archivos' },
+  nl: { ...opciones([]), argumentos: 'archivos' },
+  stat: { ...opciones([]), argumentos: 'archivos' },
+  sha256sum: { ...opciones([]), argumentos: 'archivos' },
+  file: { ...opciones(['-b', '--brief']), argumentos: 'archivos' },
+  wc: { ...opciones(['-l', '-w', '-c', '-m']), argumentos: 'archivos' },
+  head: { ...opciones([], ['-n', '-c']), argumentos: 'archivos', guionNumero: true },
+  tail: { ...opciones([], ['-n', '-c']), argumentos: 'archivos', guionNumero: true },
+  pwd: { ...opciones([]), argumentos: 'ninguno' },
 };
 
 function tieneSegmentoPadre(ruta) {
@@ -826,34 +246,24 @@ function sinPuntosNiEspaciosFinales(texto) {
 
 function segmentoEsSensible(segmento) {
   if (segmento.length === 0) return false;
-  const candidatos = [segmento];
-  if (segmento.includes(':')) {
-    for (const parte of segmento.split(':')) {
-      if (parte.length > 0) candidatos.push(parte);
-    }
-  }
-  for (const candidato of candidatos) {
-    const limpio = sinPuntosNiEspaciosFinales(candidato).toLowerCase();
-    if (candidato !== '.' && limpio.length === 0) return true;
-    if (limpio === '..') return true;
-    if (SEGMENTOS_SENSIBLES.has(limpio)) return true;
-    if (limpio.startsWith('.env.')) return true;
-    if (limpio.endsWith('.pem') || limpio.endsWith('.key')) return true;
-  }
-  return false;
+  const limpio = sinPuntosNiEspaciosFinales(segmento).toLowerCase();
+  if (segmento !== '.' && limpio.length === 0) return true;
+  if (limpio === '..') return true;
+  if (SEGMENTOS_SENSIBLES.has(limpio)) return true;
+  if (limpio.startsWith('.env.')) return true;
+  return limpio.endsWith('.pem') || limpio.endsWith('.key');
 }
 
 function tieneSegmentoSensible(ruta) {
   return ruta.split(/[\\/]/).some(segmentoEsSensible);
 }
 
-function esValorSintacticamenteSeguro(valor) {
-  if (valor.trim().length === 0) return false;
+function esArgumentoSeguro(valor, esGit) {
+  if (valor.trim().length === 0 || valor.includes('=')) return false;
   if (valor.startsWith('@') || valor.startsWith('~')) return false;
-  if (valor.startsWith('/') || valor.startsWith('\\') || /^[A-Za-z]:/.test(valor)) return false;
-  if (path.isAbsolute(valor)) return false;
-  // La parte de atras de `<revision>:<ruta>` tampoco puede ser absoluta.
-  if (/:(?:[\\/@~]|[A-Za-z]:)/.test(valor)) return false;
+  // `~`, `^` y `@` solo nombran revisiones de git.
+  if (!esGit && /[~^@]/.test(valor)) return false;
+  if (valor.startsWith('/') || valor.startsWith('\\')) return false;
   return !tieneSegmentoSensible(valor);
 }
 
@@ -865,14 +275,67 @@ function esRutaRealPermitida(rutaAbs, repoReal, cache) {
   return !tieneSegmentoSensible(path.relative(repoReal, real));
 }
 
-function esArgumentoDentro(valor, base, repoReal, cache) {
-  // Solo git llega con dos puntos: de `<revision>:<ruta>` la ruta es lo de atras.
-  const ruta = valor.slice(valor.indexOf(':') + 1);
-  return ruta.length === 0 || esRutaRealPermitida(path.resolve(base, ruta), repoReal, cache);
+// Ademas de permitida, existe y en su ruta real es un archivo normal.
+function esArchivoPermitido(rutaAbs, repoReal, cache) {
+  if (!esRutaRealPermitida(rutaAbs, repoReal, cache)) return false;
+  try {
+    return fs.statSync(resolverRutaReal(rutaAbs, cache)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// El `Cwd` de agy: sin el, o dentro del repositorio. Lo que no se entiende no vale.
+function esCarpetaDentro(carpeta, repo, cache) {
+  if (carpeta === undefined || carpeta === null || carpeta === '') return true;
+  if (typeof carpeta !== 'string' || typeof repo !== 'string' || repo.length === 0) return false;
+  if (tieneSegmentoPadre(carpeta) || esUnidadRelativaWindows(carpeta)) return false;
+  const repoReal = resolverRutaReal(path.resolve(repo), cache);
+  const real = resolverRutaReal(path.resolve(repo, carpeta), cache);
+  return Boolean(repoReal && real && rutaDentroDe(real, repoReal));
+}
+
+// `-n5` en una opcion corta, `--max-count=5` en una larga.
+function traeNumeroPegado(spec, valor) {
+  const larga = valor.startsWith('--');
+  const corte = larga ? valor.indexOf('=') : 2;
+  if (corte === -1) return false;
+  return spec.conNumero.has(valor.slice(0, corte)) && NUMERO.test(valor.slice(larga ? corte + 1 : corte));
+}
+
+// Separa las opciones de los argumentos. Devuelve los argumentos, o null si una
+// opcion no esta en la tabla o le falta su numero.
+function leerArgumentos(spec, tokens) {
+  const argumentos = [];
+  let despuesDeDobleGuion = false;
+  // La opcion anterior espera su numero.
+  let esperaNumero = false;
+
+  for (const { valor, tuvoComillas } of tokens) {
+    if (esperaNumero) {
+      if (!NUMERO.test(valor)) return null;
+      esperaNumero = false;
+    } else if (!despuesDeDobleGuion && valor === '--') {
+      if (tuvoComillas) return null;
+      despuesDeDobleGuion = true;
+    } else if (!despuesDeDobleGuion && valor.startsWith('-')) {
+      if (tuvoComillas) return null;
+      if (spec.conNumero.has(valor)) esperaNumero = true;
+      else if (
+        !spec.bandera.has(valor) &&
+        !traeNumeroPegado(spec, valor) &&
+        !(spec.guionNumero && NUMERO.test(valor.slice(1)))
+      ) {
+        return null;
+      }
+    } else {
+      argumentos.push(valor);
+    }
+  }
+  return esperaNumero ? null : argumentos;
 }
 
 function cumpleListaFijaLectura({ args, comando, repo, cache }) {
-  if (args.BypassSandbox === true) return false;
   if (typeof repo !== 'string' || repo.length === 0) return false;
   if (comando.length > LIMITE_COMANDO) return false;
 
@@ -883,73 +346,31 @@ function cumpleListaFijaLectura({ args, comando, repo, cache }) {
   if (primero.tuvoComillas) return false;
   const programa = primero.valor;
 
-  // PowerShell lee `-x.y` como dos argumentos (`-x` y `.y`) y `-x:y` como un parametro.
-  if (tokens.some(({ valor }) => /^-(?!-)/.test(valor) && /[.:]/.test(valor))) return false;
-  // Fuera de git los dos puntos nombran unidades de PowerShell o flujos alternos.
-  if (programa !== 'git' && tokens.some(({ valor }) => valor.includes(':'))) return false;
+  // PowerShell lee `-x.y` como dos argumentos (`-x` y `.y`).
+  if (tokens.some(({ valor }) => /^-(?!-)/.test(valor) && valor.includes('.'))) return false;
 
+  const esGit = programa === 'git';
   let spec;
   let indiceInicio;
-  if (programa === 'git') {
+  if (esGit) {
     const subcomando = tokens[1];
-    if (!subcomando || subcomando.tuvoComillas || !Object.hasOwn(TABLA_OPCIONES_GIT, subcomando.valor)) return false;
-    spec = TABLA_OPCIONES_GIT[subcomando.valor];
+    if (!subcomando || subcomando.tuvoComillas || !Object.hasOwn(TABLA_GIT, subcomando.valor)) return false;
+    spec = TABLA_GIT[subcomando.valor];
     indiceInicio = 2;
   } else {
-    if (!Object.hasOwn(TABLA_OPCIONES_PROGRAMA, programa)) return false;
-    spec = TABLA_OPCIONES_PROGRAMA[programa];
+    if (!Object.hasOwn(TABLA_PROGRAMAS, programa)) return false;
+    spec = TABLA_PROGRAMAS[programa];
     indiceInicio = 1;
   }
 
-  const valoresParaValidar = [];
-  let despuesDeDobleGuion = false;
-  // Opcion que espera su valor en el argumento siguiente.
-  let opcionPendiente = null;
-
-  for (let i = indiceInicio; i < tokens.length; i += 1) {
-    const { valor, tuvoComillas } = tokens[i];
-    // PowerShell separa por la coma; solo vale en el rango de `-L` de git blame y git log.
-    const esRango = programa === 'git' && opcionPendiente === '-L' && /^\d+,\d+$/.test(valor);
-    if (valor.includes(',') && !esRango) return false;
-    if (opcionPendiente !== null) {
-      if (valor.startsWith('-')) return false;
-      valoresParaValidar.push(valor);
-      opcionPendiente = null;
-      continue;
-    }
-    if (!despuesDeDobleGuion && valor === '--') {
-      if (tuvoComillas) return false;
-      despuesDeDobleGuion = true;
-      continue;
-    }
-    if (!despuesDeDobleGuion && valor.startsWith('-')) {
-      if (tuvoComillas) return false;
-      const eqIdx = valor.indexOf('=');
-      if (eqIdx !== -1) {
-        const nombre = valor.slice(0, eqIdx);
-        const valOpt = valor.slice(eqIdx + 1);
-        if (valOpt.length === 0 || !spec.conValor.has(nombre)) return false;
-        valoresParaValidar.push(valOpt);
-      } else if (spec.cortoNumerico && spec.cortoNumerico.test(valor)) {
-        // Opcion corta con entero pegado (-n10, -U3)
-      } else if (spec.bandera.has(valor)) {
-        // Bandera simple
-      } else if (spec.conValor.has(valor)) {
-        opcionPendiente = valor;
-      } else {
-        return false;
-      }
-      continue;
-    }
-    valoresParaValidar.push(valor);
-  }
-  if (opcionPendiente !== null) return false;
+  const argumentos = leerArgumentos(spec, tokens.slice(indiceInicio));
+  if (!argumentos) return false;
+  if (spec.argumentos === 'ninguno' && argumentos.length > 0) return false;
+  if (spec.argumentos === 'archivos' && argumentos.length === 0) return false;
 
   // Primero todas las comprobaciones en memoria: una entrada larga con un
   // final invalido falla sin tocar el sistema de archivos.
-  for (const valor of valoresParaValidar) {
-    if (!esValorSintacticamenteSeguro(valor)) return false;
-  }
+  if (!argumentos.every((valor) => esArgumentoSeguro(valor, esGit))) return false;
 
   const repoReal = resolverRutaReal(path.resolve(repo), cache);
   if (!repoReal) return false;
@@ -957,16 +378,17 @@ function cumpleListaFijaLectura({ args, comando, repo, cache }) {
   // Las rutas relativas se resuelven desde donde agy va a correr el comando.
   let base = path.resolve(repo);
   if (typeof args.Cwd === 'string' && args.Cwd.length > 0) {
-    if (tieneSegmentoPadre(args.Cwd) || esUnidadRelativaWindows(args.Cwd)) return false;
     base = path.resolve(repo, args.Cwd);
     if (!esRutaRealPermitida(base, repoReal, cache)) return false;
   }
 
-  return valoresParaValidar.every((valor) => esArgumentoDentro(valor, base, repoReal, cache));
+  const permitido = spec.argumentos === 'archivos' ? esArchivoPermitido : esRutaRealPermitida;
+  return argumentos.every((valor) => permitido(path.resolve(base, valor), repoReal, cache));
 }
 
 /**
  * Clasifica una peticion `toolCall` de `agy acp`:
+ * 0) `negar` un `run_command` que pide correr fuera del sandbox o de `repo`;
  * 1) `permitir` si una regla de `allow` cubre la accion entera;
  * 2) `supervisor` si es `run_command` de lectura con la forma fija dentro de `repo`;
  * 3) `negar` en cualquier otro caso.
@@ -1008,6 +430,16 @@ export function clasificarPeticion({ toolCall, allow, repo } = {}) {
   }
 
   const cache = new Map();
+  // Antes de la lista del bloque: ninguna regla saca un comando del sandbox ni del repositorio.
+  if (accion === 'run_command') {
+    // Solo vale sin el o en `false`: lo que no se entiende se niega.
+    if ((args.BypassSandbox ?? false) !== false) {
+      return { decision: 'negar', motivo: 'pide correr fuera del sandbox', accion, detalle };
+    }
+    if (!esCarpetaDentro(args.Cwd, repo, cache)) {
+      return { decision: 'negar', motivo: 'carpeta fuera del repositorio', accion, detalle };
+    }
+  }
   if (cumpleListaBloque({ accion, detalle, allow, repo, cache })) {
     return { decision: 'permitir', motivo: 'cubierto por la lista del bloque', accion, detalle };
   }

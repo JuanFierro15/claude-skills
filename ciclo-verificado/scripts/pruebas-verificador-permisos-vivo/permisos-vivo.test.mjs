@@ -113,6 +113,7 @@ async function correrPaso(t, paso, decision = 'permitir') {
       allow: [],
       foto: { bloqueDir: bloque, bloque: 'b', ronda: 0, timeoutMinutos: 60 },
       supervisor: {},
+      admitePreguntas: true,
       registro: path.join(raiz, 'r.jsonl'),
       argsRespaldo: [],
     },

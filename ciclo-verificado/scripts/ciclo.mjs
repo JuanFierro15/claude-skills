@@ -833,7 +833,17 @@ export async function main() {
       }
     };
 
-    const correrTurno = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase, turnoFoto, estadoLogico }) => {
+    const correrTurno = async ({
+      rol,
+      ronda,
+      prompt,
+      conversacionId,
+      esVerificador,
+      logBase,
+      turnoFoto,
+      estadoLogico,
+      admitePreguntas,
+    }) => {
       const motorCfg = esVerificador ? cfg.verificador : cfg.implementador;
       const esClaude = motorCfg.motor === 'claude';
       const esOpencode = motorCfg.motor === 'opencode';
@@ -1122,15 +1132,17 @@ export async function main() {
           }
         : undefined;
 
+      // Devuelve `true` si el puente cayo a `agy -p`.
       const procesarRegistroPermisos = (rutaRegistro) => {
-        if (!fs.existsSync(rutaRegistro)) return;
+        let huboRespaldo = false;
+        if (!fs.existsSync(rutaRegistro)) return huboRespaldo;
         let contenido;
         try {
           contenido = fs.readFileSync(rutaRegistro, 'utf8');
         } catch (err) {
           const mensaje = err instanceof Error ? err.message : String(err);
           registrarFallaSupervisor('permiso', ronda, rol, `no se pudo leer el registro de permisos: ${mensaje}`);
-          return;
+          return huboRespaldo;
         }
         for (const cruda of contenido.split(/\r?\n/)) {
           const linea = cruda.trim();
@@ -1152,6 +1164,7 @@ export async function main() {
             registrarFallaSupervisor('permiso', ronda, rol, `linea invalida en registro de permisos (${logBase})`);
             continue;
           }
+          if (entrada.decision === 'respaldo') huboRespaldo = true;
           const detalle = typeof entrada.detalle === 'string' ? entrada.detalle.slice(0, 500) : '';
           log(`supervisor: permiso ${logBase}: ${entrada.accion} -> ${entrada.decision} (${entrada.quien}: ${entrada.causa})`);
           estadoCiclo.supervisor.permisos ??= [];
@@ -1172,7 +1185,8 @@ export async function main() {
               },
             });
           }
-          if (entrada.quien === 'supervisor' && esObjetoPlano(entrada.veredicto)) {
+          // El veredicto solo va cuando el supervisor contesto, aunque despues una regla lo anule.
+          if (esObjetoPlano(entrada.veredicto)) {
             registrarLlamadaSupervisor({
               evento: 'permiso',
               ronda,
@@ -1193,6 +1207,7 @@ export async function main() {
             );
           }
         }
+        return huboRespaldo;
       };
 
       const usarPuenteAcp = !esVerificador && motorCfg.motor === 'agy' && cfg.supervisor?.permisosEnVivo === true;
@@ -1220,11 +1235,12 @@ export async function main() {
                 motor: motorCfg.motor,
                 modelo: motorCfg.modelo,
                 ronda,
-                turno: turnoFoto,
+                turno: logBase,
                 timeoutMinutos: cfg.timeoutMinutos,
                 extensiones: estadoLogico.extensiones,
                 inicioLogicoMs: estadoLogico.inicioMs,
               },
+              admitePreguntas,
               supervisor: { modelo: cfg.supervisor.modelo, effort: cfg.supervisor.effort },
               registro: rutaRegistroPermisos,
               argsRespaldo: args,
@@ -1273,9 +1289,8 @@ export async function main() {
         if (promesaAvisoEnCurso) await promesaAvisoEnCurso;
       }
 
-      if (usarPuenteAcp) {
-        procesarRegistroPermisos(rutaRegistroPermisos);
-      }
+      // Con respaldo, el turno lo corrio `agy -p` y no el puente.
+      const porPuente = usarPuenteAcp && !procesarRegistroPermisos(rutaRegistroPermisos);
 
       if (proc.spawnError) {
         log(`r${ronda} ${rol}: error al arrancar ${motorCfg.motor} (${proc.spawnError})`);
@@ -1539,6 +1554,7 @@ export async function main() {
               revisionAnterior: estadoLogico.revisionAnterior,
               lecturaLlamadas,
               ajustesAgy: cfg.ajustesAgy,
+              porPuente,
             });
           } catch (err) {
             const mensaje = err instanceof Error ? err.message : String(err);
@@ -1691,7 +1707,7 @@ export async function main() {
       return { escalado: null, salidaJson, cambios, infoTurno };
     };
 
-    const correrTurnoLogico = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase }) => {
+    const correrTurnoLogico = async ({ rol, ronda, prompt, conversacionId, esVerificador, logBase, admitePreguntas }) => {
       const estadoLogico = {
         inicioMs: Date.now(),
         revisiones: 0,
@@ -1710,6 +1726,7 @@ export async function main() {
         logBase,
         turnoFoto: logBase,
         estadoLogico,
+        admitePreguntas,
       });
       if (!res1.relanzar) return res1;
 
@@ -1732,6 +1749,7 @@ export async function main() {
         logBase: `${logBase}-relanzado`,
         turnoFoto: logBase,
         estadoLogico,
+        admitePreguntas,
       });
       if (res2.escalado) return res2;
       const cambiosUnidos = [...new Set([...(res1.cambios ?? []), ...(res2.cambios ?? [])])].sort();
@@ -1922,7 +1940,7 @@ export async function main() {
     // la misma conversacion con la respuesta.
     const correrImplementador = async ({ ronda, prompt, conversacionId, criteriosPorRevisar }) => {
       const logBase = `r${ronda}-implementador`;
-      const lanzar = (promptTurno, conversacion, nombreLog) =>
+      const lanzar = (promptTurno, conversacion, nombreLog, admitePreguntas = true) =>
         correrTurnoLogico({
           rol: 'implementador',
           ronda,
@@ -1930,6 +1948,7 @@ export async function main() {
           conversacionId: conversacion,
           esVerificador: false,
           logBase: nombreLog,
+          admitePreguntas,
         });
 
       let res = await lanzar(prompt, conversacionId, logBase);
@@ -1953,7 +1972,7 @@ export async function main() {
         // Sin conversacion que retomar, el agente nuevo necesita tambien el encargo.
         // Si ya no quedan preguntas, el encargo va sin el texto que las ofrece.
         if (!conversacion) siguiente = `${siguiente}\n\n${sinMas ? prompt.replace(`\n\n${TEXTO_PREGUNTAR}`, '') : prompt}`;
-        res = await lanzar(siguiente, conversacion, `${logBase}-respuesta-${n}`);
+        res = await lanzar(siguiente, conversacion, `${logBase}-respuesta-${n}`, !sinMas);
         for (const ruta of res.cambios ?? []) cambios.add(ruta);
         if (sinMas) break;
       }

@@ -93,6 +93,7 @@ function ejecutarRespaldoAgy(argsRespaldo, cwd) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
+      stderr += `no se pudo ejecutar agy: ${err.message}\n`;
       terminar(1);
       return;
     }
@@ -159,6 +160,9 @@ function elegirOpcionPermiso(options, decision) {
  * permisos en vivo y devolviendo `{ respaldo: true, stdout, stderr, exitCode }`
  * si algo fallo antes de mandar el prompt, o `{ respaldo: false, salida }`
  * con el JSON compatible con `agy -p --output-format json`.
+ *
+ * Solo atiende un permiso mientras hay un `session/prompt` sin respuesta y agy
+ * sigue vivo; fuera de eso contesta `cancelled` sin consultar ni anotar nada.
  */
 export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSupervisor } = {}) {
   const registro = pedido.registro;
@@ -205,6 +209,9 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
   let stderrAcp = '';
   let bufferStdout = '';
   let procesoTerminado = false;
+  // Id del `session/prompt` que todavia no tiene respuesta.
+  let promptAbierto = null;
+  const agyVivo = () => !procesoTerminado && child.exitCode === null && child.signalCode === null;
 
   const rechazarPendientes = (motivo) => {
     for (const [, pendiente] of pendientes) {
@@ -234,6 +241,8 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
       if (!escribirRpc({ jsonrpc: '2.0', id, method, params })) {
         pendientes.delete(id);
         reject(new Error(`no se pudo escribir ${method} en stdin de agy acp`));
+      } else if (method === 'session/prompt') {
+        promptAbierto = id;
       }
     });
   };
@@ -276,13 +285,18 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
     llamadasSesion.push(entrada);
   };
 
-  const manejarPeticionPermiso = async (msg) => {
+  const cancelarPeticion = (msg) => {
+    escribirRpc({ jsonrpc: '2.0', id: msg.id, result: { outcome: { outcome: 'cancelled' } } });
+  };
+
+  // `turno` es el prompt que estaba abierto al llegar la peticion.
+  const manejarPeticionPermiso = async (msg, turno) => {
+    const atendible = () => turno !== null && turno === promptAbierto && agyVivo();
+    if (!atendible()) return cancelarPeticion(msg);
+
     const { toolCall, options } = esObjetoPlano(msg.params) ? msg.params : {};
-    const clasif = clasificarPeticion({
-      toolCall,
-      allow: pedido.allow,
-      repo: pedido.repo,
-    });
+    const peticion = { toolCall, allow: pedido.allow, repo: pedido.repo };
+    const clasif = clasificarPeticion(peticion);
 
     let decisionFinal;
     let quien;
@@ -303,7 +317,9 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
       quien = 'regla';
       causa = clasif.motivo;
     } else {
-      const claveCache = `${clasif.accion}\0${clasif.detalle}`;
+      // El mismo comando en otra carpeta puede leer otra cosa.
+      const carpetaEfectiva = path.resolve(pedido.repo, toolCall.args.Cwd || '');
+      const claveCache = `${clasif.accion}\0${carpetaEfectiva}\0${clasif.detalle}`;
       if (cacheSupervisor.has(claveCache)) {
         const previo = cacheSupervisor.get(claveCache);
         decisionFinal = previo.decisionFinal;
@@ -366,6 +382,7 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
           const mensaje = err instanceof Error ? err.message : String(err);
           resSup = { ok: false, motivo: `el supervisor fallo: ${mensaje}`, segundos: 0 };
         }
+        if (!atendible()) return cancelarPeticion(msg);
 
         if (!resSup?.ok) {
           decisionFinal = 'negar';
@@ -388,6 +405,16 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
         }
 
         cacheSupervisor.set(claveCache, { decisionFinal, quien, causa });
+      }
+    }
+
+    // La ruta pudo cambiar desde que el supervisor la vio: se clasifica otra vez antes de contestar.
+    if (quien === 'supervisor' && decisionFinal === 'permitir') {
+      const ahora = clasificarPeticion(peticion);
+      if (ahora.decision === 'negar') {
+        decisionFinal = 'negar';
+        quien = 'regla';
+        causa = ahora.motivo;
       }
     }
 
@@ -436,6 +463,8 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
 
     // Respuesta a una peticion nuestra.
     if (msg.method === undefined && (msg.id !== undefined && msg.id !== null)) {
+      // Lo que llegue despues de la respuesta, aun en el mismo volcado, ya no es de este turno.
+      if (msg.id === promptAbierto) promptAbierto = null;
       const pendiente = pendientes.get(msg.id);
       if (!pendiente) return;
       pendientes.delete(msg.id);
@@ -476,15 +505,10 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
     // Peticion entrante desde agy.
     if (typeof msg.method === 'string' && msg.id !== undefined && msg.id !== null) {
       if (msg.method === 'session/request_permission') {
+        const turno = promptAbierto;
         colaPermisos = colaPermisos
-          .then(() => manejarPeticionPermiso(msg))
-          .catch(() => {
-            escribirRpc({
-              jsonrpc: '2.0',
-              id: msg.id,
-              result: { outcome: { outcome: 'cancelled' } },
-            });
-          });
+          .then(() => manejarPeticionPermiso(msg, turno))
+          .catch(() => cancelarPeticion(msg));
       } else {
         escribirRpc({
           jsonrpc: '2.0',
@@ -595,6 +619,7 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
     total_tokens: 0,
   };
   let numTurns = 0;
+  let huboUso = false;
   let continuaciones = 0;
   let promptActual = pedido.prompt;
   let ultimaRespuestaTexto = '';
@@ -624,6 +649,7 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
       }
 
       numTurns += 1;
+      if (esObjetoPlano(resPrompt?.usage)) huboUso = true;
       sumarUsoAcp(usoAcumulado, resPrompt?.usage);
       ultimaRespuestaTexto = textoPromptActual;
 
@@ -645,7 +671,8 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
           (n) =>
             `[MODO EJECUTOR] El supervisor nego esta accion: ${n.accion} ${n.detalle}. No la intentes de otra forma. Sigue con lo demas y termina la tarea.`,
         );
-        promptActual = `${lineasNeg.join('\n')}\n\n${TEXTO_PREGUNTAR}`;
+        promptActual = lineasNeg.join('\n');
+        if (pedido.admitePreguntas === true) promptActual = `${promptActual}\n\n${TEXTO_PREGUNTAR}`;
         continue;
       }
 
@@ -660,7 +687,7 @@ export async function correrPuenteAcp(pedido, { armarFotoPermiso, ejecutarSuperv
     conversation_id: sessionId,
     status: estadoSalida,
     response: ultimaRespuestaTexto,
-    usage: usoAcumulado,
+    ...(huboUso ? { usage: usoAcumulado } : {}),
     num_turns: numTurns,
     ...(errorSalida !== null ? { error: errorSalida } : {}),
     ...(agotadasContinuaciones

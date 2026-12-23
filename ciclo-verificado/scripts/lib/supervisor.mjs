@@ -475,6 +475,7 @@ export function armarFotoNegacion({
   revisionAnterior = null,
   lecturaLlamadas,
   ajustesAgy = null,
+  porPuente = false,
 }) {
   const fotoDir = path.join(bloqueDir, 'supervisor', `negacion-${turno}-${revision}`);
   fs.rmSync(fotoDir, { recursive: true, force: true });
@@ -489,7 +490,9 @@ export function armarFotoNegacion({
 
   const detalleBase = [
     motivoNegacion,
-    'En -p, agy cancela el turno entero al negar.',
+    porPuente
+      ? 'Por agy acp, el turno siguio 5 veces tras negar y se agoto.'
+      : 'En -p, agy cancela el turno entero al negar.',
     `Prompt con que se lanzo el turno: ${prompt}`,
   ].join('\n');
   const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
@@ -607,7 +610,7 @@ function armarFotoContextual({
   if (ronda > 0) opcionales.push(`hallazgos-r${ronda}.md`);
   for (const nombre of opcionales) {
     const origen = path.join(bloqueDir, nombre);
-    if (fs.existsSync(origen)) fs.copyFileSync(origen, path.join(fotoDir, nombre));
+    if (fs.statSync(origen, { throwIfNoEntry: false })?.isFile()) fs.copyFileSync(origen, path.join(fotoDir, nombre));
   }
   if (ajustesAgy) {
     fs.writeFileSync(path.join(fotoDir, 'agy-settings.json'), `${JSON.stringify(ajustesAgy, null, 2)}\n`, 'utf8');

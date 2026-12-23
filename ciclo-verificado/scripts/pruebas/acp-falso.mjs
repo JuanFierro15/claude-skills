@@ -36,6 +36,11 @@ function escribirLinea(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
 }
 
+// Todas en una sola escritura: el cliente las recibe en el mismo volcado.
+function escribirJuntas(mensajes) {
+  if (mensajes.length > 0) process.stdout.write(mensajes.map((m) => `${JSON.stringify(m)}\n`).join(''));
+}
+
 function leerSiguientePaso(escenarioPath) {
   const pasos = JSON.parse(fs.readFileSync(escenarioPath, 'utf8'));
   const indicePath = `${escenarioPath}.n`;
@@ -153,6 +158,8 @@ export async function mainAcp() {
     for (const linea of turno.lineasSueltas ?? []) {
       process.stdout.write(`${typeof linea === 'string' ? linea : JSON.stringify(linea)}\n`);
     }
+
+    if (typeof turno.escribirPid === 'string') fs.writeFileSync(turno.escribirPid, String(process.pid), 'utf8');
 
     if (turno.peticionDesconocida) {
       const resp = await enviarPeticionAlCliente(
@@ -297,14 +304,16 @@ export async function mainAcp() {
       id: msg.id,
       result: {
         stopReason: turno.stopReason ?? 'end_turn',
-        usage: turno.usage ?? {
-          inputTokens: 10,
-          outputTokens: 5,
-          cachedReadTokens: 2,
-          cachedWriteTokens: 0,
-          thoughtTokens: 1,
-          totalTokens: 18,
-        },
+        usage: turno.sinUsage
+          ? undefined
+          : (turno.usage ?? {
+              inputTokens: 10,
+              outputTokens: 5,
+              cachedReadTokens: 2,
+              cachedWriteTokens: 0,
+              thoughtTokens: 1,
+              totalTokens: 18,
+            }),
       },
     };
     // La ultima linea sale sin salto y el proceso muere.
@@ -312,7 +321,8 @@ export async function mainAcp() {
       process.stdout.write(JSON.stringify(respuesta), () => process.exit(0));
       return;
     }
-    escribirLinea(respuesta);
+    // Peticiones pegadas a la respuesta, justo antes y justo despues.
+    escribirJuntas([...(turno.antesDeRespuesta ?? []), respuesta, ...(turno.trasRespuesta ?? [])]);
   };
 
   let cola = Promise.resolve();
@@ -331,12 +341,17 @@ export async function mainAcp() {
         if (pendiente) {
           pendientesCliente.delete(msg.id);
           pendiente.resolve(msg);
+        } else {
+          // Respuesta a una peticion mandada como linea suelta.
+          registrarEvento(escenarioPath, { tipo: 'respuesta_suelta', resp: msg });
         }
         continue;
       }
 
       cola = cola.then(async () => {
         registrarEvento(escenarioPath, { tipo: 'rpc', method: msg.method, params: msg.params });
+        // `alPedir: { <metodo>: [mensajes] }` se mandan antes de atender ese metodo.
+        escribirJuntas(paso.alPedir?.[msg.method] ?? []);
         if (verificarFalloPaso(msg.method, msg.id)) return;
 
         if (msg.method === 'initialize') {
@@ -361,6 +376,7 @@ export async function mainAcp() {
     process.stdin.on('end', () => {
       cerrado = true;
       registrarEvento(escenarioPath, { tipo: 'fin' });
+      escribirJuntas(paso.alCerrar ?? []);
       cola.finally(() => {
         if (paso.colgarAlCerrar === true) return;
         resolve();

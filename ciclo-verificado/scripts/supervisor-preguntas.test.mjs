@@ -774,8 +774,11 @@ describe('nadie contesta y fallas al escribir', () => {
     for (const nombre of ['consulta-1.md.tmp', 'avisos.md', 'aclaraciones.md']) {
       fs.mkdirSync(path.join(env.bloque, nombre));
     }
+    // La foto no se arma porque `supervisor` pasa a ser un archivo tras la revision previa.
+    const supervisor = path.join(env.bloque, 'supervisor');
+    const pregunta = implPregunta('P1', { borrar: [supervisor], escribirDespues: { [supervisor]: 'x' } });
     // Sin plazo corto: si esperara la respuesta, el ciclo se cortaria por colgado.
-    const r = correr(env, { claude: [supContinuar()], agy: [implPregunta('P1'), implAgy(), verifAgy()] });
+    const r = correr(env, { claude: [supContinuar()], agy: [pregunta, implAgy(), verifAgy()] });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(promptDe(r.agy[1]), PROMPT_NADIE);
     const motivos = motivosDeFallas(r);
@@ -883,6 +886,9 @@ describe('detalles de las preguntas', () => {
     );
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.agy.length, 8);
+    // La revision previa y las tres consultas, todas con su foto armada.
+    assert.equal(r.claude.length, 4);
+    assert.deepEqual(motivosDeFallas(r).filter((motivo) => motivo.startsWith('no se pudo armar la foto')), []);
 
     const detras = `${encargo(env)}\n\n${TEXTO_PREGUNTAR}`;
     assert.equal(promptDe(r.agy[1]), `${promptOrquestador(env, 'R1', ['permisos de agy'])}\n\n${detras}`);
