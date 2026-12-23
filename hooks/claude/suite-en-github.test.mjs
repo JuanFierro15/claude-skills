@@ -263,6 +263,203 @@ test('C3: textos, ayuda y órdenes parecidas no producen salida ni llaman a gh',
   }
 });
 
+test('el texto que un heredoc guarda en un .md o .txt no se revisa', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  const comandos = [
+    "cat > reporte.md <<'EOF'\nAl final se usa `gh pr merge 22 -R dueno/repo --merge`.\ngh pr merge 22\nEOF",
+    'cat >> reporte.txt <<"EOF"\ngh pr merge 22\nEOF',
+    "cat <<'EOF' > reporte.md\ngh pr merge 22\nEOF",
+    'cat <<"FIN_2" >> reporte.txt\ngh pr merge 22\nFIN_2',
+    "cat>reporte.md<<'EOF'\ngh pr merge 22\nEOF",
+    "\t cat\t >>\t reporte.md\t <<\t 'EOF'\t \ngh pr merge 22\nEOF",
+    '\tcat\t<<\t"EOF"\t>\treporte.md\t\ngh pr merge 22\nEOF',
+    "cat > ~/notas-1/C:x/a.b_2.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > $HOME/a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > ${HOME}/a.txt <<'EOF'\ngh pr merge 22\nEOF",
+    'cat > "mis notas/a.md" <<\'EOF\'\ngh pr merge 22\nEOF',
+    'cat > "$HOME/a.txt" <<\'EOF\'\ngh pr merge 22\nEOF',
+    "cat > 'mis notas (1)/C#.md' <<'EOF'\ngh pr merge 22\nEOF",
+    "cat <<'EOF' > 'a b.txt'\ngh pr merge 22\nEOF",
+    "cd /tmp/x && cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "mkdir -p notas; cat > notas/a.md <<'EOF'\ngh pr merge 22\nEOF",
+    'cd "$HOME/x y" && cat > a.md <<\'EOF\'\ngh pr merge 22\nEOF',
+    "cd 'x y' && cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cd $HOME && cd ${HOME} && cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "[ -f x ] && [[ -d y ]] && cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    'echo "it\'s" \'"\' && cat > a.md <<\'EOF\'\ngh pr merge 22\nEOF',
+    "cd notas\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF\necho listo",
+    "cat > a.md <<'EOF'\ntexto\nEOF\ncat >> b.txt <<'FIN'\ngh pr merge 22\nFIN",
+  ];
+  for (const comando of comandos) {
+    esc.limpiarLog();
+    assert.equal(esc.correr(comando), '', comando);
+    assert.equal(esc.llamadas().length, 0, comando);
+  }
+});
+
+test('el texto de gh api y de la suite en un heredoc no se revisa, lo que sigue sí', (t) => {
+  const esc = escenarioSuite(t);
+  for (const comando of [
+    "cat > a.md <<'EOF'\ngh api -X PUT repos/dueno/repo/pulls/22/merge\nEOF",
+    "cat > a.md <<'EOF'\nSe corre `npm test`.\nnpm test\nEOF",
+  ]) {
+    assert.equal(esc.correr(comando), '', comando);
+    assert.equal(esc.llamadas().length, 0, comando);
+  }
+  const api = decision(esc.correr("cat > a.md <<'EOF'\ntexto\nEOF\ngh api -X PUT repos/dueno/repo/pulls/22/merge"));
+  assert.equal(api.permissionDecision, 'deny');
+  assert.equal(api.permissionDecisionReason, MOTIVO_API);
+  assert.equal(esc.llamadas().length, 0);
+  const suite = decision(esc.correr("cat > a.md <<'EOF'\ntexto\nEOF\nnpm test"));
+  assert.equal(suite.permissionDecision, 'deny');
+  assert.equal(suite.permissionDecisionReason, DENY_SUITE);
+});
+
+test('la marca de cierre de un heredoc de texto no cuenta como suite', (t) => {
+  const esc = escenarioSuite(t, CFG_SUITE_OK, 'on:\n  pull_request:\n- run: pytest\n');
+  assert.equal(esc.correr("cat > a.md <<'pytest'\ntexto\npytest"), '');
+  assert.equal(esc.llamadas().length, 0);
+  assert.equal(decision(esc.correr('pytest')).permissionDecisionReason, DENY_SUITE);
+});
+
+test('lo que casi cumple la forma de un heredoc de texto se sigue rechazando', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  const comandos = [
+    // La cabecera
+    'cat > a.md <<EOF\ngh pr merge 22\nEOF',
+    "bash <<'EOF'\ngh pr merge 22\nEOF",
+    "cat <<'EOF' | bash\ngh pr merge 22\nEOF",
+    "cat <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.sh <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.md.sh <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.mdx <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > xamd <<'EOF'\ngh pr merge 22\nEOF",
+    'cat > "a.sh" "b.md" <<\'EOF\'\ngh pr merge 22\nEOF',
+    "cat > 'a.sh' 'b.md' <<'EOF'\ngh pr merge 22\nEOF",
+    'cat > "a.sh" <<\'EOF\'\ngh pr merge 22\nEOF',
+    "cat > 'a.sh' <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a b.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > .md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.md <<'E F'\ngh pr merge 22\nE F",
+    'cat > a.md <<"E-F"\ngh pr merge 22\nE-F',
+    "bash > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    'cat > "`x`.md" <<\'EOF\'\ngh pr merge 22\nEOF',
+    "cat > ${z-.md <<'EOF'\n}; gh pr merge 22\nEOF",
+    'cat > "${z-.md" <<\'EOF\'\n"}"; gh pr merge 22\nEOF',
+    "cat > a.md <<'EOF' && bash a.md\ngh pr merge 22\nEOF",
+    "cat <<'EOF' > a.md | bash\ngh pr merge 22\nEOF",
+    "echo cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "echo a | cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "echo a & cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "# cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "# antes; cat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    'echo "antes; cat > a.md <<\'EOF\'\ngh pr merge 22\nEOF',
+    // El cierre
+    "cat > a.md <<'EOF'\ngh pr merge 22",
+    "cat > a.md <<'EOF'\ngh pr merge 22\n EOF",
+    "cat > a.md <<'EOF'\ngh pr merge 22\nEOF ",
+    "cat > a.md <<'EOF'\ngh pr merge 22\nEOF\r",
+    // Un `\r`, que el bash de Git para Windows descarta, cierra antes de la otra `EOF`
+    "cat > a.md <<'EOF'\ntexto\nEOF\r\ngh pr merge 22\nEOF",
+    "cat > a.md <<'EOF'\ntexto\nE\rOF\ngh pr merge 22\nEOF",
+    "cat > a.md <<'EOF'\ntexto\n\rEOF\ngh pr merge 22\nEOF",
+    "cat > a.md <<'EOF'\ntexto\nEOF\r\ngh pr merge 22\ncat > b.md <<'EOF'\ntexto\nEOF",
+    "declare -A a\na\r[\ncat > a.md <<\"EOF\"\n]=1; gh pr merge 22\nEOF",
+    // Una línea anterior que cambia cómo se lee la siguiente
+    'echo "\ncat > a.md <<\'EOF\'\ngh pr merge 22\nEOF',
+    "echo '\ncat > a.md <<\"EOF\"\ngh pr merge 22\nEOF",
+    'echo "a" "\ncat > a.md <<\'EOF\'\ngh pr merge 22\nEOF',
+    "echo 'a' '\ncat > a.md <<\"EOF\"\ngh pr merge 22\nEOF",
+    "echo a \\\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "echo a # b\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "sort < b\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "(cd x\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "echo `\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    'echo "#"\ncat > a.md <<\'EOF\'\ngh pr merge 22\nEOF',
+    "echo '#'\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "echo ${z-\ncat > a.md <<'EOF'\n}; gh pr merge 22\nEOF",
+    'echo "${z-"\ncat > a.md <<\'EOF\'\n"}"; gh pr merge 22\nEOF',
+    "echo ${z-}\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF",
+    "echo $'\\'\ncat > a.md <<\"EOF\"\n'; gh pr merge 22\nEOF",
+    "declare -A a\na[\ncat > a.md <<\"EOF\"\n]=1; gh pr merge 22\nEOF",
+    "declare -A a_\na_[\ncat > a.md <<\"EOF\"\n]=1; gh pr merge 22\nEOF",
+    "declare -A a1\na1[\ncat > a.md <<\"EOF\"\n]=1; gh pr merge 22\nEOF",
+    // Desde la línea que no cumple no se quita nada más
+    "cat > a.md <<'EOF'\ncat > b.md <<'FIN'\ngh pr merge 22\nFIN",
+    "cat > a.md <<'EOF'\ntexto\nEOF\necho a # b\ncat > b.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.md <<'EOF'\ntexto\nEOF\necho a \\\ncat > b.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.md <<'EOF'\ntexto\nEOF\nsort < b\ncat > b.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.md <<'EOF'\ntexto\nEOF\n(cd x)\ncat > b.md <<'EOF'\ngh pr merge 22\nEOF",
+    "cat > a.md <<'EOF'\ntexto\nEOF\necho \"\ncat > b.md <<'EOF'\ngh pr merge 22\nEOF",
+    // La orden entre comillas invertidas que la terminal sí ejecuta
+    'gh pr comment 5 --body "Se usa `gh pr merge 22 -R dueno/repo --merge`."',
+  ];
+  for (const comando of comandos) {
+    esc.limpiarLog();
+    const d = decision(esc.correr(comando));
+    assert.equal(d.permissionDecision, 'deny', comando);
+    assert.equal(d.permissionDecisionReason, MOTIVO_FUSION, comando);
+    assert.equal(esc.llamadas().length, 0, comando);
+  }
+});
+
+test('en PowerShell, que no tiene heredoc, no se quita ningún texto', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  const d = decision(esc.correr('echo ‘\ncat > a.md <<"EOF"\n’; gh pr merge 22\nEOF', { tool: 'PowerShell' }));
+  assert.equal(d.permissionDecision, 'deny');
+  assert.equal(d.permissionDecisionReason, MOTIVO_FUSION);
+  assert.equal(esc.llamadas().length, 0);
+});
+
+test('lo que va fuera del cuerpo de un heredoc se revisa como siempre', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  for (const comando of [
+    "cat > a.md <<'EOF'\ntexto\nEOF\ngh pr merge 22",
+    "cat > a.md <<'EOF'\ntexto\nEOF\ncat > b.md <<'EOF'\ntexto\nEOF\ngh pr merge 22",
+    "gh pr merge 22; cat > a.md <<'EOF'\ntexto\nEOF",
+  ]) {
+    const d = decision(esc.correr(comando));
+    assert.equal(d.permissionDecision, 'deny', comando);
+    assert.equal(d.permissionDecisionReason, MOTIVO_FUSION, comando);
+    assert.equal(esc.llamadas().length, 0, comando);
+  }
+  const fusion = "gh pr merge 22 -R dueno/repo --merge\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF";
+  assert.equal(esc.correr(fusion), '');
+  assert.equal(esc.llamadas().length, 2);
+  esc.cambiarConfig({ view: ok(PR_ABIERTO), checks: ok([{ name: 'pruebas', bucket: 'fail', workflow: 'CI' }]) });
+  const d = decision(esc.correr(fusion));
+  assert.equal(d.permissionDecision, 'deny');
+  assert.equal(d.permissionDecisionReason, 'Fallaron los chequeos: pruebas. Corrige y empuja antes de fusionar.');
+});
+
+test('una entrada muy larga que imita un heredoc no demora el gancho', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  const final = "\ncat > a.md <<'EOF'\ngh pr merge 22\nEOF";
+  const rechazadas = {
+    'cabeceras sin cierre': `${"cat > a.md <<'EOF'\n".repeat(6000)}gh pr merge 22`,
+    'comillas dobles': `echo ${'""'.repeat(60000)} #${final}`,
+    'comillas simples': `echo ${"''".repeat(60000)} #${final}`,
+    'punto y coma': `${'a;'.repeat(60000)}#${final}`,
+    '&& cat >': `x ${'&& cat > '.repeat(12000)}a.md <<'EOF' x\ngh pr merge 22\nEOF`,
+    'destino sin comillas': `cat > ${'.md'.repeat(40000)} <<'EOF' x\ngh pr merge 22\nEOF`,
+    'destino entre comillas': `cat > "${'.md'.repeat(40000)}" <<'EOF' x\ngh pr merge 22\nEOF`,
+    'destino con variables': `cat > ${'$aaaaaaaa'.repeat(12000)} <<'EOF'\ngh pr merge 22\nEOF`,
+    'heredocs completos y una fusión': `${"cat > a.md <<'EOF'\ntexto\nEOF\n".repeat(4000)}gh pr merge 22`,
+  };
+  const medir = (nombre, comando) => {
+    assert.ok(comando.length > 100000, nombre);
+    const inicio = Date.now();
+    const salida = esc.correr(comando);
+    assert.ok(Date.now() - inicio < 1000, `${nombre}: tardó ${Date.now() - inicio} ms`);
+    return salida;
+  };
+  for (const [nombre, comando] of Object.entries(rechazadas)) {
+    assert.equal(decision(medir(nombre, comando)).permissionDecisionReason, MOTIVO_FUSION, nombre);
+  }
+  assert.equal(medir('heredocs completos', "cat > a.md <<'EOF'\ngh pr merge 22\nEOF\n".repeat(4000)), '');
+  assert.equal(esc.llamadas().length, 0);
+});
+
 test('C4: fallos, cancelaciones y pendientes se deniegan con sus nombres o con --watch', (t) => {
   const esc = crearEscenario(t, CFG_FUSION_OK);
   const comando = 'gh pr merge 22 -R dueno/repo --merge';

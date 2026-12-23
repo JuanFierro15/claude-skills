@@ -159,8 +159,13 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
 - Es un seguro contra olvidos, no una barrera: una fusión escrita de una forma
   rara (dentro de un script, con un alias), desde la web de GitHub o fuera de
   Claude Code no la ve.
-- Puede rechazar de más un texto que tenga la orden de fusión al inicio de una
-  línea o después de un separador, por ejemplo dentro de un heredoc.
+- No revisa el texto que en Bash se guarda con `cat > archivo.md <<'EOF'` (o
+  `>>`, `.txt`, `<<"EOF"`), porque ahí la terminal no ejecuta nada. Sí puede
+  rechazar de más otros textos con la orden al inicio de una línea o después de
+  un separador o una comilla invertida: un argumento,
+  `git commit -m "$(cat <<'EOF' ...)"` o un heredoc hacia otro tipo de archivo.
+  La salida es guardarlo antes en un `.md` y pasarlo con `-F` o `--body-file`.
+  Tampoco ve una fusión guardada en un `.md` o `.txt` que después se ejecute.
 - Reconoce como suite las órdenes de prueba escritas en el flujo: `npm test`,
   `npm run test...`, `pytest`, `node --test`, y `playwright test`, `vitest` y
   `jest`, con `npx` o sin él. También la que corre el script `test` de
