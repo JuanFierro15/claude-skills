@@ -1515,11 +1515,12 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
         }),
       ],
       agy: [
-        implAgy({ esperarMs: 6000 }),
-        implAgy({ esperarMs: 1400 }),
+        implAgy({ esperarMs: 12000 }),
+        // Sale cuando la segunda decision ya quedo escrita.
+        implAgy({ esperarTexto: { archivo: path.join(env.bloque, 'avisos.md'), texto: 'segundo bucle' } }),
         verifAgy({ esperarMs: 20 }),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '10000' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -1785,8 +1786,8 @@ describe('C10. avisar', () => {
           evidencia: ['log-cola.txt', 'diff.txt'],
         }),
       ],
-      agy: [implAgy({ esperarMs: 6000 })],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '500', CICLO_TIMEOUT_AGY_MS: '2200' },
+      agy: [implAgy({ esperarMs: 9000 })],
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '500', CICLO_TIMEOUT_AGY_MS: '6000' },
     });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(r.resultado.estado, 'ESCALADO');
@@ -1863,8 +1864,8 @@ describe('C11. fallas del supervisor en tiempo', () => {
           evidencia: ['criterios.md'],
         }),
       ],
-      agy: [implAgy({ esperarMs: 1400 }), verifAgy({ esperarMs: 20 })],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '550', CICLO_TIMEOUT_AGY_MS: '5000' },
+      agy: [implAgy({ esperarMs: 12000 }), verifAgy({ esperarMs: 20 })],
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '550', CICLO_TIMEOUT_AGY_MS: '10000' },
     });
     assert.equal(r2.status, 1, r2.stderr);
     assert.equal(r2.resultado.estado, 'ESCALADO');

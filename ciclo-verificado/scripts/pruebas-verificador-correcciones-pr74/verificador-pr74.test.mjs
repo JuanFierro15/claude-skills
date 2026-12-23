@@ -280,12 +280,12 @@ describe('C3 revision tardia en ciclo.mjs', () => {
         salida: { type: 'result', subtype: 'success', is_error: false, result: '', session_id: 's', conversation_id: 'ci', status: 'SUCCESS', usage: {} },
       };
       // CICLO_TIMEOUT_AGY_MS tambien limita al supervisor: responde despues del
-      // limite del turno (4 s + 8 s > 10 s) y antes del suyo (8 s < 10 s).
-      const tardio = sup('cancelar', 'contenido', { extra: { esperarMs: 8000 } });
+      // limite del turno (8 s + 5 s > 10 s) y antes del suyo (5 s < 10 s).
+      const tardio = sup('cancelar', 'contenido', { extra: { esperarMs: 5000 } });
       const r = correr(env, {
         claude: [sup('continuar', 'ninguna'), ...(motor === 'claude' ? [lento] : []), tardio],
         agy: motor === 'agy' ? [lento] : [],
-        extraEnv: { CICLO_AVISO_TIEMPO_MS: '4000', CICLO_TIMEOUT_AGY_MS: '10000' },
+        extraEnv: { CICLO_AVISO_TIEMPO_MS: '8000', CICLO_TIMEOUT_AGY_MS: '10000' },
       });
       assert.equal(r.resultado.codigo, 'TIEMPO_AGOTADO', r.stderr);
       const tiempo = r.resultado.supervisor.llamadas.filter((l) => l.evento === 'tiempo');
