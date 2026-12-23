@@ -721,6 +721,16 @@ Límites:
   como descriptor (`bash -c {fd}>/dev/null "..."`) y `>&archivo` cuando el archivo
   empieza con dígito o `-` (`>&1.log`); en `>&`, solo `-`, dígitos o dígitos
   con `-` son una duplicación (issue #44);
+- el lector de bash traduce los escapes de `$'...'` (`\x63` es `c`); `\c`,
+  `\x{`, un código 0 o mayor que U+10FFFF y cualquier `\r` en el texto lo dejan
+  sin leer. `{` y `}` solo cortan como palabra suelta, y una palabra con
+  expansión de llaves sin comillas (`-{l,c}`, `{ba,}sh`) que no es destino de
+  redirección cuenta como terminal POSIX y como `-c`. Las llaves anidadas
+  cuentan (`-{c,{l}}`), y una expansión con espacios o separadores dentro
+  (`{-c,"cp a b"}`) deja el texto sin leer. Por los bloques de
+  PowerShell (`&{bash`), un texto POSIX con llaves o con `$'` se lee de dos
+  formas, como bash y cortando en toda `{` o `}` sin comillas sin traducir los
+  escapes de `$'...'`, y se informa lo que informe cualquiera de las dos;
 - las opciones de `cmd` con una barra y una sola letra (`/c`, `/k`, `/d`,
   `/q`...) se leen como la raíz de su unidad, igual que en `main`, sin
   exención que lo tape; las que llevan más (`/e:on`) se leen como una ruta en
@@ -921,12 +931,15 @@ una carpeta:
   `scripts/revision-previa.test.mjs`,
   `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
-  carpeta por bloque). Se
-  corren todas desde la raíz del repositorio de skills (unos 40 minutos; 37 el 14-12-2026), con
-  `con-limite` y la salida a un log, porque son una suite completa:
+  carpeta por bloque). La suite completa corre en GitHub en cada PR
+  (`.github/workflows/ci.yml`): todos los `*.test.mjs` del repositorio, en
+  Windows y repartidos por `.github/suite.mjs`, sin lista a mano. En el PC van
+  solo las pruebas de lo que cambió. Si hace falta correrla entera en el PC
+  (unos 40 minutos; 37 el 14-12-2026), es desde la raíz del repositorio de
+  skills, con `con-limite` y la salida a un log:
 
   ```
-  node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=<carpeta-de-logs>/suite.tap ciclo-verificado/scripts/ciclo.test.mjs ciclo-verificado/scripts/metricas.test.mjs ciclo-verificado/scripts/supervisor.test.mjs ciclo-verificado/scripts/supervisor-revision-previa.test.mjs ciclo-verificado/scripts/supervisor-tiempo.test.mjs ciclo-verificado/scripts/supervisor-eventos.test.mjs ciclo-verificado/scripts/senales.test.mjs ciclo-verificado/scripts/revision-previa.test.mjs ciclo-verificado/scripts/veredicto.test.mjs ciclo-verificado/scripts/salidas.test.mjs "ciclo-verificado/scripts/pruebas-verificador*/**/*.test.mjs"
+  SUITE_TAP=<carpeta-de-logs>/suite.tap npm test
   ```
 
   La salida de siempre sigue en pantalla, y el `.tap` guarda además el código

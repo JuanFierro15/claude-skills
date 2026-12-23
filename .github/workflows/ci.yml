@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# En un PR, un push nuevo cancela la corrida anterior. En main corren todas.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  suite:
+    name: ${{ matrix.parte }}
+    # El ciclo se usa en Windows, y muchas pruebas dependen de sus rutas, de cmd
+    # y de PowerShell. Las fallas en Linux están en su propia issue.
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [archivos 1/2, archivos 2/2, ciclo 1/4, ciclo 2/4, ciclo 3/4, ciclo 4/4]
+    steps:
+      # El runner trae core.autocrlf=true, que cambia los finales de línea.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # En bash, como en el PC. Desde PowerShell, `sh` es Git\bin\sh.exe, que pone el
+      # git real por delante del git falso de las pruebas de los ganchos.
+      - run: npm test
+        shell: bash
+        timeout-minutes: 20
+        env:
+          SUITE_PARTE: ${{ matrix.parte }}
+          SUITE_TAP: ${{ runner.temp }}/suite.tap
+          # En la unidad del checkout (D:): el temporal del runner está en C:, y
+          # entre dos unidades no hay ruta relativa.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+      # El .tap trae el código de salida de cada archivo.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/suite.tap
