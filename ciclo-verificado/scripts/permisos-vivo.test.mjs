@@ -1691,6 +1691,37 @@ describe('C7-C11: ciclo completo con permisosEnVivo', () => {
     ]);
   });
 
+  test('sin permisosAgy, el agente puede leer la carpeta de su bloque y nada mas de fuera del repo', (t) => {
+    const env = crearEntorno(t, { supervisor: { permisosEnVivo: true } });
+    const leer = (toolCallId, Path) => ({ toolCall: { toolCallId, name: 'read_file', args: { Path } } });
+    const r = correr(env, {
+      claude: [supContinuar()],
+      agy: [
+        {
+          sessionId: 'conv-bloque',
+          turnos: [
+            {
+              permisos: [
+                leer('c1', path.join(env.bloque, 'instruccion.md')),
+                leer('c2', path.join(env.raiz, 'bloques', 'otro', 'instruccion.md')),
+              ],
+            },
+            { escribir: { 'src/a.js': 'export const a = 1;\n' }, texto: 'Listo.' },
+          ],
+        },
+        verifAgy(),
+      ],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(
+      r.resultado.supervisor.permisos.map(({ decision, quien }) => [decision, quien]),
+      [
+        ['permitir', 'lista'],
+        ['negar', 'regla'],
+      ],
+    );
+  });
+
   test('C7: si ya contesto con texto tras negacion no manda continuacion; si agota 5 continuaciones escala por negacion', (t) => {
     // 1) Con texto tras negacion -> no manda segundo session/prompt
     const envTexto = crearEntorno(t, { supervisor: { permisosEnVivo: true } });

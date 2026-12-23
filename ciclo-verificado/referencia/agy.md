@@ -247,7 +247,8 @@ corre mediante el puente `agy acp` (`scripts/agy-acp.mjs`) en lugar de
   `clasificarPeticion` (`scripts/lib/permisos-vivo.mjs`) en este orden:
   1. **Lista del bloque (`allow` de `permisosAgy`):** permite `command(...)`,
      `command(regex:...)` cubriendo el comando entero (`^(?:...)$`) y
-     `read_file(...)` por ruta real que cuelga de ella (`allow_once`).
+     `read_file(...)` por ruta real que cuelga de ella (`allow_once`). La
+     carpeta del bloque se puede leer siempre, aunque no haya `permisosAgy`.
   2. **Lista fija de lectura:** si es `run_command` en una sola línea,
      separado por un espacio, de la tabla fija de programas y subcomandos
      (`git` con `status`, `diff`, `log`, `show`, `ls-files`, `ls-tree`,

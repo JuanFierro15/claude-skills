@@ -1210,7 +1210,8 @@ export async function main() {
               modelo: motorCfg.modelo,
               conversacion: conversacionId ?? null,
               repo: cfg.repo,
-              allow: cfg.ajustesAgy?.permissions?.allow ?? null,
+              // El encargo esta en la carpeta del bloque, que puede quedar fuera del repo: se lee siempre.
+              allow: cfg.ajustesAgy?.permissions.allow ?? [`read_file(${bloqueDir})`],
               ajustesAgy: cfg.ajustesAgy ?? null,
               foto: {
                 bloqueDir,
