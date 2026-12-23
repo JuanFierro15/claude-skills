@@ -13,7 +13,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | Módulo | Qué tiene |
 |---|---|
 | `comun.mjs` | Constantes, rutas de la skill y ayudas pequeñas |
-| `preguntas.mjs` | Preguntas del implementador: formato, consulta, respuesta, espera y `aclaraciones.md` (el ciclo todavía no las llama) |
+| `preguntas.mjs` | Preguntas del implementador: formato, consulta, respuesta, espera, `aclaraciones.md` y los prompts con que sigue |
 | `archivos.mjs` | Porcelain de git, globs, instantáneas del repo y `HEAD` |
 | `senales.mjs` | Señales de pruebas debilitadas contra `HEAD` |
 | `procesos.mjs` | Observador de procesos, cierre por turno, `ejecutarProcesoConLimite` |
@@ -97,7 +97,7 @@ Un modelo de Claude Code que corre en solo lectura (`--tools Read,Glob,Grep`)
 mira una **foto** de lo que pasa en un bloque y devuelve un veredicto en JSON.
 El script decide qué hacer con el veredicto; el supervisor nunca actúa. El
 ciclo normal lo llama en la revisión previa y en los eventos `tiempo`,
-`negacion` y `veredicto-invalido` si `ciclo.json` trae el campo
+`negacion`, `veredicto-invalido` y `pregunta` si `ciclo.json` trae el campo
 `supervisor` (`{ modelo, effort }` opcionales, por defecto `"sonnet"` y
 `"medium"`; `{}` equivale a ambos por defecto, y ausente o `null` lo
 desactiva). `effort` acepta los mismos valores que un rol de claude (`low`,
@@ -381,8 +381,74 @@ un veredicto inválido:
 
 ### Preguntas del implementador (`pregunta`)
 
-Son piezas sueltas de `lib/preguntas.mjs` y `lib/supervisor.mjs`: **el ciclo
-todavía no las llama**.
+Con `supervisor`, el implementador puede terminar un turno con una pregunta y
+seguir en la **misma conversación** con la respuesta. Sin `supervisor`, y en
+los turnos del verificador, nada de esto pasa.
+
+**El encargo ofrece preguntar.** El prompt de cada turno del implementador (el
+primero y los de corrección) termina con una línea vacía y `TEXTO_PREGUNTAR`
+(en OpenCode, su texto de terminal va después), y la foto de `revision-previa`
+lleva ese mismo prompt. Los prompts con que se relanza un turno cortado o
+negado no cambian.
+
+**El bucle** (`correrImplementador`, en `ciclo.mjs`):
+
+1. Corre el turno. Si escaló o su `status` no es `SUCCESS`, sigue como siempre.
+2. `leerPregunta` sobre la respuesta: sin pregunta, sigue; con una inválida, deja
+   `r<k> implementador: pregunta ignorada (<motivo>)` en el log y sigue.
+3. Con una pregunta, la contesta y corre otro turno en la conversación del que
+   preguntó, con log `r<k>-implementador-respuesta-<n>`. Si no se conoce la
+   conversación, empieza una nueva y el prompt lleva detrás el encargo.
+4. Se contestan hasta **3 preguntas por ronda**. A la cuarta no se llama a
+   nadie: el turno siguiente lleva el prompt de "sin más preguntas" y su salida
+   ya no se lee como pregunta.
+5. Los archivos cambiados en todos esos turnos se unen. Cada turno pasa por los
+   controles de siempre (`HEAD`, `permitidos`, carpeta del verificador, cuota y
+   tiempo): uno que pregunta y además falla un control escala sin llamar al
+   supervisor.
+
+**Quién contesta:**
+
+- **El supervisor** (`responder`): su `respuesta` va al agente. Log
+  `supervisor: pregunta r<k> implementador -> responder (<causa>)`.
+- **El orquestador** (`consultar`, o si la foto o el supervisor fallan, con causa
+  `el supervisor fallo: <motivo>` y evidencia `sin veredicto`): el script
+  escribe `consulta-<n>.md` en la carpeta del bloque, imprime por stderr
+  `AVISO supervisor: pregunta r<k> implementador (consultar): <causa>. Responde en <ruta de respuesta-<n>.json>`
+  y espera. La espera no cuenta contra `timeoutMinutos`.
+- **Nadie:** si vence el plazo, o si la consulta no se pudo escribir, deja en
+  `avisos.md` una entrada `pregunta · consultar` con la nota `sin respuesta en
+  <m> min` y el agente sigue sin ese punto. No escala.
+
+| Variable | Qué es | Por defecto |
+|---|---|---|
+| `CICLO_ESPERA_CONSULTA_MS` | Plazo para que aparezca la respuesta | 1800000 (30 min) |
+| `CICLO_ESPERA_CONSULTA_MAX_MS` | Plazo total tras una respuesta `espera` | 14400000 (4 h) |
+| `CICLO_POLL_CONSULTA_MS` | Cada cuánto se relee la respuesta | 5000 (5 s) |
+
+**La recarga del encargo.** Al llegar la respuesta del orquestador,
+`recargarEncargo` (en `config.mjs`) vuelve a validar el bloque y aplica solo
+`permitidos`, los criterios, `verificacion.md` y los permisos de agy, a partir de
+los cambios en `instruccion.md`, `criterios.md`, `permitidos` y el archivo de
+`permisosAgy`. El par, `repo`, `comandoPrueba`, `pruebasVerificador` y los
+límites no se recargan. Si algo cambió, el prompt de la respuesta lo dice y pide
+leer de nuevo `instruccion.md`, `verificacion.md` se vuelve a escribir antes del
+turno del verificador y, en una ronda mayor que 0, los criterios nuevos o
+cambiados entran en `reverificacion-r<k>.md`. Si la configuración nueva no es
+válida, no se aplica nada: la respuesta se entrega igual y queda
+`sin aplicar: <motivo>` en `avisos.md` y en `aclaraciones.md`.
+
+**El verificador sabe lo aclarado.** Si existe `aclaraciones.md`,
+`verificacion.md` y `reverificacion-r<k>.md` llevan antes de las señales la
+sección `## Aclaraciones del bloque`: lo que contesta el orquestador vale como
+parte de la instrucción; lo que contesta el supervisor la aclara, pero no puede
+cambiar un criterio ni permitir que se debilite una prueba.
+
+Si `consulta-<n>.md`, `avisos.md` o `aclaraciones.md` no se pueden escribir, se
+anota en `supervisor.fallas` y el ciclo sigue; una respuesta ya obtenida se
+entrega igual.
+
+**Las piezas:**
 
 - **Formato:** el agente termina su respuesta con una línea que es exactamente
   `PREGUNTA AL SUPERVISOR` (`MARCA_PREGUNTA`; se ignoran los espacios,
@@ -420,7 +486,7 @@ todavía no las llama**.
 
 ### Auditoría de la sesión del supervisor
 
-Tras cada llamada al supervisor (revisión previa y los tres eventos), con o
+Tras cada llamada al supervisor (revisión previa y los cuatro eventos), con o
 sin éxito, el script audita su sesión de Claude Code (`sessionId` devuelto por
 `ejecutarSupervisor`) con `rutaSesionClaude`, `eventosDesdeSesionClaude` y
 `auditarAccesosOpencode` (las negadas salen del historial y de
@@ -477,7 +543,8 @@ motivo }`). Nunca tumba el ciclo ni escala.
        `resultado.json`; nunca escala por una falla del supervisor.
 3. Lanza al implementador con `instruccion.md` (con agy, antes de cada turno
    revisa la cuota: [agy.md](agy.md)). Con OpenCode y Claude Code no hay
-   lectura previa: la cuota agotada se detecta en la salida del turno.
+   lectura previa: la cuota agotada se detecta en la salida del turno. Con
+   `supervisor`, contesta sus preguntas (ver "Preguntas del implementador").
 4. Al terminar cada turno, y la prueba final, cierra lo que quedó vivo:
    - Un observador (un solo PowerShell por turno) anota los procesos que
      nacen durante el turno y la hora (`vistoMs`) en que los vio vivos.
@@ -934,9 +1001,12 @@ prueba final y los ids de conversación:
   ciclo; `horaEscalado` va justo después de `horaInicio` solo cuando
   `estado` es `ESCALADO`, con la hora ISO 8601 en que se decidió el escalado.
 - `supervisor`: presente solo si `ciclo.json` trae `supervisor`. Objeto
-  `{ modelo, effort, llamadas, fallas, accesosFuera, sinAuditar }`: `llamadas`
+  `{ modelo, effort, llamadas, fallas, accesosFuera, sinAuditar }` y, solo si el
+  implementador preguntó algo, `preguntas`: `supervisor.preguntas` trae un
+  `{ turno, respondio, pregunta, esperaSegundos, cambios }` por pregunta
+  (`respondio` es `supervisor`, `orquestador` o `nadie`). `llamadas`
   guarda las llamadas válidas (`evento`, `accion`, `tipoCausa`, `causa`,
-  `evidencia`, `segundos`, `consumo`; en `tiempo`, `negacion` y
+  `evidencia`, `segundos`, `consumo`; en `tiempo`, `negacion`, `pregunta` y
   `veredicto-invalido` agrega `turno` como `r<k>-<rol>` y, si difirió de
   `accion`, `accionAplicada`, incluyendo `"ignorada"` cuando una revisión de
   `tiempo` llega tras terminar el turno), `fallas` guarda solo las llamadas
@@ -979,7 +1049,8 @@ una carpeta:
   `scripts/metricas.test.mjs`, `scripts/senales.test.mjs`, `scripts/supervisor.test.mjs`,
   `scripts/supervisor-revision-previa.test.mjs`,
   `scripts/supervisor-tiempo.test.mjs`, `scripts/supervisor-eventos.test.mjs`,
-  `scripts/preguntas.test.mjs`, `scripts/revision-previa.test.mjs`,
+  `scripts/preguntas.test.mjs`, `scripts/supervisor-preguntas.test.mjs`,
+  `scripts/revision-previa.test.mjs`,
   `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
   carpeta por bloque). La suite completa corre en GitHub en cada PR

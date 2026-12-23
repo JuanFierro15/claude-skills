@@ -248,8 +248,9 @@ function etiquetaRol(rol) {
     : `${rol.motor}:${rol.modelo}`;
 }
 
-export function promptPrimerTurnoImplementador(rutaInstruccion, motor) {
-  const base = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+export function promptPrimerTurnoImplementador(rutaInstruccion, motor, textoPreguntar = null) {
+  const encargo = `[MODO EJECUTOR] Lee el archivo ${rutaInstruccion} (UTF-8) y ejecuta al pie de la letra la instruccion completa que contiene. Ese archivo es tu unica tarea.`;
+  const base = textoPreguntar ? `${encargo}\n\n${textoPreguntar}` : encargo;
   return motor === 'opencode' ? `${base}\n\n${TEXTO_TERMINAL_OPENCODE}` : base;
 }
 

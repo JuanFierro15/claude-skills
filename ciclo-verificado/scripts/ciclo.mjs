@@ -2,18 +2,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje } from './lib/comun.mjs';
+import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje, resolverEnteroEnv } from './lib/comun.mjs';
+import { LIMITE_PREGUNTAS_RONDA, PROMPT_SIN_MAS_PREGUNTAS, PROMPT_SIN_RESPUESTA, TEXTO_PREGUNTAR, agregarAclaracionMd, escribirConsulta, esperarRespuesta, leerPregunta, notaSinRespuesta, promptRespuesta, seccionAclaracionesMd, siguienteConsulta } from './lib/preguntas.mjs';
 import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, ejecutarGit, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
 import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
 import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverAvisoTiempoMs, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
-import { etiquetasPar, leerRutaPermisosAgy, validarYLeerConfiguracion } from './lib/config.mjs';
+import { etiquetasPar, leerRutaPermisosAgy, recargarEncargo, validarYLeerConfiguracion } from './lib/config.mjs';
 import { revisarRutasMotores } from './lib/revision-previa.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
-import { agregarAvisoMd, armarFotoNegacion, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, llamadasDesdeEventos, mostrarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
+import { agregarAvisoMd, armarFotoNegacion, armarFotoPregunta, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, llamadasDesdeEventos, mostrarSupervisor, promptPrimerTurnoImplementador } from './lib/supervisor.mjs';
 import { auditarAccesosOpencode } from './lib/auditoria.mjs';
 import { elegirLogsMovibles, moverLogsRaiz } from './lib/salidas.mjs';
 import { buscarSesionClaudeNueva, carpetaRepoClaude, contarLineasSesion, eventosDesdeSesionClaude, leerLineasSesion, leerLlamadasTurnoClaude, llamadasDesdeSesionClaude, rutaSesionClaude } from './lib/sesion-claude.mjs';
@@ -30,7 +31,8 @@ export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './l
 export { auditarAccesosOpencode, leerSegmentos } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude, carpetaRepoClaude, buscarSesionClaudeNueva, llamadasDesdeSesionClaude, leerLlamadasTurnoClaude } from './lib/sesion-claude.mjs';
 export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy, buscarConversacionAgyNueva, llamadasDesdeConversacionAgy, leerLlamadasTurnoAgy } from './lib/sesion-agy.mjs';
-export { LIMITE_PREGUNTA, MARCA_PREGUNTA, TEXTO_PREGUNTAR, agregarAclaracionMd, escribirConsulta, esperarRespuesta, leerPregunta, leerRespuesta, siguienteConsulta } from './lib/preguntas.mjs';
+export { LIMITE_PREGUNTA, MARCA_PREGUNTA, TEXTO_PREGUNTAR, agregarAclaracionMd, escribirConsulta, esperarRespuesta, leerPregunta, leerRespuesta, notaSinRespuesta, siguienteConsulta } from './lib/preguntas.mjs';
+export { recargarEncargo, validarYLeerConfiguracion } from './lib/config.mjs';
 export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoNegacion, armarFotoPregunta, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
 
 export function leerLlamadasTurno({
@@ -545,7 +547,7 @@ export async function main() {
 
     if (cfg.supervisor) {
       // Una foto que no se puede armar es una falla del supervisor: se anota y el ciclo sigue.
-      const promptImplementadorFoto = promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor);
+      const promptImplementadorFoto = promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor, TEXTO_PREGUNTAR);
       let fotoDir = null;
       let falloFoto = null;
       try {
@@ -926,7 +928,8 @@ export async function main() {
         ];
         if (conversacionId) args.push('--conversation', conversacionId);
         if (esVerificador) args.push('--json-schema', RUTA_ESQUEMA_VEREDICTO);
-        if (cfg.permisosAgy) {
+        // Se mira `ajustesAgy`: una recarga del encargo puede agregar permisos.
+        if (cfg.ajustesAgy) {
           // Va como archivo y no en linea (en Windows un JSON en un argumento se puede danar),
           // y se reescribe antes de cada turno por si un agente lo cambio o lo borro.
           fs.mkdirSync(logsDir, { recursive: true });
@@ -1605,14 +1608,234 @@ export async function main() {
 
     let verificacionEscrita = false;
 
+    // Un archivo del bloque que no se puede escribir es una falla del
+    // supervisor: se anota, se devuelve null y el ciclo sigue.
+    const escribirOAnotarFalla = (ronda, archivo, escribir) => {
+      try {
+        return escribir();
+      } catch (err) {
+        registrarFallaSupervisor('pregunta', ronda, 'implementador', `no se pudo escribir ${archivo}: ${err.message}`);
+        return null;
+      }
+    };
+
+    // Devuelve lo que da `ejecutarSupervisor`; una foto que no se arma es una falla.
+    const supervisarPregunta = async ({ ronda, n, pregunta, info }) => {
+      const { motor, modelo } = cfg.implementador;
+      let fotoDir;
+      try {
+        const lecturaLlamadas = leerLlamadasTurno({
+          motor,
+          repo: cfg.repo,
+          conversacionId: info.conversacionId,
+          pasosAntes: info.pasosAntes,
+          lineasAntes: info.lineasAntes,
+          inicioTurnoMs: info.inicioTurno,
+          stdoutParcial: info.stdout,
+        });
+        ({ fotoDir } = armarFotoPregunta({
+          bloqueDir,
+          bloque: bloqueNombre,
+          repo: cfg.repo,
+          rol: 'implementador',
+          motor,
+          modelo,
+          ronda,
+          revision: n,
+          minutosTranscurridos: info.minutosTranscurridos,
+          timeoutMinutos: cfg.timeoutMinutos,
+          extensiones: info.extensiones,
+          pregunta,
+          prompt: info.promptTurno,
+          salidaParcial: info.combinada,
+          lecturaLlamadas,
+          ajustesAgy: cfg.ajustesAgy,
+        }));
+      } catch (err) {
+        const mensaje = err instanceof Error ? err.message : String(err);
+        return { ok: false, motivo: `no se pudo armar la foto: ${mensaje}`, segundos: 0 };
+      }
+      const resSup = await ejecutarSupervisor({
+        fotoDir,
+        modelo: cfg.supervisor.modelo,
+        effort: cfg.supervisor.effort,
+        env: process.env,
+      });
+      auditarSesionSupervisor({ fotoDir, resSup });
+      return resSup;
+    };
+
+    // Escribe la consulta y espera. No hay ningun turno corriendo: la espera no
+    // cuenta contra `timeoutMinutos`.
+    const consultarOrquestador = async ({ ronda, pregunta, causa, evidencia }) => {
+      const consulta = escribirOAnotarFalla(ronda, 'la consulta', () => {
+        const n = siguienteConsulta(bloqueDir);
+        const hora = new Date().toISOString();
+        const turno = `r${ronda}-implementador`;
+        return { n, ...escribirConsulta({ bloqueDir, n, hora, turno, pregunta, causa, evidencia }) };
+      });
+      if (!consulta) return { tipo: 'vencida', esperaMs: 0 };
+      process.stderr.write(
+        `AVISO supervisor: pregunta r${ronda} implementador (consultar): ${causa.replace(/\r\n|\n|\r/g, ' ')}. Responde en ${consulta.rutaRespuesta}\n`,
+      );
+      return esperarRespuesta({
+        ruta: consulta.rutaRespuesta,
+        limiteMs: resolverEnteroEnv('CICLO_ESPERA_CONSULTA_MS', 1800000),
+        limiteEsperaMs: resolverEnteroEnv('CICLO_ESPERA_CONSULTA_MAX_MS', 14400000),
+        pollMs: resolverEnteroEnv('CICLO_POLL_CONSULTA_MS', 5000),
+        alCambio: ({ estado, motivo }) =>
+          log(`supervisor: consulta ${consulta.n}: ${estado}${motivo ? ` (${motivo})` : ''}`),
+      });
+    };
+
+    // Contesta la pregunta `n` de la ronda (el supervisor o, si no puede, el
+    // orquestador) y devuelve el prompt con que sigue el implementador.
+    const resolverPregunta = async ({ ronda, n, pregunta, info, criteriosPorRevisar }) => {
+      const turno = `r${ronda}-implementador`;
+      const etiqueta = `supervisor: pregunta r${ronda} implementador`;
+      const cerrar = ({ respondio, respuesta, evidencia, esperaSegundos = 0, cambios = [] }) => {
+        const hora = new Date().toISOString();
+        escribirOAnotarFalla(ronda, 'aclaraciones.md', () =>
+          agregarAclaracionMd({ bloqueDir, hora, turno, pregunta, respondio, respuesta, evidencia, cambios }),
+        );
+        estadoCiclo.supervisor.preguntas ??= [];
+        estadoCiclo.supervisor.preguntas.push({ turno, respondio, pregunta, esperaSegundos, cambios });
+      };
+
+      const resSup = await supervisarPregunta({ ronda, n, pregunta, info });
+      let consulta;
+      if (resSup.ok) {
+        const { veredicto, segundos, consumo } = resSup;
+        registrarLlamadaSupervisor({
+          evento: 'pregunta',
+          ronda,
+          rol: 'implementador',
+          veredicto,
+          accionAplicada: veredicto.accion,
+          segundos,
+          consumo,
+        });
+        if (veredicto.accion === 'responder') {
+          cerrar({ respondio: 'supervisor', respuesta: veredicto.respuesta, evidencia: veredicto.evidencia });
+          log(`${etiqueta} -> responder (${veredicto.causa})`);
+          return promptRespuesta({ quien: 'supervisor', respuesta: veredicto.respuesta });
+        }
+        consulta = veredicto;
+      } else {
+        registrarFallaSupervisor('pregunta', ronda, 'implementador', resSup.motivo, resSup.segundos, resSup.consumo);
+        consulta = {
+          tipoCausa: 'infraestructura',
+          causa: `el supervisor fallo: ${resSup.motivo}`,
+          evidencia: ['sin veredicto'],
+        };
+      }
+
+      const anotarAviso = (nota) =>
+        escribirOAnotarFalla(ronda, 'avisos.md', () =>
+          agregarAvisoMd({
+            bloqueDir,
+            hora: new Date().toISOString(),
+            evento: 'pregunta',
+            accionAplicada: 'consultar',
+            ronda,
+            rol: 'implementador',
+            motor: cfg.implementador.motor,
+            modelo: cfg.implementador.modelo,
+            minutosTranscurridos: info.minutosTranscurridos,
+            extensiones: info.extensiones,
+            tipoCausa: consulta.tipoCausa,
+            causa: consulta.causa,
+            evidencia: consulta.evidencia,
+            nota,
+          }),
+        );
+
+      const espera = await consultarOrquestador({
+        ronda,
+        pregunta,
+        causa: consulta.causa,
+        evidencia: consulta.evidencia,
+      });
+      const esperaSegundos = Math.round(espera.esperaMs / 1000);
+      if (espera.tipo === 'vencida') {
+        const nota = notaSinRespuesta(espera.esperaMs);
+        anotarAviso(nota);
+        cerrar({ respondio: 'nadie', respuesta: null, esperaSegundos });
+        log(`${etiqueta} -> nadie (${nota})`);
+        return PROMPT_SIN_RESPUESTA;
+      }
+
+      const recarga = recargarEncargo(cfg, bloqueDir, bloqueNombre);
+      let cambios;
+      if (recarga.ok) {
+        cambios = recarga.cambios;
+        if (cambios.length > 0) verificacionEscrita = false;
+        for (const id of recarga.criteriosCambiados) criteriosPorRevisar.add(id);
+      } else {
+        cambios = [`sin aplicar: ${recarga.motivo}`];
+        anotarAviso(cambios[0]);
+      }
+      cerrar({ respondio: 'orquestador', respuesta: espera.respuesta, esperaSegundos, cambios });
+      log(`${etiqueta} -> respuesta del orquestador (${cambios.join(', ') || 'sin cambios en el encargo'})`);
+      return promptRespuesta({
+        quien: 'orquestador',
+        respuesta: espera.respuesta,
+        cambios: recarga.ok ? cambios : [],
+        rutaInstruccion,
+      });
+    };
+
+    // Corre al implementador y, mientras termine con una pregunta, lo retoma en
+    // la misma conversacion con la respuesta.
+    const correrImplementador = async ({ ronda, prompt, conversacionId, criteriosPorRevisar }) => {
+      const logBase = `r${ronda}-implementador`;
+      const lanzar = (promptTurno, conversacion, nombreLog) =>
+        correrTurnoLogico({
+          rol: 'implementador',
+          ronda,
+          prompt: promptTurno,
+          conversacionId: conversacion,
+          esVerificador: false,
+          logBase: nombreLog,
+        });
+
+      let res = await lanzar(prompt, conversacionId, logBase);
+      const cambios = new Set(res.cambios);
+      for (let n = 1; cfg.supervisor && res.salidaJson?.status === 'SUCCESS'; n += 1) {
+        const lectura = leerPregunta(res.salidaJson.response);
+        if (lectura.tipo === 'invalida') log(`r${ronda} implementador: pregunta ignorada (${lectura.motivo})`);
+        if (lectura.tipo !== 'pregunta') break;
+
+        const sinMas = n > LIMITE_PREGUNTAS_RONDA;
+        const conversacion = res.infoTurno.conversacionId;
+        let siguiente = sinMas
+          ? PROMPT_SIN_MAS_PREGUNTAS
+          : await resolverPregunta({
+              ronda,
+              n,
+              pregunta: lectura.pregunta,
+              info: res.infoTurno,
+              criteriosPorRevisar,
+            });
+        // Sin conversacion que retomar, el agente nuevo necesita tambien el encargo.
+        if (!conversacion) siguiente = `${siguiente}\n\n${prompt}`;
+        res = await lanzar(siguiente, conversacion, `${logBase}-respuesta-${n}`);
+        for (const ruta of res.cambios ?? []) cambios.add(ruta);
+        if (sinMas) break;
+      }
+      return { ...res, cambios: [...cambios].sort() };
+    };
+
     while (true) {
       const k = estadoCiclo.correcciones;
+      // Ids que el encargo cambio en esta ronda: el verificador los revisa en ella.
+      const criteriosPorRevisar = new Set();
       const rutaHallazgosActual = path.join(bloqueDir, `hallazgos-r${k}.md`);
 
       let promptImpl;
       let convImpl = null;
       if (k === 0) {
-        promptImpl = promptPrimerTurnoImplementador(rutaInstruccion, null);
+        promptImpl = promptPrimerTurnoImplementador(rutaInstruccion, null, cfg.supervisor ? TEXTO_PREGUNTAR : null);
       } else {
         if (!estadoCiclo.conversaciones.implementador) {
           const motivo = `no hay conversation_id del implementador para retomar en la ronda ${k}`;
@@ -1622,15 +1845,14 @@ export async function main() {
         }
         convImpl = estadoCiclo.conversaciones.implementador;
         promptImpl = `[MODO EJECUTOR] El verificador encontro fallas en tu entrega. Lee el archivo ${rutaHallazgosActual} (UTF-8) y corrige solo lo que dice. Termina con tu reporte corto.`;
+        if (cfg.supervisor) promptImpl = `${promptImpl}\n\n${TEXTO_PREGUNTAR}`;
       }
 
-      const resImpl = await correrTurnoLogico({
-        rol: 'implementador',
+      const resImpl = await correrImplementador({
         ronda: k,
         prompt: promptImpl,
         conversacionId: convImpl,
-        esVerificador: false,
-        logBase: `r${k}-implementador`,
+        criteriosPorRevisar,
       });
       if (resImpl.escalado) {
         await finalizar('ESCALADO', resImpl.escalado.codigo, resImpl.escalado.motivo, 1);
@@ -1641,7 +1863,11 @@ export async function main() {
 
       if (!verificacionEscrita) {
         const sinSeccion = String(cfg.verificacionMd).replace(/\s+$/, '');
-        fs.writeFileSync(rutaVerificacion, `${sinSeccion}\n\n${formatearSenalesMd(senalesImpl)}`, 'utf8');
+        fs.writeFileSync(
+          rutaVerificacion,
+          `${sinSeccion}\n\n${seccionAclaracionesMd(bloqueDir)}${formatearSenalesMd(senalesImpl)}`,
+          'utf8',
+        );
         verificacionEscrita = true;
       }
 
@@ -1665,7 +1891,7 @@ export async function main() {
         for (const h of estadoCiclo.hallazgosPendientes) {
           if (h.bloqueante && cfg.criteriosIds.includes(h.criterio)) fallidos.add(h.criterio);
         }
-        idsARevisar = cfg.criteriosIds.filter((id) => fallidos.has(id));
+        idsARevisar = cfg.criteriosIds.filter((id) => fallidos.has(id) || criteriosPorRevisar.has(id));
 
         const rutaReverificacion = path.join(bloqueDir, `reverificacion-r${k}.md`);
         const contenidoReverificacion = generarReverificacionMd({
@@ -1678,7 +1904,7 @@ export async function main() {
         });
         fs.writeFileSync(
           rutaReverificacion,
-          `${contenidoReverificacion.replace(/\s+$/, '')}\n\n${formatearSenalesMd(senalesImpl)}`,
+          `${contenidoReverificacion.replace(/\s+$/, '')}\n\n${seccionAclaracionesMd(bloqueDir)}${formatearSenalesMd(senalesImpl)}`,
           'utf8',
         );
         promptVerif = `[MODO EJECUTOR] El implementador corrigio los hallazgos de ${rutaHallazgosActual}. Lee el archivo ${rutaReverificacion} (UTF-8) y haz la nueva verificacion que pide. Ese archivo es tu unica tarea.`;

@@ -1,6 +1,6 @@
 // Preguntas del implementador al supervisor: formato de la pregunta, archivos
-// de consulta y respuesta, espera de la respuesta y aclaraciones del bloque.
-// Son piezas sueltas: el ciclo todavia no las llama.
+// de consulta y respuesta, espera de la respuesta, aclaraciones del bloque y
+// prompts con que el implementador sigue. El bucle esta en `ciclo.mjs`.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +13,49 @@ export const LIMITE_PREGUNTA = 4000;
 
 export const TEXTO_PREGUNTAR =
   'Excepcion a la regla de no preguntar: en este bloque un supervisor si te contesta. Si la instruccion se contradice con un criterio, le falta un dato que no puedes deducir o pide algo que no puedes hacer con tus permisos, no adivines: haz primero todo lo que no dependa de la duda y termina tu respuesta con una linea que diga exactamente PREGUNTA AL SUPERVISOR y, debajo, la pregunta concreta. Te contestan en esta misma conversacion. No preguntes por gusto ni lo que puedas averiguar leyendo los archivos.';
+
+export const LIMITE_PREGUNTAS_RONDA = 3;
+
+const SIGUE_SIN_RESPUESTA =
+  'Sigue con todo lo que no dependa de esa duda, no toques ese punto y nombralo en tu reporte como pendiente.';
+
+export const PROMPT_SIN_RESPUESTA = `[MODO EJECUTOR] Nadie pudo contestar tu pregunta. ${SIGUE_SIN_RESPUESTA}\n\n${TEXTO_PREGUNTAR}`;
+
+export const PROMPT_SIN_MAS_PREGUNTAS = `[MODO EJECUTOR] Ya hiciste ${LIMITE_PREGUNTAS_RONDA} preguntas en este turno y no quedan mas. ${SIGUE_SIN_RESPUESTA}`;
+
+/**
+ * El prompt con la respuesta del `supervisor` o del `orquestador`. Con `cambios`
+ * le pide al agente leer de nuevo la instruccion.
+ */
+export function promptRespuesta({ quien, respuesta, cambios = [], rutaInstruccion }) {
+  const partes = [`[MODO EJECUTOR] El ${quien} contesta tu pregunta:`, respuesta];
+  if (cambios.length > 0) {
+    partes.push(`Cambio el encargo (${cambios.join(', ')}). Lee de nuevo ${rutaInstruccion} antes de seguir.`);
+  }
+  partes.push('Sigue donde ibas y termina la tarea.', TEXTO_PREGUNTAR);
+  return partes.join('\n\n');
+}
+
+/** La nota de `avisos.md` cuando nadie contesto: minutos enteros hacia abajo. */
+export function notaSinRespuesta(esperaMs) {
+  return `sin respuesta en ${Math.floor(esperaMs / 60000)} min`;
+}
+
+/**
+ * La seccion que `verificacion.md` y `reverificacion-r<n>.md` llevan antes de
+ * las senales cuando hay `aclaraciones.md`; sin el archivo, texto vacio.
+ */
+export function seccionAclaracionesMd(bloqueDir) {
+  const ruta = path.join(bloqueDir, 'aclaraciones.md');
+  if (!fs.existsSync(ruta)) return '';
+  return [
+    '## Aclaraciones del bloque',
+    '',
+    `El implementador pregunto y le contestaron en \`${ruta}\`: leelo. Lo que contesta el orquestador vale como parte de la instruccion. Lo que contesta el supervisor aclara la instruccion, pero no puede cambiar un criterio ni permitir que se debilite una prueba: si lo hace, es un hallazgo bloqueante.`,
+    '',
+    '',
+  ].join('\n');
+}
 
 const SUFIJO_CORTE = '\n[pregunta cortada]';
 
