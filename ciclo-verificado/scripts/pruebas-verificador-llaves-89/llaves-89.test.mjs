@@ -96,7 +96,7 @@ describe('verificador B9.1: llaves armadas', () => {
     assert.deepEqual(clases(`echo {${lista(65)}}`), ['fuera']);
   });
 
-  test('C5: 16 carpetas no informan y 17 si, tambien con cd distintos', () => {
+  test('C5: 16 carpetas no informan y 17 si', () => {
     assert.deepEqual(clases('{cd a}'.repeat(15)), []);
     assert.deepEqual(clases('{cd a}'.repeat(16)), ['fuera']);
   });
