@@ -19,6 +19,8 @@ que toca y la parte de `main` que lo usa, no todo:
 | `procesos.mjs` | Observador de procesos, cierre por turno, `ejecutarProcesoConLimite` |
 | `veredicto.mjs` | JSON del veredicto, `verificacion.md`, hallazgos y criterios |
 | `motores.mjs` | Comandos de agy, Claude Code y OpenCode, sus salidas y el consumo |
+| `permisos-vivo.mjs` | Clasificación en vivo de peticiones de permiso para `agy acp` |
+| `acp.mjs` | Cliente ACP (JSON-RPC 2.0) y puente de permisos en vivo |
 | `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
 | `revision-previa.mjs` | Revisión previa por código: rutas de los motores (importa solo de `motores.mjs`) |
 | `cupo-nan.mjs` | Cupo de NaN |
@@ -97,9 +99,9 @@ Un modelo de Claude Code que corre en solo lectura (`--tools Read,Glob,Grep`)
 mira una **foto** de lo que pasa en un bloque y devuelve un veredicto en JSON.
 El script decide qué hacer con el veredicto; el supervisor nunca actúa. El
 ciclo normal lo llama en la revisión previa y en los eventos `tiempo`,
-`negacion`, `veredicto-invalido` y `pregunta` si `ciclo.json` trae el campo
-`supervisor` (`{ modelo, effort }` opcionales, por defecto `"sonnet"` y
-`"medium"`; `{}` equivale a ambos por defecto, y ausente o `null` lo
+`negacion`, `veredicto-invalido`, `pregunta` y `permiso` (con `permisosEnVivo: true`)
+si `ciclo.json` trae el campo `supervisor` (`{ modelo, effort, permisosEnVivo }` opcionales, por defecto `"sonnet"`,
+`"medium"` y `false`; `{}` equivale a los de defecto, y ausente o `null` lo
 desactiva). `effort` acepta los mismos valores que un rol de claude (`low`,
 `medium`, `high`, `xhigh`, `max`) y `modelo` no puede empezar con `-` (sería
 una opción de `claude`); si no, el bloque termina en `ERROR` con código 2. También puede correrse a mano:
@@ -161,8 +163,8 @@ solo si algún rol del par elegido es `agy` y hay `permisosAgy`.
 }
 ```
 
-- `evento`: `revision-previa`, `negacion`, `tiempo`, `veredicto-invalido` o
-  `pregunta`.
+- `evento`: `revision-previa`, `negacion`, `tiempo`, `veredicto-invalido`,
+  `pregunta` o `permiso`.
 - `turno`: obligatorio (`rol` es `implementador` o `verificador`; `ronda`,
   `minutosTranscurridos`, `timeoutMinutos` y `extensiones` son enteros >= 0),
   salvo en `revision-previa`, donde es `null` o no está.
@@ -189,13 +191,14 @@ estas reglas:
 | `negacion` | `relanzar`, `cancelar`, `avisar` |
 | `veredicto-invalido` | `relanzar`, `avisar` |
 | `pregunta` | `responder`, `consultar` |
+| `permiso` | `permitir`, `negar` |
 
 - `responder` exige `respuesta` (texto con algo más que blancos) y acepta
   cualquier `tipoCausa`; `respuesta` solo va con `responder`.
 - `consultar` exige un `tipoCausa` distinto de `ninguna`.
-- `continuar` y `extender` exigen `tipoCausa` `ninguna`; `avisar` y
-  `cancelar`, uno distinto de `ninguna`; `relanzar`, `infraestructura` o
-  `agente`.
+- `continuar`, `extender` y `permitir` exigen `tipoCausa` `ninguna`; `avisar`,
+  `cancelar` y `negar`, uno distinto de `ninguna`; `relanzar`,
+  `infraestructura` o `agente`.
 - `mensajeAgente` es obligatorio con `relanzar` y `agente`, y está prohibido
   en cualquier otro caso.
 - Un evento desconocido no es válido.
@@ -486,7 +489,7 @@ entrega igual.
 
 ### Auditoría de la sesión del supervisor
 
-Tras cada llamada al supervisor (revisión previa y los cuatro eventos), con o
+Tras cada llamada al supervisor (revisión previa y los cinco eventos), con o
 sin éxito, el script audita su sesión de Claude Code (`sessionId` devuelto por
 `ejecutarSupervisor`) con `rutaSesionClaude`, `eventosDesdeSesionClaude` y
 `auditarAccesosOpencode` (las negadas salen del historial y de
@@ -496,6 +499,53 @@ clase `fuera` van en `supervisor.accesosFuera` (con `foto` y los campos del
 acceso, y log `supervisor: auditoria <foto>: accesos fuera <n>` si hay
 alguno) y los fallos de lectura van en `supervisor.sinAuditar` (`{ foto,
 motivo }`). Nunca tumba el ciclo ni escala.
+
+### Permisos en vivo con `agy acp` (`permisosEnVivo`)
+
+Con `supervisor.permisosEnVivo: true`, los turnos del implementador `agy`
+(incluidos relanzamientos y respuestas a preguntas) se lanzan con
+`scripts/agy-acp.mjs <pedido.json>` en vez de `agy -p`. El verificador y los
+demás motores no cambian.
+
+- `agy acp` no acepta `--settings`: con `permisosEnVivo`, la lista global de
+  agy sigue valiendo además de `permisosAgy`, y `permisosAgy` no puede traer
+  `toolPermission` (en una recarga cuenta el `supervisor` que ya corre). La
+  lista fija no cubre lo que la lista global de agy ya deja correr.
+- **Fuera de turno:** solo se atiende un permiso mientras hay un
+  `session/prompt` sin respuesta y agy sigue vivo. Antes del prompt, después de
+  su respuesta (aunque venga en el mismo volcado), durante el cierre o con agy
+  muerto, incluidas las que hacían cola, no se consulta, no se anota ni cuenta
+  como negación; con stdin abierto se contesta `cancelled`.
+- **Quién decide** (`clasificarPeticion` en `lib/permisos-vivo.mjs`): 0) antes
+  de la lista del bloque, un `run_command` con `BypassSandbox` (salvo `false` o
+  `null`) o con un
+  `Cwd` que sale de `repo` o no se entiende se niega; 1) la lista `allow` de
+  `permisosAgy` (`command(...)`, `command(regex:...)` entero con `^(?:...)$` y
+  `read_file(...)` por ruta real); 2) la lista fija consulta al supervisor con
+  `armarFotoPermiso` en `supervisor/permiso-<logBase>-<n>/`; 3) todo lo demás
+  se niega.
+- **La lista fija** sigue un principio: un comando muestra solo nombres,
+  conteos e identificadores del repositorio, o lee archivos nombrados uno por
+  uno; nunca recorre carpetas leyendo contenido ni muestra el contenido de una
+  revisión. Son `git` con `status`, `log`, `ls-files`, `ls-tree`, `rev-parse`,
+  `rev-list`, `merge-base` y `describe` (argumentos: revisiones o rutas);
+  `cat`, `nl`, `stat`, `sha256sum`, `file`, `wc`, `head` y `tail` (al menos un
+  archivo que exista, nunca una carpeta); y `pwd`. La tabla de opciones y la
+  forma están en [agy.md](agy.md).
+- **Topes, respaldo y registro:** máximo 5 consultas al supervisor por turno
+  (sin repetir el mismo comando en la misma carpeta; tras el permiso del
+  supervisor, o con uno guardado, se clasifica otra vez antes de contestar) y
+  máximo 5 continuaciones automáticas en la misma sesión tras una negación sin
+  texto posterior; si falla algo antes de
+  `session/prompt`, o un paso previo no contesta en 60 s (`CICLO_ACP_PASO_MS`
+  en las pruebas), cierra ese `agy acp`, anota el fallo en el registro y
+  corre `agy` con `argsRespaldo`. Un error al escribirle a un agy muerto
+  cuenta como muerte de agy, y una decisión que no se puede escribir en el
+  registro pasa a negar. Cada decisión se escribe en el momento en
+  `supervisor/permisos-<logBase>.jsonl` (`detalle` hasta 500 caracteres) con
+  `quien` `lista`, `supervisor`, `regla`, `limite` o `falla`. Al terminar el
+  turno (también si se cortó), el ciclo lee el registro y suma cada entrada a
+  `supervisor.permisos`, `supervisor.llamadas` o `supervisor.fallas`.
 
 ## Paso a paso
 
@@ -1004,14 +1054,18 @@ prueba final y los ids de conversación:
   `{ modelo, effort, llamadas, fallas, accesosFuera, sinAuditar }` y, solo si el
   implementador preguntó algo, `preguntas`: `supervisor.preguntas` trae un
   `{ turno, respondio, pregunta, esperaSegundos, cambios }` por pregunta
-  (`respondio` es `supervisor`, `orquestador` o `nadie`). `llamadas`
+  (`respondio` es `supervisor`, `orquestador` o `nadie`); y solo si hubo
+  decisiones de permisos en vivo, `permisos` con
+  `{ turno, accion, detalle, decision, quien, causa }`. `llamadas`
   guarda las llamadas válidas (`evento`, `accion`, `tipoCausa`, `causa`,
-  `evidencia`, `segundos`, `consumo`; en `tiempo`, `negacion`, `pregunta` y
-  `veredicto-invalido` agrega `turno` como `r<k>-<rol>` y, si difirió de
+  `evidencia`, `segundos`, `consumo`; en `tiempo`, `negacion`, `pregunta`,
+  `permiso` y `veredicto-invalido` agrega `turno` como `r<k>-<rol>` y, si difirió de
   `accion`, `accionAplicada`, incluyendo `"ignorada"` cuando una revisión de
-  `tiempo` llega tras terminar el turno), `fallas` guarda solo las llamadas
-  que fallaron (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en
-  `tiempo`, `negacion` y `veredicto-invalido`, `turno` como `r<k>-<rol>`),
+  `tiempo` llega tras terminar el turno), `fallas` guarda las llamadas que
+  fallaron y también los fallos al armar una foto o al escribir un archivo del
+  bloque (`evento`, `motivo`, `segundos`, `consumo` si lo hubo y, en `tiempo`,
+  `negacion`, `pregunta`, `permiso` y `veredicto-invalido`, `turno` como
+  `r<k>-<rol>`),
   `accesosFuera` guarda los accesos de clase `fuera` del supervisor (con
   `foto`) y `sinAuditar` guarda `{ foto, motivo }` cuando no se pudo auditar
   su sesión. El consumo del supervisor no se suma a `consumo`.
@@ -1050,6 +1104,7 @@ una carpeta:
   `scripts/supervisor-revision-previa.test.mjs`,
   `scripts/supervisor-tiempo.test.mjs`, `scripts/supervisor-eventos.test.mjs`,
   `scripts/preguntas.test.mjs`, `scripts/supervisor-preguntas.test.mjs`,
+  `scripts/permisos-vivo.test.mjs`,
   `scripts/revision-previa.test.mjs`,
   `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una

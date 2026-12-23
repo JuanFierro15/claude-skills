@@ -3,7 +3,7 @@
   "properties": {
     "accion": {
       "type": "string",
-      "enum": ["continuar", "extender", "cancelar", "relanzar", "avisar", "responder", "consultar"]
+      "enum": ["continuar", "extender", "cancelar", "relanzar", "avisar", "responder", "consultar", "permitir", "negar"]
     },
     "tipoCausa": {
       "type": "string",

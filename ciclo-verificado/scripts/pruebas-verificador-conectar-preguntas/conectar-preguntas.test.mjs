@@ -284,11 +284,13 @@ describe('preguntas conectadas al ciclo', { concurrency: 4 }, () => {
   test('aclaraciones.md como carpeta: la respuesta del orquestador se entrega y su cambio se aplica', async (t) => {
     const env = crearEntorno(t);
     fs.mkdirSync(path.join(env.bloque, 'aclaraciones.md'));
-    // La foto de la pregunta tampoco se arma: copia aclaraciones.md.
+    // La foto de la pregunta tampoco se arma: `supervisor` pasa a ser un archivo tras la revision previa.
+    const supervisor = path.join(env.bloque, 'supervisor');
+    const pregunta = impl(conMarca('P'), { borrar: [supervisor], escribirDespues: { [supervisor]: 'x' } });
     const r = await correr(
       t,
       env,
-      { claude: [continuar()], agy: [impl(conMarca('P')), impl(), verif(['C1', true], ['C2', true], ['C3', true])] },
+      { claude: [continuar()], agy: [pregunta, impl(), verif(['C1', true], ['C2', true], ['C3', true])] },
       [contesta(env, 1, 'va', () => escribir(env, 'criterios.md', '- C1: uno.\n- C2: dos.\n- C3: tres.\n'))],
     );
     assert.equal(r.resultado.estado, 'APROBADO', r.stderr);

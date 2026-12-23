@@ -232,6 +232,113 @@ intentaba. Si el comando es legítimo, agregarlo a la lista y relanzar con un
 `retoma.md` (el trabajo hecho sigue en el árbol). Si no lo es, revisar la
 instrucción.
 
+### Permisos en vivo (`supervisor.permisosEnVivo`)
+
+Con `"permisosEnVivo": true` dentro de `supervisor` en `ciclo.json`, el turno
+del implementador `agy` (también en relanzamientos y al responder preguntas)
+corre mediante el puente `agy acp` (`scripts/agy-acp.mjs`) en lugar de
+`agy -p`. El verificador (`agy -p`) y los demás motores no cambian.
+
+- `agy acp` no acepta `--settings`, así que la lista global de agy
+  (`permissions.allow` y `permissions.deny`) sigue valiendo además de la lista
+  del bloque (`permisosAgy`), y no se permite `toolPermission` en el archivo de
+  `permisosAgy` (error de configuración; en una recarga del encargo cuenta el
+  `supervisor` que ya corre).
+- Solo se atiende un permiso mientras hay un `session/prompt` sin respuesta y
+  agy sigue vivo. Fuera de eso (antes del prompt, después de su respuesta
+  aunque venga en el mismo volcado, durante el cierre o con agy muerto,
+  incluidas las que hacían cola) no se consulta al supervisor, no se anota en
+  el registro ni cuenta como negación; si stdin sigue abierto se contesta
+  `cancelled`.
+- Cada petición `session/request_permission` la clasifica
+  `clasificarPeticion` (`scripts/lib/permisos-vivo.mjs`) en este orden:
+  0. **Antes de la lista del bloque**, para todo `run_command`:
+     `BypassSandbox` con cualquier valor que no sea `false` o `null` se niega
+     (`pide correr fuera del sandbox`), y un
+     `Cwd` que sale del repositorio o no se entiende (no es texto, lleva `..`,
+     es relativo a una unidad) se niega (`carpeta fuera del repositorio`).
+  1. **Lista del bloque (`allow` de `permisosAgy`):** permite `command(...)`,
+     `command(regex:...)` cubriendo el comando entero (`^(?:...)$`) y
+     `read_file(...)` por ruta real que cuelga de ella (`allow_once`). La
+     carpeta del bloque se puede leer siempre, aunque no haya `permisosAgy`.
+  2. **Lista fija de lectura:** un `run_command` de una sola línea, separado
+     por un espacio, con un programa y opciones de la tabla de abajo, consulta
+     al supervisor (evento `permiso`). La forma sigue cómo parte los argumentos
+     **PowerShell 5.1**, que es donde agy corre los comandos.
+  3. **Todo lo demás:** se niega (`reject_once`).
+
+  **Principio de la lista fija:** un comando o bien muestra solo nombres,
+  conteos e identificadores del repositorio, o bien lee archivos nombrados uno
+  por uno. Nunca recorre carpetas leyendo contenido ni muestra el contenido de
+  una revisión.
+
+  | Programa | Opciones | Argumentos |
+  |---|---|---|
+  | `git status` | `--short` `-s` `--branch` `-b` `--porcelain` `--long` | revisión o ruta |
+  | `git log` | `--oneline` `--stat` `--shortstat` `--numstat` `--name-only` `--name-status` `--graph` `--decorate` `--all` `--merges` `--no-merges` `--first-parent` `--reverse`; con número: `-n` `--max-count` `--skip` | revisión o ruta |
+  | `git ls-files` | `--cached` `-c` `--modified` `-m` `--deleted` `-d` `--others` `-o` `--exclude-standard` `--stage` `-s` | revisión o ruta |
+  | `git ls-tree` | `-r` `-d` `-t` `-l` `--long` `--name-only` `--full-name` | revisión o ruta |
+  | `git rev-parse` | `--short` `--abbrev-ref` `--verify` `--show-toplevel` `--is-inside-work-tree` | revisión o ruta |
+  | `git rev-list` | `--count` `--all` `--merges` `--no-merges` `--first-parent` `--reverse`; con número: `-n` `--max-count` | revisión o ruta |
+  | `git merge-base` | `--is-ancestor` `--all` | revisión o ruta |
+  | `git describe` | `--tags` `--always` `--long` `--all`; con número: `--abbrev` | revisión o ruta |
+  | `cat`, `nl`, `stat`, `sha256sum` | ninguna | archivos |
+  | `file` | `-b` `--brief` | archivos |
+  | `wc` | `-l` `-w` `-c` `-m` | archivos |
+  | `head`, `tail` | con número: `-n` `-c`; y `-<número>` | archivos |
+  | `pwd` | ninguna | ninguno |
+
+  La lista fija **no cubre** lo que la lista global de agy ya deja correr: eso
+  no llega como petición de permiso y no pasa por esta tabla.
+- **La forma, en detalle** (lo que no la cumple se niega):
+  - el valor de una opción con número es de 1 a 9 cifras (`-n 5`, `-n5`,
+    `--max-count=5`, `--max-count 5`); sin valor, o una bandera con `=`, no
+    cumple. `--` separa opciones de argumentos;
+  - letras, números y `. _ / \ -` y `+`; `~ ^ @` solo en argumentos de `git`
+    (nunca `~` ni `@` al comienzo). Ningún argumento lleva `:`, `,` ni `=`;
+  - las comillas dobles encierran el argumento entero (`"dos palabras"`, no
+    `"a".env`), y lo de dentro no termina en `\`;
+  - nada que empiece con un solo guion puede llevar `.` (PowerShell parte
+    `-x.y` en `-x` y `.y`);
+  - el programa y el subcomando tienen que estar en la tabla (`constructor` no);
+  - cada argumento queda dentro del repositorio y sin segmentos sensibles
+    (`.git`, `.ssh`, `.aws`, `.credentials`, `secrets`, `.env`, `.env.*`,
+    `*.pem`, `*.key`), en el texto y en la ruta real (un enlace interno o un
+    nombre corto no los esconden), resuelto desde `args.Cwd` si viene (que
+    tampoco puede ser sensible);
+  - donde la tabla dice `archivos` va al menos uno, y cada uno existe y es un
+    archivo normal en su ruta real, no una carpeta;
+  - el comando entero no pasa de 4096 caracteres (cada argumento se resuelve
+    en disco).
+- **Revalidación:** después de que el supervisor permite, y al usar una
+  decisión guardada, la petición se clasifica otra vez justo antes de
+  contestar; si ya no pasa, se niega con `quien` `regla` y el motivo nuevo.
+- **Topes y caché:** máximo **5** consultas al supervisor por turno (luego se
+  niega sin llamar); un comando repetido en la misma carpeta (`Cwd` resuelto,
+  o el repositorio) reutiliza la primera decisión sin volver a llamar al
+  supervisor. Tras una negación sin texto posterior del agente, el puente
+  continúa en la misma sesión hasta **5** veces por turno (`denied_actions` al
+  agotarse). La continuación ofrece preguntar salvo en el turno de "sin más
+  preguntas" (y sus relanzamientos).
+- **Respaldo:** si falla cualquier paso previo al `session/prompt` (arranque,
+  `initialize`, `session/new` / `session/resume`, `session/set_mode` o
+  `session/set_model`), o uno no contesta en 60 s, el puente cierra ese agy,
+  anota el motivo en el registro y corre `agy` con los argumentos de `agy -p`.
+  Tras mandar el prompt nunca repite el turno: si agy muere (también al
+  escribirle), el turno termina en `ERROR`.
+- **Registro y resultado:** si una decisión no se puede escribir en el
+  registro, se niega. Cada decisión se escribe al instante en
+  `supervisor/permisos-<logBase>.jsonl` (`detalle` recortado a 500 caracteres)
+  y pasa a `resultado.json` en `supervisor.permisos` (solo si hubo alguna),
+  junto con `supervisor.llamadas` y `supervisor.fallas` (evento `permiso`;
+  las fallas llevan `turno`). Las fotos se llaman según el turno real
+  (`permiso-<logBase>-<n>/`), así un relanzamiento no pisa las del primer
+  intento. Si ningún `session/prompt` devuelve `usage`, la salida no lo lleva.
+  Un respaldo a `agy -p` también entra en `supervisor.permisos`, con `accion`
+  `acp`, `decision` `respaldo` y `quien` `falla`, aunque no hubo ninguna
+  decisión de permiso. Si se decide permitir y agy no ofrece `allow_once`, se
+  contesta `cancelled` y queda anotado como `negar`.
+
 ## Auditoría de los turnos de agy
 
 El ciclo audita los accesos de cada turno de agy leyendo la conversación que

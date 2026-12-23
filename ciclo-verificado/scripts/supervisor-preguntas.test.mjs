@@ -774,8 +774,11 @@ describe('nadie contesta y fallas al escribir', () => {
     for (const nombre of ['consulta-1.md.tmp', 'avisos.md', 'aclaraciones.md']) {
       fs.mkdirSync(path.join(env.bloque, nombre));
     }
+    // La foto no se arma porque `supervisor` pasa a ser un archivo tras la revision previa.
+    const supervisor = path.join(env.bloque, 'supervisor');
+    const pregunta = implPregunta('P1', { borrar: [supervisor], escribirDespues: { [supervisor]: 'x' } });
     // Sin plazo corto: si esperara la respuesta, el ciclo se cortaria por colgado.
-    const r = correr(env, { claude: [supContinuar()], agy: [implPregunta('P1'), implAgy(), verifAgy()] });
+    const r = correr(env, { claude: [supContinuar()], agy: [pregunta, implAgy(), verifAgy()] });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(promptDe(r.agy[1]), PROMPT_NADIE);
     const motivos = motivosDeFallas(r);
@@ -793,27 +796,31 @@ describe('nadie contesta y fallas al escribir', () => {
     const aclaraciones = path.join(env.bloque, 'aclaraciones.md');
     fs.writeFileSync(aclaraciones, '# Aclaraciones del bloque\n', 'utf8');
     fs.chmodSync(aclaraciones, 0o444);
-    const r = await correrConOrquestador(
-      t,
-      env,
-      {
-        claude: [supContinuar(), supResponder('RS'), supConsultar('duda')],
-        agy: [implPregunta('P1'), implPregunta('P2'), implAgy(), verifAgy()],
-        // Con un sondeo mas largo que el plazo, la respuesta se lee al vencer.
-        extraEnv: { CICLO_ESPERA_CONSULTA_MS: '10000', CICLO_POLL_CONSULTA_MS: '600000' },
-      },
-      [
+    let r;
+    try {
+      r = await correrConOrquestador(
+        t,
+        env,
+        {
+          claude: [supContinuar(), supResponder('RS'), supConsultar('duda')],
+          agy: [implPregunta('P1'), implPregunta('P2'), implAgy(), verifAgy()],
+          // Con un sondeo mas largo que el plazo, la respuesta se lee al vencer.
+          extraEnv: { CICLO_ESPERA_CONSULTA_MS: '10000', CICLO_POLL_CONSULTA_MS: '600000' },
+        },
         [
-          1,
-          () => {
-            escribirBloque(env, 'criterios.md', 'sin criterios\n');
-            return respuestaDe('RO');
-          },
+          [
+            1,
+            () => {
+              escribirBloque(env, 'criterios.md', 'sin criterios\n');
+              return respuestaDe('RO');
+            },
+          ],
         ],
-      ],
-      { demoraMs: 500 },
-    );
-    fs.chmodSync(aclaraciones, 0o644);
+        { demoraMs: 500 },
+      );
+    } finally {
+      fs.chmodSync(aclaraciones, 0o644);
+    }
     assert.equal(r.status, 0, r.stderr);
     assert.equal(promptDe(r.agy[1]), promptSupervisor('RS'));
     assert.equal(promptDe(r.agy[2]), promptOrquestador(env, 'RO'));
@@ -823,6 +830,77 @@ describe('nadie contesta y fallas al escribir', () => {
     assert.match(motivos[1], /^no se pudo escribir avisos\.md: /);
     assert.match(motivos[2], /^no se pudo escribir aclaraciones\.md: /);
     assert.ok(r.resultado.supervisor.preguntas[1].esperaSegundos >= 9);
+  });
+});
+
+describe('detalles de las preguntas', () => {
+  test('sin id, la cuarta no ofrece preguntar; resultado.json sigue a permisosAgy; una carpeta no es aclaraciones.md', async (t) => {
+    const env = crearEntorno(t, { supervisor: {} });
+    fs.mkdirSync(path.join(env.bloque, 'aclaraciones.md'));
+    const permisos = JSON.stringify({ permissions: { allow: ['command(git status)'] } });
+    escribirBloque(env, 'permisos-1.json', permisos);
+    escribirBloque(env, 'permisos-2.json', permisos);
+    const sinConversacion = (texto) => ({ salida: { status: 'SUCCESS', response: conMarca(texto) } });
+    const r = await correrConOrquestador(
+      t,
+      env,
+      {
+        claude: [supContinuar(), supConsultar('uno'), supConsultar('dos'), supConsultar('tres')],
+        agy: [
+          sinConversacion('P1'),
+          sinConversacion('P2'),
+          sinConversacion('P3'),
+          sinConversacion('P4'),
+          implAgy({ escribir: { 'src/a.js': 'a' } }),
+          verifAgy(veredicto([['C1', true], ['C2', false]])),
+          implAgy(),
+          verifAgy(veredicto([['C2', true]])),
+        ],
+        extraEnv: { CICLO_POLL_CONSULTA_MS: '50' },
+      },
+      [
+        [
+          1,
+          () => {
+            escribirCiclo(env, { permisosAgy: 'permisos-1.json' });
+            return respuestaDe('R1');
+          },
+        ],
+        [
+          2,
+          () => {
+            escribirCiclo(env, { permisosAgy: 'permisos-2.json' });
+            return respuestaDe('R2');
+          },
+        ],
+        [
+          3,
+          () => {
+            // Recarga que no se aplica: quita permisosAgy, pero los criterios no valen.
+            escribirCiclo(env);
+            escribirBloque(env, 'criterios.md', 'sin criterios\n');
+            return respuestaDe('R3');
+          },
+        ],
+      ],
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.agy.length, 8);
+    // La revision previa y las tres consultas, todas con su foto armada.
+    assert.equal(r.claude.length, 4);
+    assert.deepEqual(motivosDeFallas(r).filter((motivo) => motivo.startsWith('no se pudo armar la foto')), []);
+
+    const detras = `${encargo(env)}\n\n${TEXTO_PREGUNTAR}`;
+    assert.equal(promptDe(r.agy[1]), `${promptOrquestador(env, 'R1', ['permisos de agy'])}\n\n${detras}`);
+    assert.equal(promptDe(r.agy[2]), `${promptOrquestador(env, 'R2')}\n\n${detras}`);
+    assert.equal(promptDe(r.agy[3]), `${promptOrquestador(env, 'R3')}\n\n${detras}`);
+    assert.equal(promptDe(r.agy[4]), `${PROMPT_SIN_MAS}\n\n${encargo(env)}`);
+
+    assert.equal(r.resultado.permisosAgy, path.join(env.bloque, 'permisos-2.json'));
+
+    for (const nombre of ['verificacion.md', 'reverificacion-r1.md']) {
+      assert.equal(leerBloque(env, nombre).includes('## Aclaraciones del bloque'), false, nombre);
+    }
   });
 });
 

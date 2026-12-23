@@ -43,11 +43,12 @@ export function notaSinRespuesta(esperaMs) {
 
 /**
  * La seccion que `verificacion.md` y `reverificacion-r<n>.md` llevan antes de
- * las senales cuando hay `aclaraciones.md`; sin el archivo, texto vacio.
+ * las senales cuando hay `aclaraciones.md`; si no existe o no es un archivo,
+ * texto vacio.
  */
 export function seccionAclaracionesMd(bloqueDir) {
   const ruta = path.join(bloqueDir, 'aclaraciones.md');
-  if (!fs.existsSync(ruta)) return '';
+  if (!fs.statSync(ruta, { throwIfNoEntry: false })?.isFile()) return '';
   return [
     '## Aclaraciones del bloque',
     '',

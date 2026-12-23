@@ -18,9 +18,9 @@ export const RUTA_PLANTILLA_SUPERVISOR = path.join(RAIZ_SKILL, 'plantillas', 'su
 
 export const RUTA_ESQUEMA_SUPERVISOR = path.join(RAIZ_SKILL, 'esquemas', 'supervisor.json');
 
-export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido', 'pregunta'];
+export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido', 'pregunta', 'permiso'];
 
-export const ACCIONES_SUPERVISOR = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar'];
+export const ACCIONES_SUPERVISOR = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar', 'permitir', 'negar'];
 
 export const TIPOS_CAUSA_SUPERVISOR = ['infraestructura', 'agente', 'orquestador', 'contenido', 'ninguna'];
 
@@ -30,6 +30,7 @@ export const ACCIONES_POR_EVENTO = {
   negacion: ['relanzar', 'cancelar', 'avisar'],
   'veredicto-invalido': ['relanzar', 'avisar'],
   pregunta: ['responder', 'consultar'],
+  permiso: ['permitir', 'negar'],
 };
 
 export const HERRAMIENTAS_SUPERVISOR = 'Read,Glob,Grep';
@@ -193,10 +194,10 @@ export function validarVeredictoSupervisor(veredicto, evento) {
   if (!ACCIONES_POR_EVENTO[evento].includes(accion)) {
     return veredictoInvalido(`la accion ${accion} no esta permitida en el evento ${evento}`);
   }
-  if ((accion === 'continuar' || accion === 'extender') && tipoCausa !== 'ninguna') {
+  if ((accion === 'continuar' || accion === 'extender' || accion === 'permitir') && tipoCausa !== 'ninguna') {
     return veredictoInvalido(`${accion} exige tipoCausa ninguna`);
   }
-  if ((accion === 'avisar' || accion === 'cancelar') && tipoCausa === 'ninguna') {
+  if ((accion === 'avisar' || accion === 'cancelar' || accion === 'negar') && tipoCausa === 'ninguna') {
     return veredictoInvalido(`${accion} exige un tipoCausa distinto de ninguna`);
   }
   if (accion === 'relanzar' && tipoCausa !== 'infraestructura' && tipoCausa !== 'agente') {
@@ -474,6 +475,7 @@ export function armarFotoNegacion({
   revisionAnterior = null,
   lecturaLlamadas,
   ajustesAgy = null,
+  porPuente = false,
 }) {
   const fotoDir = path.join(bloqueDir, 'supervisor', `negacion-${turno}-${revision}`);
   fs.rmSync(fotoDir, { recursive: true, force: true });
@@ -488,7 +490,9 @@ export function armarFotoNegacion({
 
   const detalleBase = [
     motivoNegacion,
-    'En -p, agy cancela el turno entero al negar.',
+    porPuente
+      ? 'Por agy acp, el turno siguio 5 veces tras negar y se agoto.'
+      : 'En -p, agy cancela el turno entero al negar.',
     `Prompt con que se lanzo el turno: ${prompt}`,
   ].join('\n');
   const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
@@ -574,12 +578,8 @@ export function armarFotoVeredictoInvalido({
   return { fotoDir, foto };
 }
 
-/**
- * Arma la foto del evento `pregunta` en `<bloqueDir>/supervisor/pregunta-<turno>-<revision>/`,
- * vaciandola antes si existia. `turno` es el nombre del turno logico
- * (`r<ronda>-<rol>` si no se indica).
- */
-export function armarFotoPregunta({
+function armarFotoContextual({
+  evento,
   bloqueDir,
   bloque,
   repo,
@@ -592,13 +592,13 @@ export function armarFotoPregunta({
   minutosTranscurridos,
   timeoutMinutos,
   extensiones,
-  pregunta,
-  prompt,
+  detalleBase,
   salidaParcial = '',
+  revisionAnterior = null,
   lecturaLlamadas,
   ajustesAgy = null,
 }) {
-  const fotoDir = path.join(bloqueDir, 'supervisor', `pregunta-${turno}-${revision}`);
+  const fotoDir = path.join(bloqueDir, 'supervisor', `${evento}-${turno}-${revision}`);
   fs.rmSync(fotoDir, { recursive: true, force: true });
   fs.mkdirSync(fotoDir, { recursive: true });
 
@@ -610,23 +610,17 @@ export function armarFotoPregunta({
   if (ronda > 0) opcionales.push(`hallazgos-r${ronda}.md`);
   for (const nombre of opcionales) {
     const origen = path.join(bloqueDir, nombre);
-    if (fs.existsSync(origen)) fs.copyFileSync(origen, path.join(fotoDir, nombre));
+    if (fs.statSync(origen, { throwIfNoEntry: false })?.isFile()) fs.copyFileSync(origen, path.join(fotoDir, nombre));
   }
   if (ajustesAgy) {
     fs.writeFileSync(path.join(fotoDir, 'agy-settings.json'), `${JSON.stringify(ajustesAgy, null, 2)}\n`, 'utf8');
   }
 
-  const detalleBase = [
-    'El implementador termino su turno con esta pregunta:',
-    pregunta,
-    '',
-    `Prompt con que se lanzo el turno: ${prompt}`,
-  ].join('\n');
   const { llamadas, detalleEvento } = construirLlamadasYDetalle(detalleBase, lecturaLlamadas);
 
   const foto = {
     version: 1,
-    evento: 'pregunta',
+    evento,
     bloque,
     turno: {
       rol,
@@ -638,11 +632,41 @@ export function armarFotoPregunta({
       extensiones,
     },
     llamadas,
-    revisionAnterior: null,
+    revisionAnterior,
     detalleEvento,
   };
   fs.writeFileSync(path.join(fotoDir, 'foto.json'), `${JSON.stringify(foto, null, 2)}\n`, 'utf8');
   return { fotoDir, foto };
+}
+
+/**
+ * Arma la foto del evento `pregunta` en `<bloqueDir>/supervisor/pregunta-<turno>-<revision>/`,
+ * vaciandola antes si existia. `turno` es el nombre del turno logico
+ * (`r<ronda>-<rol>` si no se indica).
+ */
+export function armarFotoPregunta({ pregunta, prompt, ...resto }) {
+  const detalleBase = [
+    'El implementador termino su turno con esta pregunta:',
+    pregunta,
+    '',
+    `Prompt con que se lanzo el turno: ${prompt}`,
+  ].join('\n');
+  return armarFotoContextual({ evento: 'pregunta', detalleBase, revisionAnterior: null, ...resto });
+}
+
+/**
+ * Arma la foto del evento `permiso` en `<bloqueDir>/supervisor/permiso-<turno>-<revision>/`,
+ * vaciandola antes si existia. `turno` es el nombre del turno logico
+ * (`r<ronda>-<rol>` si no se indica).
+ */
+export function armarFotoPermiso({ accion, detalle, prompt, ...resto }) {
+  const detalleBase = [
+    `El implementador pide permiso para esta accion (${accion}):`,
+    detalle,
+    '',
+    `Prompt con que se lanzo el turno: ${prompt}`,
+  ].join('\n');
+  return armarFotoContextual({ evento: 'permiso', detalleBase, ...resto });
 }
 
 /**
