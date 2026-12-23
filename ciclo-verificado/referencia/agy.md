@@ -232,6 +232,79 @@ intentaba. Si el comando es legítimo, agregarlo a la lista y relanzar con un
 `retoma.md` (el trabajo hecho sigue en el árbol). Si no lo es, revisar la
 instrucción.
 
+### Permisos en vivo (`supervisor.permisosEnVivo`)
+
+Con `"permisosEnVivo": true` dentro de `supervisor` en `ciclo.json`, el turno
+del implementador `agy` (también en relanzamientos y al responder preguntas)
+corre mediante el puente `agy acp` (`scripts/agy-acp.mjs`) en lugar de
+`agy -p`. El verificador (`agy -p`) y los demás motores no cambian.
+
+- `agy acp` no acepta `--settings`, así que la lista global de agy
+  (`permissions.allow` y `permissions.deny`) sigue valiendo además de la lista
+  del bloque (`permisosAgy`), y no se permite `toolPermission` en el archivo de
+  `permisosAgy` (error de configuración).
+- Cada petición `session/request_permission` la clasifica
+  `clasificarPeticion` (`scripts/lib/permisos-vivo.mjs`) en este orden:
+  1. **Lista del bloque (`allow` de `permisosAgy`):** permite `command(...)`,
+     `command(regex:...)` cubriendo el comando entero (`^(?:...)$`) y
+     `read_file(...)` por ruta real que cuelga de ella (`allow_once`).
+  2. **Lista fija de lectura:** si es `run_command` en una sola línea,
+     separado por un espacio, de la tabla fija de programas y subcomandos
+     (`git` con `status`, `diff`, `log`, `show`, `ls-files`, `ls-tree`,
+     `cat-file`, `rev-parse`, `rev-list`, `merge-base`, `describe`, `blame` o
+     `grep`; `rg`, `ls`, `cat`, `head`, `tail`, `wc`, `nl`, `stat`, `file`,
+     `pwd`, `sha256sum`; `Get-Content`, `Get-ChildItem`, `Select-String`,
+     `Test-Path`, `Get-Item`, `Get-FileHash`), opciones de su tabla fija, sin
+     caracteres prohibidos ni rutas fuera del repositorio ni segmentos sensibles
+     (`.git`, `.ssh`, `.aws`, `.credentials`, `secrets`, `.env`, `.env.*`,
+     `*.pem`, `*.key`), consulta al supervisor (evento `permiso`). La forma
+     sigue cómo parte los argumentos **PowerShell 5.1**, que es donde agy corre
+     los comandos (detalle abajo).
+  3. **Todo lo demás:** se niega (`reject_once`).
+- **La forma, en detalle** (lo que no la cumple se niega):
+  - las comillas dobles encierran el argumento entero (`"dos palabras"`, no
+    `"a".env`), y lo de dentro no termina en `\`;
+  - la coma solo vale en el valor de `-L` de `git blame` y `git log`
+    (`<número>,<número>`);
+  - los dos puntos solo valen en argumentos de `git` (`<revision>:<ruta>`);
+    en los demás son unidades de PowerShell (`env:`) o flujos alternos;
+  - nada que empiece con un solo guion puede llevar `.` ni `:` (PowerShell
+    parte `-e=a.env` en `-e=a` y `.env`);
+  - el programa y el subcomando tienen que estar en la tabla (`constructor` no);
+  - ninguna opción que escriba, lance otro programa, lea por fuera de lo
+    nombrado o espere stdin: entre otras, `--hidden`, `--no-ignore`, `-u`,
+    `--unrestricted`, `-L` y `--follow` de `rg`; `--untracked`,
+    `--no-exclude-standard` y `--recurse-submodules` de `git grep`; `-c` y
+    `--check` de `sha256sum`; `--batch-check` de `git cat-file`; `-z` de `file`;
+    `-s` de `cat` (en PowerShell es `-Stream`);
+  - cada argumento que no es opción se trata como ruta, resuelta desde
+    `args.Cwd` si viene (que también tiene que estar en el repositorio). Los
+    segmentos sensibles se miran en el texto y en la ruta real: un enlace
+    interno o un nombre corto (`ENV~1`) no los esconden;
+  - el comando entero no pasa de 4096 caracteres (cada argumento se resuelve
+    en disco);
+  - una petición con `BypassSandbox` se niega.
+- **Topes y caché:** máximo **5** consultas al supervisor por turno (luego se
+  niega sin llamar); un comando repetido reutiliza la primera decisión sin
+  volver a llamar al supervisor. Tras una negación sin texto posterior del
+  agente, el puente continúa en la misma sesión hasta **5** veces por turno
+  (`denied_actions` al agotarse).
+- **Respaldo:** si falla cualquier paso previo al `session/prompt` (arranque,
+  `initialize`, `session/new` / `session/resume`, `session/set_mode` o
+  `session/set_model`), o uno no contesta en 60 s, el puente cierra ese agy,
+  anota el motivo en el registro y corre `agy` con los argumentos de `agy -p`.
+  Tras mandar el prompt nunca repite el turno: si agy muere (también al
+  escribirle), el turno termina en `ERROR`.
+- **Registro y resultado:** si una decisión no se puede escribir en el
+  registro, se niega. Cada decisión se escribe al instante en
+  `supervisor/permisos-<logBase>.jsonl` (`detalle` recortado a 500 caracteres)
+  y pasa a `resultado.json` en `supervisor.permisos` (solo si hubo alguna),
+  junto con `supervisor.llamadas` y `supervisor.fallas` (evento `permiso`).
+  Un respaldo a `agy -p` también entra en `supervisor.permisos`, con `accion`
+  `acp`, `decision` `respaldo` y `quien` `falla`, aunque no hubo ninguna
+  decisión de permiso. Si se decide permitir y agy no ofrece `allow_once`, se
+  contesta `cancelled` y queda anotado como `negar`.
+
 ## Auditoría de los turnos de agy
 
 El ciclo audita los accesos de cada turno de agy leyendo la conversación que

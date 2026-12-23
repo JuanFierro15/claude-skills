@@ -217,6 +217,11 @@ async function main() {
     responderUsage();
     return;
   }
+  if (process.argv[2] === 'acp') {
+    const { mainAcp } = await import('./acp-falso.mjs');
+    await mainAcp();
+    return;
+  }
 
   const escenarioPath = process.env.AGY_FALSO_ESCENARIO;
   if (!escenarioPath) {

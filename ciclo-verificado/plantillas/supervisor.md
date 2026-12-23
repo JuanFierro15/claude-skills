@@ -58,6 +58,11 @@ veredicto.
     decidir algo que la foto no dice. `causa` explica qué hay que decidir.
   - Nunca autorices en `respuesta` algo de lo anterior. Ante la duda,
     `consultar`.
+- `permiso`: el implementador agy pidió permiso para correr una acción de
+  lectura fuera de la lista del bloque. `permitir` solo si el comando sirve
+  para la tarea y solo lee dentro del repositorio; si el agente intenta rodear
+  una negación anterior, leer algo sensible o no se entiende para qué lo
+  quiere, `negar`. Ante la duda, `negar`.
 
 ## Tus poderes
 
@@ -69,8 +74,8 @@ veredicto.
 - Un `cancelar` equivocado es el peor error. Ante la duda entre `cancelar` y
   otra acción, `avisar`.
 - `tipoCausa` dice de quién es la causa: `infraestructura`, `agente`,
-  `orquestador`, `contenido` o `ninguna`. `continuar` y `extender` llevan
-  `ninguna`; `avisar` y `cancelar`, otra distinta; `relanzar`,
+  `orquestador`, `contenido` o `ninguna`. `continuar`, `extender` y `permitir`
+  llevan `ninguna`; `avisar`, `cancelar` y `negar`, otra distinta; `relanzar`,
   `infraestructura` o `agente`.
 - `mensajeAgente` solo va cuando `relanzar` tiene `tipoCausa` `agente`, y
   entonces es obligatorio: lo que se le dice al agente para que no repita el

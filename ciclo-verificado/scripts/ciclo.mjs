@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, porcentaje, resolverEnteroEnv } from './lib/comun.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJECUTOR_CLAUDE, TEXTO_TERMINAL_OPENCODE, dormir, esObjetoPlano, porcentaje, resolverEnteroEnv } from './lib/comun.mjs';
 import { LIMITE_PREGUNTAS_RONDA, PROMPT_SIN_MAS_PREGUNTAS, PROMPT_SIN_RESPUESTA, TEXTO_PREGUNTAR, agregarAclaracionMd, escribirConsulta, esperarRespuesta, leerPregunta, notaSinRespuesta, promptRespuesta, seccionAclaracionesMd, siguienteConsulta } from './lib/preguntas.mjs';
 import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, ejecutarGit, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
 import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
@@ -26,6 +26,8 @@ export { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
 export { resolverPollProcesosMs, parsearListaProcesos, elegirProcesosACerrar, iniciarObservadorProcesos, starttimeDeStat, tickMsDeClkTck, bootMsDesdeUptime, inicioMsDesdeTicks, scriptObservadorUnix, msAvisoTiempo, resolverAvisoTiempoMs } from './lib/procesos.mjs';
 export { parsearSalidaAgy, validarVeredicto, validarVeredictoParcial, decidirVeredicto, generarHallazgosMd, generarVerificacionMd, extraerIdsCriterios, extraerTextoCriterios, generarReverificacionMd } from './lib/veredicto.mjs';
 export { resolverComando, contenidoConfigOpencode, normalizarSalidaClaude, parsearSalidaOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
+export { clasificarPeticion } from './lib/permisos-vivo.mjs';
+export { correrPuenteAcp } from './lib/acp.mjs';
 export { leerConfiguracionCupoNan, inicioPeriodoNan, proximaRenovacionNan, evaluarCupoNan } from './lib/cupo-nan.mjs';
 export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './lib/presupuesto-gemini.mjs';
 export { auditarAccesosOpencode, leerSegmentos } from './lib/auditoria.mjs';
@@ -33,7 +35,9 @@ export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSes
 export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy, buscarConversacionAgyNueva, llamadasDesdeConversacionAgy, leerLlamadasTurnoAgy } from './lib/sesion-agy.mjs';
 export { LIMITE_PREGUNTA, MARCA_PREGUNTA, TEXTO_PREGUNTAR, agregarAclaracionMd, escribirConsulta, esperarRespuesta, leerPregunta, leerRespuesta, notaSinRespuesta, siguienteConsulta } from './lib/preguntas.mjs';
 export { recargarEncargo, validarYLeerConfiguracion } from './lib/config.mjs';
-export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoNegacion, armarFotoPregunta, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoNegacion, armarFotoPermiso, armarFotoPregunta, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+
+const RUTA_AGY_ACP = path.join(path.dirname(fileURLToPath(import.meta.url)), 'agy-acp.mjs');
 
 export function leerLlamadasTurno({
   motor,
@@ -1118,17 +1122,140 @@ export async function main() {
           }
         : undefined;
 
+      const procesarRegistroPermisos = (rutaRegistro) => {
+        if (!fs.existsSync(rutaRegistro)) return;
+        let contenido;
+        try {
+          contenido = fs.readFileSync(rutaRegistro, 'utf8');
+        } catch (err) {
+          const mensaje = err instanceof Error ? err.message : String(err);
+          registrarFallaSupervisor('permiso', ronda, rol, `no se pudo leer el registro de permisos: ${mensaje}`);
+          return;
+        }
+        for (const cruda of contenido.split(/\r?\n/)) {
+          const linea = cruda.trim();
+          if (!linea) continue;
+          let entrada;
+          try {
+            entrada = JSON.parse(linea);
+          } catch {
+            registrarFallaSupervisor('permiso', ronda, rol, `linea ilegible en registro de permisos (${logBase})`);
+            continue;
+          }
+          if (
+            !esObjetoPlano(entrada) ||
+            typeof entrada.accion !== 'string' ||
+            typeof entrada.decision !== 'string' ||
+            typeof entrada.quien !== 'string' ||
+            typeof entrada.causa !== 'string'
+          ) {
+            registrarFallaSupervisor('permiso', ronda, rol, `linea invalida en registro de permisos (${logBase})`);
+            continue;
+          }
+          const detalle = typeof entrada.detalle === 'string' ? entrada.detalle.slice(0, 500) : '';
+          log(`supervisor: permiso ${logBase}: ${entrada.accion} -> ${entrada.decision} (${entrada.quien}: ${entrada.causa})`);
+          estadoCiclo.supervisor.permisos ??= [];
+          estadoCiclo.supervisor.permisos.push({
+            turno: logBase,
+            accion: entrada.accion,
+            detalle,
+            decision: entrada.decision,
+            quien: entrada.quien,
+            causa: entrada.causa,
+          });
+          if (typeof entrada.fotoDir === 'string' && entrada.fotoDir.length > 0) {
+            auditarSesionSupervisor({
+              fotoDir: entrada.fotoDir,
+              resSup: {
+                sessionId: entrada.sessionId ?? null,
+                permissionDenials: Array.isArray(entrada.permissionDenials) ? entrada.permissionDenials : [],
+              },
+            });
+          }
+          if (entrada.quien === 'supervisor' && esObjetoPlano(entrada.veredicto)) {
+            registrarLlamadaSupervisor({
+              evento: 'permiso',
+              ronda,
+              rol,
+              veredicto: entrada.veredicto,
+              accionAplicada: entrada.decision,
+              segundos: typeof entrada.segundos === 'number' ? entrada.segundos : 0,
+              consumo: esObjetoPlano(entrada.consumo) ? entrada.consumo : null,
+            });
+          } else if (entrada.quien === 'falla' && entrada.cacheado !== true) {
+            registrarFallaSupervisor(
+              'permiso',
+              ronda,
+              rol,
+              entrada.causa,
+              typeof entrada.segundos === 'number' ? entrada.segundos : 0,
+              esObjetoPlano(entrada.consumo) ? entrada.consumo : null,
+            );
+          }
+        }
+      };
+
+      const usarPuenteAcp = !esVerificador && motorCfg.motor === 'agy' && cfg.supervisor?.permisosEnVivo === true;
+      const rutaRegistroPermisos = path.join(bloqueDir, 'supervisor', `permisos-${logBase}.jsonl`);
+      let rutaPedidoAcp = null;
+      if (usarPuenteAcp) {
+        fs.rmSync(rutaRegistroPermisos, { force: true });
+        rutaPedidoAcp = path.join(logsDir, `pedido-${logBase}.json`);
+        fs.mkdirSync(logsDir, { recursive: true });
+        fs.writeFileSync(
+          rutaPedidoAcp,
+          `${JSON.stringify(
+            {
+              prompt: promptTurno,
+              modelo: motorCfg.modelo,
+              conversacion: conversacionId ?? null,
+              repo: cfg.repo,
+              allow: cfg.ajustesAgy?.permissions?.allow ?? null,
+              ajustesAgy: cfg.ajustesAgy ?? null,
+              foto: {
+                bloqueDir,
+                bloque: bloqueNombre,
+                rol,
+                motor: motorCfg.motor,
+                modelo: motorCfg.modelo,
+                ronda,
+                turno: turnoFoto,
+                timeoutMinutos: cfg.timeoutMinutos,
+                extensiones: estadoLogico.extensiones,
+                inicioLogicoMs: estadoLogico.inicioMs,
+              },
+              supervisor: { modelo: cfg.supervisor.modelo, effort: cfg.supervisor.effort },
+              registro: rutaRegistroPermisos,
+              argsRespaldo: args,
+            },
+            null,
+            2,
+          )}\n`,
+          'utf8',
+        );
+      }
+
       const observador = iniciarObservadorProcesos(resolverPollProcesosMs());
       let proc;
       try {
-        proc = await ejecutarMotor({
-          motor: motorCfg.motor,
-          args,
-          cwd: cfg.repo,
-          timeoutMinutos: cfg.timeoutMinutos,
-          env: envTurno,
-          vigia,
-        });
+        proc = usarPuenteAcp
+          ? await ejecutarProcesoConLimite({
+              cmd: process.execPath,
+              args: [RUTA_AGY_ACP, rutaPedidoAcp],
+              shell: false,
+              cwd: cfg.repo,
+              limiteMs: resolverLimiteMs('CICLO_TIMEOUT_AGY_MS', cfg.timeoutMinutos + 10),
+              env: envTurno,
+              vigia,
+            })
+          : await ejecutarMotor({
+              motor: motorCfg.motor,
+              args,
+              cwd: cfg.repo,
+              timeoutMinutos: cfg.timeoutMinutos,
+              env: envTurno,
+              vigia,
+            });
       } finally {
         turnoTerminado = true;
         // La raiz ya termino: a partir de aqui su PID puede reutilizarse y no
@@ -1143,6 +1270,10 @@ export async function main() {
           turno: logBase,
         });
         if (promesaAvisoEnCurso) await promesaAvisoEnCurso;
+      }
+
+      if (usarPuenteAcp) {
+        procesarRegistroPermisos(rutaRegistroPermisos);
       }
 
       if (proc.spawnError) {

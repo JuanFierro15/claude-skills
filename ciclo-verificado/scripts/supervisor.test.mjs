@@ -75,8 +75,10 @@ function veredictoValido(accion) {
   switch (accion) {
     case 'continuar':
     case 'extender':
+    case 'permitir':
       return { accion, tipoCausa: 'ninguna', ...base };
     case 'cancelar':
+    case 'negar':
       return { accion, tipoCausa: 'contenido', ...base };
     case 'avisar':
       return { accion, tipoCausa: 'orquestador', ...base };
@@ -96,9 +98,10 @@ const TABLA = {
   negacion: ['relanzar', 'cancelar', 'avisar'],
   'veredicto-invalido': ['relanzar', 'avisar'],
   pregunta: ['responder', 'consultar'],
+  permiso: ['permitir', 'negar'],
 };
 
-const TODAS_LAS_ACCIONES = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar'];
+const TODAS_LAS_ACCIONES = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar', 'permitir', 'negar'];
 
 function conEntorno(t, variables) {
   const previo = {};

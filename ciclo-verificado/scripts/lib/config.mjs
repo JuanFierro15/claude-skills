@@ -163,24 +163,32 @@ function parsearPermisosAgy(valor, bloqueDir) {
   if (sobrantes.length > 0) return fallo(`permisosAgy no acepta la clave ${sobrantes[0]}`);
 
   // toolPermission va siempre: con always-proceed global la lista no restringiria nada.
+  const tuvoToolPermission = Object.hasOwn(datos, 'toolPermission');
   const toolPermission = datos.toolPermission ?? TOOL_PERMISSION_AGY_DEFECTO;
   // Sin esta regla agy en -p no puede leer la carpeta del bloque cuando esta fuera del repo.
   // Es de solo lectura, va al final y sin /** al final (con /** no funciona).
   const carpetaBloque = normalizarRuta(path.resolve(bloqueDir)).replace(/\/+$/, '');
   const lecturaBloque = `read_file(${carpetaBloque})`;
-  return { ok: true, ruta, ajustes: { toolPermission, permissions: { allow: [...allow, lecturaBloque] } } };
+  return {
+    ok: true,
+    ruta,
+    tuvoToolPermission,
+    ajustes: { toolPermission, permissions: { allow: [...allow, lecturaBloque] } },
+  };
 }
 
 /**
  * Valida el campo opcional `supervisor` de ciclo.json: null/ausente o un objeto
- * con `modelo` y `effort` opcionales (por defecto sonnet y medium).
+ * con `modelo`, `effort` y `permisosEnVivo` opcionales (por defecto sonnet y medium).
  */
 function parsearSupervisor(valor) {
   if (valor === undefined || valor === null) return { ok: true, supervisor: null };
   if (!esObjetoPlano(valor)) {
     return { ok: false, motivo: 'configuracion: supervisor debe ser un objeto o null' };
   }
-  const clavesExtra = Object.keys(valor).filter((clave) => clave !== 'modelo' && clave !== 'effort');
+  const clavesExtra = Object.keys(valor).filter(
+    (clave) => clave !== 'modelo' && clave !== 'effort' && clave !== 'permisosEnVivo',
+  );
   if (clavesExtra.length > 0) {
     return { ok: false, motivo: `configuracion: supervisor no acepta la clave ${clavesExtra[0]}` };
   }
@@ -204,7 +212,17 @@ function parsearSupervisor(valor) {
     }
     effort = valor.effort;
   }
-  return { ok: true, supervisor: { modelo, effort } };
+  let permisosEnVivo = false;
+  if (valor.permisosEnVivo !== undefined) {
+    if (typeof valor.permisosEnVivo !== 'boolean') {
+      return { ok: false, motivo: 'configuracion: supervisor.permisosEnVivo debe ser booleano' };
+    }
+    permisosEnVivo = valor.permisosEnVivo;
+  }
+  return {
+    ok: true,
+    supervisor: permisosEnVivo ? { modelo, effort, permisosEnVivo: true } : { modelo, effort },
+  };
 }
 
 /**
@@ -349,16 +367,24 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre, vigente = nul
 
   let permisosAgy = null;
   let ajustesAgy = null;
+  let tuvoToolPermission = false;
   if (cfg.permisosAgy !== undefined) {
     const parseado = parsearPermisosAgy(cfg.permisosAgy, bloqueDir);
     if (!parseado.ok) return { ok: false, motivo: parseado.motivo };
     permisosAgy = parseado.ruta;
     ajustesAgy = parseado.ajustes;
+    tuvoToolPermission = parseado.tuvoToolPermission;
   }
 
   const sup = parsearSupervisor(cfg.supervisor);
   if (!sup.ok) return { ok: false, motivo: sup.motivo };
   const supervisor = sup.supervisor;
+  if (supervisor?.permisosEnVivo && tuvoToolPermission) {
+    return {
+      ok: false,
+      motivo: 'configuracion: permisosAgy.toolPermission no se puede usar con supervisor.permisosEnVivo (agy acp no lo aplica)',
+    };
+  }
 
   const instruccionCruda = fs.readFileSync(path.join(bloqueDir, 'instruccion.md'), 'utf8');
   if (!quitarBom(instruccionCruda).trimStart().startsWith('[MODO EJECUTOR]')) {
