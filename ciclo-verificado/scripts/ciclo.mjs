@@ -30,7 +30,8 @@ export { evaluarPresupuestoGemini, limpiarReservas, conCandadoEstado } from './l
 export { auditarAccesosOpencode, leerSegmentos } from './lib/auditoria.mjs';
 export { rutaSesionClaude, contarLineasSesion, leerLineasSesion, eventosDesdeSesionClaude, carpetaRepoClaude, buscarSesionClaudeNueva, llamadasDesdeSesionClaude, leerLlamadasTurnoClaude } from './lib/sesion-claude.mjs';
 export { rutaConversacionAgy, contarPasosAgy, eventosDesdeConversacionAgy, buscarConversacionAgyNueva, llamadasDesdeConversacionAgy, leerLlamadasTurnoAgy } from './lib/sesion-agy.mjs';
-export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoNegacion, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
+export { LIMITE_PREGUNTA, MARCA_PREGUNTA, TEXTO_PREGUNTAR, agregarAclaracionMd, escribirConsulta, esperarRespuesta, leerPregunta, leerRespuesta, siguienteConsulta } from './lib/preguntas.mjs';
+export { ACCIONES_POR_EVENTO, ACCIONES_SUPERVISOR, EVENTOS_SUPERVISOR, TIPOS_CAUSA_SUPERVISOR, agregarAvisoMd, armarFotoNegacion, armarFotoPregunta, armarFotoRevisionPrevia, armarFotoTiempo, armarFotoVeredictoInvalido, ejecutarSupervisor, leerArgumentosSupervisar, llamadasDesdeEventos, promptPrimerTurnoImplementador, validarFoto, validarVeredictoSupervisor } from './lib/supervisor.mjs';
 
 export function leerLlamadasTurno({
   motor,

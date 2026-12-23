@@ -13,6 +13,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | Módulo | Qué tiene |
 |---|---|
 | `comun.mjs` | Constantes, rutas de la skill y ayudas pequeñas |
+| `preguntas.mjs` | Preguntas del implementador: formato, consulta, respuesta, espera y `aclaraciones.md` (el ciclo todavía no las llama) |
 | `archivos.mjs` | Porcelain de git, globs, instantáneas del repo y `HEAD` |
 | `senales.mjs` | Señales de pruebas debilitadas contra `HEAD` |
 | `procesos.mjs` | Observador de procesos, cierre por turno, `ejecutarProcesoConLimite` |
@@ -132,8 +133,9 @@ los turnos: `--timeout` (10 por defecto) más 10 minutos, o
 
 **La foto** es una carpeta. Obligatorio: `foto.json`. Opcionales, a su lado y
 de texto: `instruccion.md`, `criterios.md`, `ciclo.json`,
-`agy-settings.json`, `log-cola.txt`, `diff.txt`, `diff-desde-revision.txt` y
-`salida-turno.txt`. En `revision-previa`, el script la arma en
+`agy-settings.json`, `log-cola.txt`, `diff.txt`, `diff-desde-revision.txt`,
+`salida-turno.txt`, `aclaraciones.md` y `hallazgos-r<ronda>.md`. En
+`revision-previa`, el script la arma en
 `<carpeta del bloque>/supervisor/revision-previa/` (vaciándola antes si
 existía): `foto.json` (con `evento: "revision-previa"`, `turno: null`,
 `llamadas: []` y `detalleEvento` con el prompt del primer turno del
@@ -159,7 +161,8 @@ solo si algún rol del par elegido es `agy` y hay `permisosAgy`.
 }
 ```
 
-- `evento`: `revision-previa`, `negacion`, `tiempo` o `veredicto-invalido`.
+- `evento`: `revision-previa`, `negacion`, `tiempo`, `veredicto-invalido` o
+  `pregunta`.
 - `turno`: obligatorio (`rol` es `implementador` o `verificador`; `ronda`,
   `minutosTranscurridos`, `timeoutMinutos` y `extensiones` son enteros >= 0),
   salvo en `revision-previa`, donde es `null` o no está.
@@ -175,8 +178,9 @@ solo si algún rol del par elegido es `agy` y hay `permisosAgy`.
 
 **El veredicto** (`esquemas/supervisor.json`, sin campos de más):
 `accion`, `tipoCausa`, `causa` (texto), `evidencia` (arreglo de al menos un
-texto) y `mensajeAgente` (opcional). `validarVeredictoSupervisor(veredicto,
-evento)` aplica además esta tabla y estas reglas:
+texto), `mensajeAgente` y `respuesta` (opcionales).
+`validarVeredictoSupervisor(veredicto, evento)` aplica además esta tabla y
+estas reglas:
 
 | `evento` | Acciones permitidas |
 |---|---|
@@ -184,7 +188,11 @@ evento)` aplica además esta tabla y estas reglas:
 | `tiempo` | `extender`, `cancelar`, `relanzar`, `avisar` |
 | `negacion` | `relanzar`, `cancelar`, `avisar` |
 | `veredicto-invalido` | `relanzar`, `avisar` |
+| `pregunta` | `responder`, `consultar` |
 
+- `responder` exige `respuesta` (texto con algo más que blancos) y acepta
+  cualquier `tipoCausa`; `respuesta` solo va con `responder`.
+- `consultar` exige un `tipoCausa` distinto de `ninguna`.
 - `continuar` y `extender` exigen `tipoCausa` `ninguna`; `avisar` y
   `cancelar`, uno distinto de `ninguna`; `relanzar`, `infraestructura` o
   `agente`.
@@ -370,6 +378,45 @@ un veredicto inválido:
     supervisor.
   - `avisar` o falla del supervisor: deja aviso (si `avisar`) y escala
     `VEREDICTO_INVALIDO` (en falla, anota en `supervisor.fallas`).
+
+### Preguntas del implementador (`pregunta`)
+
+Son piezas sueltas de `lib/preguntas.mjs` y `lib/supervisor.mjs`: **el ciclo
+todavía no las llama**.
+
+- **Formato:** el agente termina su respuesta con una línea que es exactamente
+  `PREGUNTA AL SUPERVISOR` (`MARCA_PREGUNTA`; se ignoran los espacios,
+  tabuladores y `\r` del final, no los de delante) y, debajo, la pregunta.
+  `TEXTO_PREGUNTAR` es el texto que lo pide en el encargo.
+- `leerPregunta(texto)` da `{ tipo: 'ninguna' }` (sin línea marca o si no es
+  texto), `{ tipo: 'invalida', motivo }` (marca repetida o pregunta vacía) o
+  `{ tipo: 'pregunta', pregunta }`, recortada y de 4000 caracteres como mucho
+  (`LIMITE_PREGUNTA`, contando el sufijo `[pregunta cortada]`).
+- **Foto:** `armarFotoPregunta` la arma en
+  `<carpeta del bloque>/supervisor/pregunta-<turno>-<n>/` (vaciándola antes):
+  `foto.json` (`evento: "pregunta"`, `revisionAnterior: null` y `detalleEvento`
+  con la pregunta y el prompt del turno), `diff.txt`, `log-cola.txt`, copias de
+  `ciclo.json`, `instruccion.md` y `criterios.md`, `aclaraciones.md` si existe,
+  `hallazgos-r<ronda>.md` si la ronda es mayor que 0 y existe, y
+  `agy-settings.json` si se le pasan `ajustesAgy`.
+- **`consulta-<n>.md`:** `escribirConsulta` la deja en la carpeta del bloque
+  (escribe un `.tmp` y lo renombra) con la hora, el turno, la pregunta citada,
+  la causa, la evidencia y cómo responder. `siguienteConsulta(bloqueDir)` da
+  uno más que el número más alto entre los `consulta-<n>.md` y
+  `respuesta-<n>.json`, así que una respuesta vieja nunca contesta una
+  consulta nueva.
+- **`respuesta-<n>.json`:** la escribe el orquestador, como
+  `{ "tipo": "respuesta", "respuesta": "..." }` o
+  `{ "tipo": "espera", "motivo": "..." }`. `leerRespuesta(ruta)` da `ausente`,
+  `respuesta`, `espera` o `invalida` (con `motivo`) y nunca lanza.
+- `esperarRespuesta` relee el archivo cada `pollMs` (5 s) hasta `limiteMs` (30
+  min); una `espera` amplía el plazo, una sola vez, a `limiteEsperaMs` (4 h)
+  contado desde el inicio. Al vencer lee una última vez. Devuelve
+  `{ tipo: 'respuesta', respuesta, esperaMs }` o `{ tipo: 'vencida', esperaMs }`.
+- **`aclaraciones.md`:** `agregarAclaracionMd` agrega al final una entrada
+  `## <hora> · <turno> · <supervisor|orquestador|nadie>` con la pregunta y la
+  respuesta citadas línea por línea (o `Sin respuesta.`) y, si las hay, las
+  líneas `- Evidencia:` y `- Cambio:`.
 
 ### Auditoría de la sesión del supervisor
 
@@ -932,7 +979,7 @@ una carpeta:
   `scripts/metricas.test.mjs`, `scripts/senales.test.mjs`, `scripts/supervisor.test.mjs`,
   `scripts/supervisor-revision-previa.test.mjs`,
   `scripts/supervisor-tiempo.test.mjs`, `scripts/supervisor-eventos.test.mjs`,
-  `scripts/revision-previa.test.mjs`,
+  `scripts/preguntas.test.mjs`, `scripts/revision-previa.test.mjs`,
   `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
   carpeta por bloque). La suite completa corre en GitHub en cada PR

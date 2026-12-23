@@ -10,7 +10,8 @@ Solo lees. Los archivos están en la carpeta `{{FOTO}}`, que es una foto de lo
 que pasa en el bloque: empieza por `foto.json` y sigue con los archivos de
 texto que lo acompañan, si existen (`instruccion.md`, `criterios.md`,
 `ciclo.json`, `agy-settings.json`, `log-cola.txt`, `diff.txt`,
-`diff-desde-revision.txt`, `salida-turno.txt`). No modificas nada, no corres comandos, no delegas y no
+`diff-desde-revision.txt`, `salida-turno.txt`, `aclaraciones.md`,
+`hallazgos-r<ronda>.md`). No modificas nada, no corres comandos, no delegas y no
 preguntas: nadie te contesta. Tú juzgas y el script decide qué hacer con tu
 veredicto.
 
@@ -45,6 +46,18 @@ veredicto.
   terminar, `cancelar`.
 - `veredicto-invalido`: el verificador no devolvió un veredicto válido. Si
   repetir el pedido puede funcionar, `relanzar`; si no, `avisar`.
+- `pregunta`: el implementador terminó su turno con una pregunta, que está en
+  `detalleEvento`.
+  - `responder` cuando lo que hay en la foto resuelve la duda: una
+    contradicción entre la instrucción y un criterio (en general manda el
+    criterio), una ruta o una línea equivocada, un ejemplo mal escrito o qué
+    quiso decir la instrucción. `respuesta` le habla al agente, dice qué hacer
+    y nombra el archivo en que se basa.
+  - `consultar` cuando resolverla pide cambiar un criterio, los archivos
+    permitidos o un permiso, aceptar que se quite o se debilite una prueba, o
+    decidir algo que la foto no dice. `causa` explica qué hay que decidir.
+  - Nunca autorices en `respuesta` algo de lo anterior. Ante la duda,
+    `consultar`.
 
 ## Tus poderes
 
@@ -62,6 +75,9 @@ veredicto.
 - `mensajeAgente` solo va cuando `relanzar` tiene `tipoCausa` `agente`, y
   entonces es obligatorio: lo que se le dice al agente para que no repita el
   error. En cualquier otro caso no lo pongas.
+- `responder` contesta al agente con `respuesta` y admite cualquier
+  `tipoCausa`; `consultar` pasa la duda al orquestador y lleva un `tipoCausa`
+  distinto de `ninguna`.
 
 ## Evidencia
 
@@ -79,3 +95,5 @@ de estas: {{ACCIONES}}.
 - `causa`: una frase que explica la decisión.
 - `evidencia`: al menos un elemento, cada uno con algo concreto de la foto.
 - `mensajeAgente`: solo como se pidió arriba.
+- `respuesta`: solo con `responder`, y entonces es obligatoria: lo que se le
+  contesta al agente.
