@@ -940,7 +940,10 @@ Límites:
   expansión de llaves sin comillas (`-{l,c}`, `{ba,}sh`) que no es destino de
   redirección cuenta como terminal POSIX y como `-c`. Las llaves anidadas
   cuentan (`-{c,{l}}`), y una expansión con espacios o separadores dentro
-  (`{-c,"cp a b"}`) deja el texto sin leer. Por los bloques de
+  (`{-c,"cp a b"}`) deja el texto sin leer. En POSIX, las llaves con coma que no
+  son destino se arman como bash (`{cp,a,b}` es `cp a b`) y el resultado también
+  se revisa; más de 64 palabras informan y una secuencia (`{1..3}`) queda literal.
+  Entre los `cd` de estas lecturas, más de 16 carpetas informan. Por los bloques de
   PowerShell (`&{bash`), un texto POSIX con llaves o con `$'` se lee de dos
   formas, como bash y cortando en toda `{` o `}` sin comillas sin traducir los
   escapes de `$'...'`, y se informa lo que informe cualquiera de las dos;
