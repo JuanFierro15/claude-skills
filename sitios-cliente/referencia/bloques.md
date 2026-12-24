@@ -21,10 +21,16 @@ modelos y resultado. Aquí va lo que ya se sabe de los sitios.
 ### `datos`
 
 - **No se escribe desde cero.** Mientras siga abierta la issue 43 de
-  `plantilla-sitios`, **el orquestador copia** estos archivos de los pilotos, con
-  sus pruebas, y los deja en un primer commit de la rama, tal como están. El
-  agente no puede leer otros repositorios. El bloque parte de ese commit y cambia
-  solo los datos y lo que sea distinto, y el revisor del PR mira esas diferencias.
+  `plantilla-sitios`, el orquestador copia estos archivos de los pilotos, con sus
+  pruebas, a `referencia/`, **dentro de la carpeta del bloque y nunca en el
+  repositorio del sitio**. Los agentes no leen otros repositorios, pero sí esa
+  carpeta. La tarea dice qué se toma de cada uno y qué cambia:
+  - lo tomado se escribe en el sitio como código nuevo, con los datos del cliente
+    también en las pruebas; así el verificador y el revisor del PR lo ven entero;
+  - `negocio.ts` y `Base.astro` ya existen en la plantilla: se les agrega lo que
+    falta, sin reemplazarlos. No pasan el valor de `SITIO_DE_MUESTRA`, las letras
+    ni los colores del piloto.
+
   Los dos pilotos tienen que estar clonados en `sitios/`:
 
   | Pieza | De dónde |

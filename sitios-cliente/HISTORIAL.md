@@ -35,6 +35,10 @@ No se sabe todavía cuánto ahorra la skill: falta el primer sitio hecho con ell
   datos para buscadores fueron un bloque aparte, al final (70 min, más una
   corrida detenida y otra cortada por la cuota), aunque no dependían del diseño: ahora van en `datos`. Va en su propio worktree porque
   el script atribuye al agente todo archivo que cambie durante su turno.
+- **Lo que se toma de un piloto va como referencia en la carpeta del bloque**
+  (24-12-2026): copiado al repositorio y con commit, sus pruebas pasarían a ser
+  viejas e intocables, el verificador no lo miraría y pisaría archivos de la
+  plantilla.
 - **Revisión del encargo:** los tres bloques detenidos por archivos fuera de la
   lista fueron por un ayudante nuevo (`tests/apoyo/copia.ts`, `src/lib/texto.ts`)
   y por una página de `pruebas/` que usaba una propiedad cambiada. Además, tres de
@@ -49,7 +53,8 @@ No se sabe todavía cuánto ahorra la skill: falta el primer sitio hecho con ell
   las secciones, 48 fueron de mutaciones en la primera ronda. Ese bloque mezclaba
   secciones con dos funciones de horario. No se tocó la regla de mutaciones del
   verificador ni se quitaron tamaños de pantalla: se le quita la lógica al bloque.
-- **La portada la construye el orquestador:** en el piloto 1, el ciclo cumplió los
+- **La portada la construye el orquestador** (decisión de Juan, 18-12-2026): los
+  modelos chicos producen páginas reconocibles. En el piloto 1, el ciclo cumplió los
   textos y precios, pero dejó los planes en una columna angosta. El ciclo cumple
   el contrato, no compone.
 - **La demo, con la dirección directa del panel:** el panel nuevo de Cloudflare

@@ -97,11 +97,13 @@ script del ciclo se los atribuiría al agente y detendría el bloque. Si el siti
 no lleva formulario, se quita en este mismo bloque con la receta del README de la
 plantilla.
 
-**Los textos legales los adapta el orquestador,** en el mismo PR y antes de la
-demo:
+**Los textos legales los adapta el orquestador,** en el mismo PR, en su propio
+commit y **cuando el ciclo de `datos` ya terminó**: mientras corre, nadie más
+escribe en ese worktree.
 
-- sin formulario: los cuatro documentos que lista esa receta (la versión hecha
-  para la barbería sirve de punto de partida, y sus dudas jurídicas siguen
+- sin formulario: los documentos que lista esa receta y cualquier otro de
+  `src/content/legal/` donde `git grep -i formulario` encuentre algo (la versión
+  hecha para la barbería sirve de punto de partida, y sus dudas jurídicas siguen
   abiertas en la issue 26 de `plantilla-sitios`);
 - si no cobra ni vende a distancia: se quita la política de reembolso, como dice
   "Documentos legales" del README;
@@ -133,7 +135,8 @@ pero no compone. Antes de lanzar cada uno se hace la
 ### 7. Revisión de diseño y arreglos
 
 [diseno.md](referencia/diseno.md), "Revisión de diseño". Una sola ronda, con la
-página completa. El orquestador hace los arreglos chicos directamente.
+página completa. El orquestador hace los arreglos chicos directamente y después
+repite las medidas de todos los tamaños de pantalla.
 
 ### 8. Demo
 
