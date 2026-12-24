@@ -105,10 +105,15 @@ pierde lo gastado, así que antes de lanzar debe quedar al menos:
 
 | Revisor | Límite de 5 h | Semanal |
 |---|---|---|
-| Neon `medium` | 10 % | 3 % |
+| Neon `medium` | 10 % | sin mínimo |
 | Carbon `high`, revisión completa | 50 % | 12 % |
 | Carbon `high`, encargo acotado | 25 % | 8 % |
 | Carbon `high`, re-revisión | 25 % | 4 % |
+
+Neon se lanza mientras quede algo de la semanal (decisión de Juan): gasta muy
+poco, y lo que sobra se pierde al renovarse. Si se corta por falta de cupo,
+cuenta como sin cuota y se vuelve a la sección 1. Los demás mínimos semanales
+son para Carbon.
 
 ## 3. El encargo
 
