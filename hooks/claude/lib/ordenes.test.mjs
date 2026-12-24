@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { analizar, issuesDeRama } from './ordenes.mjs';
+
+const BASE = resolve('/repos/base');
+const ramas = (comando, opciones) => analizar(comando, BASE, opciones).filter((a) => a.tipo === 'rama').map((a) => a.rama);
+const tipos = (comando, opciones) => analizar(comando, BASE, opciones).map((a) => a.tipo);
+
+test('número de issue en el nombre de la rama', () => {
+  const casos = {
+    'fix/39-telefono': [39], 'feat/1-a': [1], 'fix/39': [39], 'Fix/39-X': [39], 'docs/123456-x': [123456],
+    'fix/24-25-dos': [24, 25], 'fix/24-25-26': [24, 25, 26],
+    'fix/issue-39': [39], 'feat/issue-39-2': [39], 'fix/issue-2026-x': [2026], 'fix/39-2fa': [39],
+  };
+  for (const [rama, numeros] of Object.entries(casos)) assert.deepEqual(issuesDeRama(rama), numeros, rama);
+});
+
+test('números de la rama que no son una issue', () => {
+  const casos = ['main2', 'main', '39', '39-telefono', 'telefono-39', 'fix/telefono-39', 'fix/v2-39', 'chore/2026-12-23-notas',
+    'chore/23-12-2026', 'docs/2026-notas', 'chore/23-12-poda', 'fix/01-12-poda', 'fix/039-x', 'feat/0-x', 'fix/1.2.3', 'release/39-x',
+    'feat/3d-visor', 'fix/24-24-x', 'fix/1234567-x', 'fix/issue-', 'fix/issues-39', 'a/fix/39-x', 'worktree-agent-39', '', null, undefined];
+  for (const rama of casos) assert.deepEqual(issuesDeRama(rama), [], String(rama));
+});
+
+test('formas de crear una rama', () => {
+  const casos = ['git switch -c NUEVA', 'git switch -C NUEVA', 'git switch --create NUEVA', 'git switch --create=NUEVA', 'git switch --force-create NUEVA origin/main',
+    'git switch -qc NUEVA', 'git switch -cNUEVA', 'git switch --orphan NUEVA', 'git switch --no-track -c NUEVA origin/main', 'git switch origin/main -c NUEVA',
+    'git checkout -b NUEVA', 'git checkout -B NUEVA origin/main', 'git checkout -qb NUEVA', 'git checkout --orphan NUEVA',
+    'git branch NUEVA', 'git branch NUEVA origin/main', 'git branch -f NUEVA', 'git branch --no-track NUEVA origin/main',
+    'git branch -m NUEVA', 'git branch -m vieja NUEVA', 'git branch -M vieja NUEVA', 'git branch --move NUEVA', 'git branch -c vieja NUEVA',
+    'git worktree add -b NUEVA ../w', 'git worktree add ../w -b NUEVA origin/main', 'git worktree add -B NUEVA ../w', 'git worktree add --lock --reason x -b NUEVA ../w',
+    'git.exe switch -c NUEVA', '/usr/bin/git switch -c NUEVA', '"C:/Program Files/Git/bin/git.exe" switch -c NUEVA',
+    'git -c user.name=x switch -c NUEVA', 'git --no-pager switch -c NUEVA', 'GIT_TRACE=1 git switch -c NUEVA', 'env A=1 git switch -c NUEVA', 'timeout 30 git switch -c NUEVA',
+    'git switch -c "NUEVA"', "git switch -c 'NUEVA'", 'git switch -c fix/"39"-x', 'git switch \\\n  -c NUEVA', 'git switch -c NUEVA >/dev/null 2>&1', '2>&1 git switch -c NUEVA', 'git switch -c NUEVA &> log'];
+  for (const c of casos) assert.deepEqual(ramas(c.replaceAll('NUEVA', 'fix/39-x')), ['fix/39-x'], c);
+});
+
+test('varias órdenes en un comando, también la segunda y la última', () => {
+  const s = 'git switch -c fix/1-a', u = 'git switch -c fix/2-b';
+  for (const c of [`${s} && ${u}`, `${s}; ${u}`, `${s}\n${u}`, `${s} || ${u}`, `${s} | ${u}`, `${s} & ${u}`, `(${s}); (${u})`, `{ ${s}; ${u}; }`,
+    `if ${s}; then ${u}; fi`, `x=$(${s})\n${u}`, `echo "$(${s})" && ${u}`, `echo \`${s}\`; ${u}`, `cat <(${s}); ${u}`, `! ${s}; ${u}`]) {
+    assert.deepEqual(ramas(c), ['fix/1-a', 'fix/2-b'], c);
+  }
+  assert.deepEqual(ramas(`for i in 1 2; do ${s}; done`), ['fix/1-a']);
+  assert.deepEqual(ramas(`bash -c "${s} && ${u}"`), ['fix/1-a', 'fix/2-b']);
+  assert.deepEqual(ramas(`bash -lc '${s}'`), ['fix/1-a']);
+  assert.deepEqual(ramas(`eval "${s}"`), ['fix/1-a']);
+});
+
+test('un texto que menciona la orden no la ejecuta', () => {
+  const o = 'git switch -c fix/39-x';
+  for (const c of [`echo "${o}"`, `echo '${o}'`, `echo ${o}`, `git commit -m "usa ${o}; ${o}"`, `grep -rn '${o}' .`, `# ${o}`, `ls # y luego; ${o}`,
+    `cat > a.md <<'EOF'\n${o}\nEOF`, `cat > a.md <<EOF\n${o}\nEOF\n`, `cat <<-FIN\n\t${o}\n\tFIN`, `gh pr comment 3 --body "${o}"`,
+    `git commit -m "$(cat <<'EOF'\nfix: it's (raro\n\n${o}\n\`${o}\`\n"comillas\nEOF\n)"`, `echo "a \\" ; ${o}"`, `printf %s $'it\\'s; ${o}'`, `lista=(${o})`]) {
+    assert.deepEqual(ramas(c), [], c);
+  }
+  // Y lo que va después del texto sí cuenta.
+  assert.deepEqual(ramas(`git commit -m "$(cat <<'EOF'\nit's (raro\nEOF\n)" && ${o}`), ['fix/39-x']);
+  assert.deepEqual(ramas(`cat > a <<'EOF'\n'\nEOF\n${o}`), ['fix/39-x']);
+  assert.deepEqual(ramas(`echo a#b; ${o}`), ['fix/39-x']);
+});
+
+test('órdenes de git que no crean una rama', () => {
+  for (const c of ['git switch fix/39-x', 'git switch -', 'git checkout fix/39-x', 'git checkout -- fix/39-x', 'git branch', 'git branch -a', 'git branch -vv',
+    'git branch -d fix/39-x', 'git branch -D fix/39-x', 'git branch -dr origin/fix/39-x', "git branch --list 'fix/39*'", 'git branch --show-current',
+    'git branch --contains fix/39-x', 'git branch -u origin/fix/39-x', 'git branch --merged fix/39-x', 'git worktree add ../w fix/39-x',
+    'git worktree add --detach ../w HEAD', 'git worktree remove fix/39-x', 'git worktree list', 'git push origin fix/39-x', 'git log fix/39-x', 'git switch --help -c fix/39-x', 'git']) {
+    assert.deepEqual(ramas(c), [], c);
+  }
+});
+
+test('bajar la rama de otro con su mismo nombre no es tomar la issue', () => {
+  for (const c of ['git switch -c fix/39-x origin/fix/39-x', 'git switch -c fix/39-x --track origin/fix/39-x', 'git checkout -b fix/39-x origin/fix/39-x',
+    'git worktree add -b fix/39-x ../w origin/fix/39-x', 'git branch fix/39-x refs/remotes/origin/fix/39-x']) assert.deepEqual(ramas(c), [], c);
+  assert.deepEqual(ramas('git switch -c fix/39-y origin/fix/39-x'), ['fix/39-y']);
+});
+
+test('carpeta en la que corre', () => {
+  const carpeta = (c, o) => analizar(c, BASE, o).at(-1).carpeta;
+  const g = 'git switch -c fix/39-x';
+  assert.equal(carpeta(g), BASE);
+  assert.equal(carpeta(`cd sub && ${g}`), join(BASE, 'sub'));
+  assert.equal(carpeta(`cd "con espacio"; ${g}`), join(BASE, 'con espacio'));
+  assert.equal(carpeta('git -C sub switch -c fix/39-x'), join(BASE, 'sub'));
+  assert.equal(carpeta('cd sub && git -C .. -C otra switch -c fix/39-x'), join(BASE, 'otra'));
+  assert.equal(carpeta(`(cd sub && ls); ${g}`), BASE);
+  assert.equal(carpeta(`cd ~/x && ${g}`), join(homedir(), 'x'));
+  assert.equal(carpeta(`cd "$HOME/x" && ${g}`), join(homedir(), 'x'));
+  assert.equal(carpeta(`d=sub; cd "$d" && ${g}`), join(BASE, 'sub'));
+  assert.equal(carpeta(`cd "$NO_SE_SABE" && ${g}`), null);
+  assert.equal(carpeta(`cd - && ${g}`), null);
+  if (process.platform === 'win32') assert.equal(carpeta(`cd /c/repos/a && ${g}`).toLowerCase(), 'c:\\repos\\a');
+});
+
+test('nombre de la rama en una variable', () => {
+  assert.deepEqual(ramas('r=fix/39-x; git switch -c "$r"'), ['fix/39-x']);
+  assert.deepEqual(ramas('n=39 && git switch -c "fix/${n}-x"'), ['fix/39-x']);
+  assert.deepEqual(ramas('git switch -c "$r"'), [null]);
+  assert.deepEqual(ramas('git switch -c "fix/$(date +%s)"'), [null]);
+  assert.deepEqual(ramas('(r=fix/39-x); git switch -c "$r"'), [null]);
+});
+
+test('PowerShell', () => {
+  const ps = { ps: true };
+  assert.deepEqual(ramas("$r = 'fix/39-x'; git switch -c $r", ps), ['fix/39-x']);
+  assert.deepEqual(ramas('git switch `\n -c fix/39-x', ps), ['fix/39-x']);
+  assert.deepEqual(ramas("Write-Output 'it''s; git switch -c fix/39-x'", ps), []);
+  assert.deepEqual(ramas("$b = @'\nit's; \ngit switch -c fix/1-a\n'@\ngit switch -c fix/39-x", ps), ['fix/39-x']);
+  assert.equal(analizar('Set-Location sub; git switch -c fix/39-x', BASE, ps)[0].carpeta, join(BASE, 'sub'));
+  assert.deepEqual(ramas('powershell -NoProfile -Command "git switch -c fix/39-x"'), ['fix/39-x']);
+});
+
+test('crear issues y PR', () => {
+  for (const c of ['gh issue create -t a', 'gh -R a/b issue create', 'gh issue new', 'url=$(gh issue create -t a)', 'gh.exe issue create']) assert.deepEqual(tipos(c), ['issue'], c);
+  for (const c of ['gh pr create --fill', 'gh pr create --body "$(cat <<\'EOF\'\nCloses #1 (it\'s)\nEOF\n)"', 'git push && gh pr new']) assert.deepEqual(tipos(c), ['pr'], c);
+  for (const c of ['gh issue list', 'gh pr view create', 'gh pr create --help', 'gh pr create --dry-run', 'gh repo create', 'gh label create issue', 'echo gh pr create', 'gh']) assert.deepEqual(tipos(c), [], c);
+});
+
+test('un comando raro o enorme termina pronto y no lanza', () => {
+  const inicio = Date.now();
+  for (const c of ['git switch -c', "git switch -c 'abierta", 'git switch -c "abierta $(', 'cat <<', 'cat <<EOF\nsin cerrar', ')))', '$(', '`', '\\', '((((', '$((', '${',
+    '('.repeat(50000), '$('.repeat(50000), '"$('.repeat(50000), 'git '.repeat(50000), `echo "${'a$'.repeat(50000)}"`]) analizar(c, BASE);
+  assert.ok(Date.now() - inicio < 3000);
+});

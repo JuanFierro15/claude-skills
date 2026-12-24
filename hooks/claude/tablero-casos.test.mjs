@@ -1,0 +1,93 @@
+// Repositorios, carpetas y configuración, y GitHub caído o lento.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { LIMITE_ANTES_MS, procesar, validarConfig } from './tablero.mjs';
+import { CONFIG, ENV, RAIZ, antes, despues, estado, ghFalso, git, issue, leer, llamadas, notas, ponerEstado, repoNuevo, tomar } from './pruebas/entorno-tablero.mjs';
+
+test('un repo recién clonado en el mismo comando se mira después', () => {
+  const nuevo = join(RAIZ, 'clon');
+  const c = `git clone x "${nuevo}" && cd "${nuevo}" && git switch -c fix/39-x`;
+  assert.equal(antes(c, RAIZ), null);
+  const repo = repoNuevo();
+  git(repo, 'switch', '-c', 'fix/39-x');
+  spawnSync('git', ['clone', '-q', repo, nuevo]);
+  git(nuevo, 'remote', 'set-url', 'origin', 'https://github.com/equipo/app');
+  assert.match(despues(c, RAIZ).additionalContext, /#39 tomada/);
+});
+
+test('si la rama no quedó creada, no toca nada', () => {
+  const repo = repoNuevo();
+  assert.equal(antes('false && git switch -c fix/39-x; true', repo), null);
+  assert.equal(despues('', repo), null);
+  assert.deepEqual(estado().issues[39], issue(39));
+});
+
+test('si el comando falló después de crear la rama, la toma igual', () => {
+  const repo = repoNuevo();
+  antes('git switch -c fix/39-x && npm test', repo);
+  git(repo, 'switch', '-c', 'fix/39-x');
+  const r = leer(procesar({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repo, error: 'Exit code 1' }, ENV, ghFalso));
+  assert.equal(r.hookEventName, 'PostToolUseFailure');
+  assert.match(r.additionalContext, /#39 tomada/);
+});
+
+test('un nombre que no se puede leer se mira en git después', () => {
+  const repo = repoNuevo();
+  assert.equal(antes('git switch -c "$(cat nombre)"', repo), null);
+  git(repo, 'switch', '-c', 'fix/39-x');
+  assert.match(despues('', repo).additionalContext, /#39 tomada/);
+  antes('git switch -c "$(cat nombre)"', repo);
+  assert.equal(despues('', repo), null, 'sigue en la misma rama');
+});
+
+test('sin configuración, en otro repositorio o sin remoto, silencio', () => {
+  for (const origen of ['https://github.com/otros/app.git', 'https://gitlab.com/equipo/app.git', null]) {
+    assert.deepEqual(tomar('fix/39-x', repoNuevo(origen)), { previo: null, posterior: null });
+  }
+  rmSync(CONFIG);
+  assert.deepEqual(tomar('fix/39-x'), { previo: null, posterior: null });
+  assert.equal(antes('gh issue create -t a', RAIZ), null);
+  assert.deepEqual([llamadas(), notas()], [[], []]);
+});
+
+test('un repo que no está en la lista, de un dueño que sí: una línea y nada más', () => {
+  const repo = repoNuevo('git@github.com:equipo/cliente-nuevo.git');
+  const { previo, posterior } = tomar('fix/39-x', repo);
+  assert.equal(previo, null);
+  assert.match(posterior, /equipo\/cliente-nuevo no está en tablero\.json: no se tocó #39/);
+  assert.equal(tomar('fix/sin-numero', repo).posterior, null);
+  assert.deepEqual(llamadas(), []);
+});
+
+test('configuración dañada: avisa y no bloquea', () => {
+  writeFileSync(CONFIG, '{');
+  assert.match(antes('git switch -c fix/39-x', repoNuevo()).additionalContext, /no se pudo leer tablero\.json/);
+  for (const mala of [{}, { tableros: [] }, { tableros: [{ url: 'https://github.com/equipo/app', repos: ['a/b'] }] }, { tableros: [{ url: 'https://github.com/users/a/projects/1', repos: ['app'] }] }, { tableros: [{ url: 'https://github.com/users/a/projects/1' }] }]) {
+    assert.throws(() => validarConfig(mala), JSON.stringify(mala));
+  }
+  assert.equal(validarConfig({ tableros: [{ url: 'https://github.com/orgs/a/projects/12/views/1', repos: ['a/b'], columnas: { enProceso: 'Doing' } }] }).tableros[0].numero, 12);
+});
+
+test('GitHub caído o sin sesión: el comando sigue y dice qué quedó sin hacer', () => {
+  for (const [stderr, motivo] of [['error connecting to api.github.com', 'error connecting'], ['To get started, please run: gh auth login', 'gh no tiene la sesión iniciada'], ['', 'gh no devolvió nada']]) {
+    ponerEstado({ stderr });
+    const { previo, posterior } = tomar('fix/39-x');
+    assert.equal(previo.permissionDecision, undefined);
+    assert.match(previo.additionalContext, /no se revisó si otra persona tiene #39/);
+    assert.ok(posterior.includes(`Quedó sin hacer: etiqueta, asignación y tarjeta de #39: ${motivo}`), posterior);
+  }
+  const entrada = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repoNuevo(), tool_input: { command: 'git switch -c fix/39-x' } };
+  assert.match(leer(procesar(entrada, { ...ENV, GANCHO_GH: join(RAIZ, 'no-existe.exe') })).additionalContext, /no se encontró gh/);
+});
+
+test('GitHub lento: antes del comando espera poco y deja pasar', () => {
+  const entrada = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repoNuevo(), tool_input: { command: 'git switch -c fix/39-x' } };
+  const inicio = Date.now();
+  const r = leer(procesar(entrada, { ...ENV, FALSO_DORMIR: '1' }));
+  assert.ok(Date.now() - inicio < LIMITE_ANTES_MS + 2500, `${Date.now() - inicio} ms`);
+  assert.match(r.additionalContext, /no respondió a tiempo.*El comando sigue/);
+});

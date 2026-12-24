@@ -171,3 +171,122 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
   pruebas; la regla de la fusión sí les aplica.
 - Sin minutos de GitHub Actions el CI falla y no deja fusionar: la persona
   fusiona desde la web o con `!` delante del comando.
+
+# Gancho de Claude Code: el tablero al día
+
+`hooks/claude/tablero.mjs` mantiene al día las issues y su tablero de GitHub
+Projects, para que se vea quién trabaja en qué:
+
+| Cuando Claude… | El gancho… |
+|---|---|
+| crea la rama de una issue (`fix/39-telefono`) | le pone la etiqueta `en proceso`, la asigna a quien tiene la sesión de `gh` y pasa su tarjeta a «En proceso» (si no está en el tablero, la agrega) |
+| va a crear la rama de una issue que tiene otra persona | no deja correr el comando y dice quién la tiene |
+| crea una rama sin número | lo recuerda en una línea |
+| crea una issue | la agrega al tablero en «Planteado» |
+| abre un PR que cierra issues (`Closes #39`) | pasa sus tarjetas a «En revisión» |
+
+Pasar a «Hecho» lo hace la automatización del tablero al cerrar la issue.
+
+Una issue abierta la tiene otra persona si está asignada a alguien y no a ti, o
+si nadie está asignado y la etiqueta la puso otro. El gancho nunca le quita la
+asignación a nadie, y no aprueba comandos ni cambia permisos.
+
+Si GitHub falla o no responde, el comando sigue y el gancho dice qué quedó sin
+hacer. Antes del comando espera 4 segundos como máximo.
+
+## El nombre de la rama
+
+- `<tipo>/<n>-texto`: `fix/39-telefono`.
+- `<tipo>/<n>-<m>-texto`, de menor a mayor: `fix/24-25-formulario`.
+- `<tipo>/issue-<n>`: lo que sigue nunca es otra issue (`fix/issue-39-2`).
+
+`<tipo>` es uno de los commits convencionales (`feat`, `fix`, `docs`, `chore`,
+`refactor`, `test`, `perf`, `ci`, `build`, `style`, `revert`) o `feature`,
+`bugfix` y `hotfix`. No cuentan como issue un año (`docs/2026-notas`), una fecha
+(`chore/2026-12-23-x`, `chore/23-12-x`), un número con ceros a la izquierda, ni
+los que no van justo después del tipo (`fix/v2-39`, `main2`).
+
+## Cómo se activa
+
+1. Crear `~/.claude/tablero.json`, con la dirección del tablero y los
+   repositorios a los que aplica:
+
+   ```sh
+   node ~/.claude/skills/hooks/claude/tablero.mjs --configurar https://github.com/users/<dueño>/projects/<n> <dueño>/<repo> <dueño>/<otro-repo>
+   ```
+
+   Queda así, y se edita a mano para agregar repositorios u otro tablero, o
+   para cambiar los nombres de las columnas. Los identificadores internos no van:
+   el gancho los busca por nombre.
+
+   ```json
+   {
+     "etiqueta": "en proceso",
+     "tableros": [
+       {
+         "url": "https://github.com/users/<dueño>/projects/<n>",
+         "repos": ["<dueño>/<repo>", "<dueño>/<otro-repo>"],
+         "columnas": { "planteado": "Planteado", "enProceso": "En proceso", "enRevision": "En revisión" }
+       }
+     ]
+   }
+   ```
+
+   Si el campo de las columnas no se llama `Status`, se agrega `"campo"`.
+
+2. En `~/.claude/settings.json`, dentro de `hooks`, agregar un bloque a cada uno
+   de los tres eventos. En `PreToolUse`:
+
+   ```json
+   {
+     "matcher": "Bash|PowerShell",
+     "hooks": [
+       {
+         "type": "command",
+         "command": "[ ! -f \"$HOME/.claude/skills/hooks/claude/tablero.mjs\" ] || node \"$HOME/.claude/skills/hooks/claude/tablero.mjs\"",
+         "timeout": 20
+       }
+     ]
+   }
+   ```
+
+   Y en `PostToolUse` y en `PostToolUseFailure`, el mismo bloque con este
+   comando, que solo arranca node si hay algo pendiente, y con `"timeout": 40`:
+
+   ```json
+   "command": "[ ! -f \"$HOME/.claude/skills/hooks/claude/tablero.mjs\" ] || { set -- \"$HOME\"/.claude/tablero-notas/*.json; [ ! -e \"$1\" ] || node \"$HOME/.claude/skills/hooks/claude/tablero.mjs\"; }"
+   ```
+
+Necesita Node y `gh` con la sesión iniciada y el permiso `project`
+(`gh auth refresh -s project`). Sin `tablero.json`, o en un repositorio que no
+está en su lista, no hace nada. La excepción es un repositorio que falta en la
+lista pero es de un dueño que sí aparece: al crear la rama de una issue, avisa
+en una línea que no la tocó.
+
+## Límites
+
+- Lee el comando, no lo adivina: no ve una rama creada dentro de un script, con
+  un alias, con `gh issue develop`, `git stash branch` o `git push
+  origin HEAD:<rama>`, con las herramientas de worktrees de Claude Code ni
+  fuera de Claude Code.
+- Si el nombre de la rama no se puede leer en el comando (viene de otra orden),
+  no la detiene: la revisa después de creada, y solo con `git switch` y `git
+  checkout`.
+- Una fecha de día y mes que sube (`chore/11-12-x`) se lee como dos issues. Una
+  rama como `fix/404-pagina` se lee como la issue 404; si no existe o está
+  cerrada, no se toca nada. Con `fix/issue-<n>-...` no hay duda.
+- Usa el remoto `origin`. En un fork, ese no es el repositorio de las issues.
+- Bajar la rama de otra persona con su mismo nombre (`git switch -c fix/39-x
+  origin/fix/39-x`) no toma la issue.
+- Una rama nueva no saca la tarjeta de «En revisión». Tampoco se devuelve nada
+  al abandonar una issue: la etiqueta, la asignación y la tarjeta se quitan a
+  mano.
+- Con `run_in_background`, el gancho mira el resultado apenas se lanza el
+  comando: puede no encontrar todavía la rama, la issue o el PR.
+- Al crear una issue o un PR busca el enlace que imprime `gh`. Si el comando lo
+  guarda en una variable o lo manda a un archivo, avisa que no movió la tarjeta.
+- Un `Closes` agregado después de abrir el PR no mueve la tarjeta, y solo cuentan
+  las issues del mismo repositorio que el PR.
+- Los agentes del ciclo verificado (`CICLO_TURNO=1`) y las sesiones de
+  issues-automáticas (`ISSUES_AUTOMATICAS=1`) no lo usan: de las issues se
+  encarga quien los lanza.
