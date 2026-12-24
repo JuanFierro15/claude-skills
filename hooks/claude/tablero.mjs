@@ -23,8 +23,8 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
 const TABLERO = /^https:\/\/github\.com\/(?:users|orgs)\/([\w-]+)\/projects\/(\d+)(?:\/.*)?$/;
 
 // Lo primero que se mira: casi todos los comandos salen aquí.
-const interesa = (comando) => (/\bgit\b/.test(comando) && /\b(?:switch|checkout|branch|worktree)\b/.test(comando))
-  || (/\bgh\b/.test(comando) && /\b(?:issue|pr)\b/.test(comando) && /\b(?:create|new)\b/.test(comando));
+const interesa = (comando) => (/\bgit\b/i.test(comando) && /\b(?:switch|checkout|branch|worktree)\b/.test(comando))
+  || (/\bgh\b/i.test(comando) && /\b(?:issue|pr)\b/.test(comando) && /\b(?:create|new)\b/.test(comando));
 
 // ---------------------------------------------------------------- configuración
 
@@ -150,7 +150,7 @@ function moverTarjetas(consultar, tablero, proyecto, issues, elegir) {
     const item = alta.data[`i${n}`]?.item;
     if (!item) { fallas.push(`tarjeta de #${n}: ${enUnaLinea(alta.errores[0]?.message) || 'GitHub no la devolvió'}`); continue; }
     const actual = item.fieldValueByName?.name ?? null, columna = elegir(actual);
-    if (columna === null || columna === actual) { quietas.push({ n, columna: actual }); continue; }
+    if (columna === null || (actual !== null && igual(columna, actual))) { quietas.push({ n, columna: actual }); continue; }
     const opcion = proyecto.field?.options?.find((o) => igual(o.name, columna));
     if (opcion) cambios.push({ n, columna, item: item.id, opcion: opcion.id });
     else fallas.push(`tarjeta de #${n}: el tablero no tiene la columna «${columna}» en «${tablero.campo}»`);

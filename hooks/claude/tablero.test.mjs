@@ -141,6 +141,14 @@ test('restaurar un archivo antes de crear la rama no cuenta como cambio de rama'
   assert.equal(despues(c, repo), null);
 });
 
+test('borrar la rama de una issue que tiene otra persona no se frena', () => {
+  const repo = repoNuevo();
+  ramaVieja(repo, 'fix/39-x');
+  ponerEstado({ issues: { 39: issue(39, { asignados: ['ana'] }) } });
+  for (const o of ['-D', '-df', '-fd', '-qD', '--del']) assert.equal(antes(`git branch ${o} fix/39-x`, repo), null, o);
+  assert.deepEqual([llamadas(), notas()], [[], []]);
+});
+
 test('borrar la rama y crearla otra vez toma la issue', () => {
   const repo = repoNuevo(), c = 'git branch -D fix/39-x; git switch -c fix/39-x';
   ramaVieja(repo, 'fix/39-x');
@@ -164,6 +172,14 @@ test('una rama que ya existía no toma la issue', () => {
   antes('git switch -c fix/39-x', repo);
   assert.equal(leer(procesar({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repo, error: 'Exit code 128\nfatal: already exists' }, ENV, ghFalso)), null);
   assert.deepEqual(estado().issues[39], issue(39));
+});
+
+test('la columna del tablero con otras mayúsculas es la misma', () => {
+  ponerEstado({ columnas: ['EN PROCESO'], issues: { 39: issue(39, { enTablero: true, columna: 'EN PROCESO', etiquetas: ['en proceso'], asignados: ['yo'] }), 24: issue(24) } });
+  tomar('fix/39-x');
+  assert.ok(!JSON.stringify(llamadas()).includes('updateProjectV2ItemFieldValue'));
+  tomar('fix/24-x');
+  assert.equal(estado().issues[24].columna, 'EN PROCESO');
 });
 
 test('una segunda rama no saca la tarjeta de «En revisión», pero sí de las demás', () => {

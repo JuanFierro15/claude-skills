@@ -194,48 +194,72 @@ function carpetaNueva(base, ruta) {
   return base === null ? null : resolve(base, r);
 }
 
-// Recorre las opciones de un subcomando de git. `crean` son las que llevan el
-// nombre de la rama nueva, y `conValor` otras que ocupan la palabra siguiente.
-function leerOpciones(args, crean, conValor = []) {
+// Las formas de crear una rama. `crean` llevan el nombre de la nueva, `conValor` una
+// palabra más y `solas` nada (`--track` y las que terminan en `=` admiten un valor
+// pegado). Con una opción que no esté aquí, el comando no cuenta como crear una rama.
+const FORMAS = {
+  switch: {
+    crean: ['-c', '-C', '--create', '--force-create', '--orphan'], conValor: ['--conflict'],
+    solas: ['-q', '--quiet', '-f', '--force', '--discard-changes', '-m', '--merge', '-t', '--track', '--track=', '--no-track', '--guess', '--no-guess', '--progress', '--no-progress', '--ignore-other-worktrees', '--recurse-submodules', '--recurse-submodules=', '--no-recurse-submodules'],
+  },
+  checkout: {
+    crean: ['-b', '-B', '--orphan'], conValor: ['--conflict'],
+    solas: ['-q', '--quiet', '-f', '--force', '-m', '--merge', '-t', '--track', '--track=', '--no-track', '--guess', '--no-guess', '--progress', '--no-progress', '--ignore-other-worktrees', '--recurse-submodules', '--recurse-submodules=', '--no-recurse-submodules'],
+  },
+  worktree: {
+    crean: ['-b', '-B'], conValor: ['--reason'],
+    solas: ['-q', '--quiet', '-f', '--force', '--checkout', '--no-checkout', '--lock', '--track', '--no-track', '--guess-remote', '--no-guess-remote', '--relative-paths', '--no-relative-paths'],
+  },
+  branch: {
+    crean: [], conValor: [],
+    solas: ['-q', '--quiet', '-f', '--force', '-t', '--track', '--track=', '--no-track', '--create-reflog', '--recurse-submodules', '-m', '-M', '--move', '-c', '-C', '--copy'],
+  },
+};
+
+// { opciones, sueltas, nombre } de un subcomando de git, o null si trae alguna
+// opción que no se reconoce entera (también `--del`, que git acepta por --delete).
+function leerOpciones(args, { crean, conValor, solas }) {
   const opciones = [], sueltas = [];
   let nombre;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--') { sueltas.push(...args.slice(i + 1)); break; }
     if (typeof a !== 'string' || !a.startsWith('-') || a === '-') { sueltas.push(a); continue; }
-    const igual = a.startsWith('--') ? a.indexOf('=') : -1;
-    const opcion = igual < 0 ? a : a.slice(0, igual);
-    const corta = !a.startsWith('--') && crean.find((c) => c.length === 2 && (a === c || (a.startsWith(c) && a.includes('/')) || (/^-[A-Za-z]+$/.test(a) && a.endsWith(c[1]))));
-    if (corta) nombre = a.startsWith(corta) && a.length > 2 && a.includes('/') ? a.slice(2) : args[++i] ?? null;
-    else if (crean.includes(opcion)) nombre = igual < 0 ? args[++i] ?? null : a.slice(igual + 1);
-    else { opciones.push(opcion); if (conValor.includes(opcion) && igual < 0) i++; }
+    if (a.startsWith('--')) {
+      const igual = a.indexOf('='), opcion = igual < 0 ? a : a.slice(0, igual);
+      if (crean.includes(opcion)) nombre = igual < 0 ? args[++i] ?? null : a.slice(igual + 1);
+      else if (conValor.includes(opcion)) { if (igual < 0) i++; }
+      else if (solas.includes(igual < 0 ? a : `${opcion}=`)) opciones.push(opcion);
+      else return null;
+      continue;
+    }
+    // Cortas juntas (`-qf`), y al final la que lleva el nombre, pegado o no.
+    for (let k = 1; k < a.length; k++) {
+      const opcion = `-${a[k]}`;
+      if (crean.includes(opcion)) { nombre = a.slice(k + 1) || (args[++i] ?? null); break; }
+      // Lo que va pegado a `-t` es su valor: `-tq` no es `-t -q`.
+      if (!solas.includes(opcion) || (opcion === '-t' && k < a.length - 1)) return null;
+      opciones.push(opcion);
+    }
   }
   return { opciones, sueltas, nombre };
 }
-
-const NO_CREAN = /^(?:-[dDlarv]+|-u|--(?:delete|list|all|remotes|show-current|contains|no-contains|merged|no-merged|points-at|edit-description|set-upstream-to|unset-upstream|verbose|format|sort|help))$/;
 
 // { rama, desde, actual } de un comando de git que crea una rama, o null. Con
 // `rama: null` el nombre no se puede leer en el comando, y `actual` dice si al
 // terminar es la rama en la que queda la carpeta.
 function ramaDeGit(sub, args) {
-  if (args.includes('--help') || args.includes('-h')) return null;
-  if (sub === 'switch' || sub === 'checkout') {
-    const crean = sub === 'switch' ? ['-c', '-C', '--create', '--force-create', '--orphan'] : ['-b', '-B', '--orphan'];
-    const { nombre, sueltas } = leerOpciones(args, crean, ['--conflict']);
-    return nombre === undefined ? null : { rama: nombre, desde: sueltas[0] ?? null, actual: true };
-  }
-  if (sub === 'worktree' && args[0] === 'add') {
-    const { nombre, sueltas } = leerOpciones(args.slice(1), ['-b', '-B'], ['--reason']);
-    return nombre === undefined ? null : { rama: nombre, desde: sueltas[1] ?? null, actual: false };
-  }
+  if (!Object.hasOwn(FORMAS, sub ?? '') || (sub === 'worktree' && args[0] !== 'add')) return null;
+  const leidas = leerOpciones(sub === 'worktree' ? args.slice(1) : args, FORMAS[sub]);
+  if (!leidas) return null;
+  const { opciones, sueltas, nombre } = leidas;
   if (sub === 'branch') {
-    const { opciones, sueltas } = leerOpciones(args, []);
-    if (!sueltas.length || opciones.some((o) => NO_CREAN.test(o))) return null;
-    if (opciones.some((o) => /^(?:-[fq]*[mMcC][fq]*|--move|--copy)$/.test(o))) return { rama: sueltas.at(-1), desde: null, actual: false };
+    if (!sueltas.length) return null;
+    if (opciones.some((o) => /^(?:-[mMcC]|--move|--copy)$/.test(o))) return { rama: sueltas.at(-1), desde: null, actual: false };
     return { rama: sueltas[0], desde: sueltas[1] ?? null, actual: false };
   }
-  return null;
+  if (nombre === undefined) return null;
+  return sub === 'worktree' ? { rama: nombre, desde: sueltas[1] ?? null, actual: false } : { rama: nombre, desde: sueltas[0] ?? null, actual: true };
 }
 
 function accionDeGit(args, carpeta, irA) {

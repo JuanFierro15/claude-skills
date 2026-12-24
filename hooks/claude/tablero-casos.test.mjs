@@ -63,6 +63,8 @@ test('PowerShell: no frena, no llama a GitHub y recuerda hacerlo a mano', () => 
   assert.match(correrPs('$u = gh issue create -t a', 'https://github.com/Equipo/app/issues/39\n'), /a mano la tarjeta de la issue nueva/);
   assert.match(correrPs('gh pr create --fill', 'https://github.com/Equipo/app/pull/5\n'), /a mano la tarjeta de la issue que cierra el PR/);
   assert.equal(correrPs('gh pr create --fill', 'https://github.com/otros/app/pull/5\n'), null);
+  assert.match(correrPs('Git switch -c fix/39-x'), /Si fix\/39-x es de una issue/);
+  assert.match(correrPs('GH pr create --fill', 'https://github.com/Equipo/app/pull/5\n'), /a mano la tarjeta/);
   assert.equal(correrPs('git switch -c chore/x'), null);
   assert.deepEqual([llamadas(), notas()], [[], []]);
 });

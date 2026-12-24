@@ -126,6 +126,15 @@ test('sin certeza de la carpeta, no se dice ninguna', () => {
   assert.equal(carpeta(`powershell -Command "${g}"`), null);
 });
 
+test('solo crea una rama la forma que se reconoce entera', () => {
+  for (const o of ['-d', '-D', '-df', '-fd', '-qD', '-Dq', '-vd', '-d -f', '-f -d', '--delete', '--del', '--delete --force', '--forc', '-rd', '-l', '--list', '--contains', '--no-contains', '--merged', '--points-at', '--sort name', '--format x', '-u origin/x', '-uorigin/x', '-tq', '-tf', '--set-upstream-to=origin/x', '--unset-upstream', '--edit-description', '-a', '-i', '--track=direct --del', '--inventada', '-h', '--help'])
+    assert.deepEqual(analizar(`git branch ${o} fix/39-x`, BASE), [], o);
+  assert.deepEqual(analizar('git branch --list 39-x', BASE), []);
+  for (const o of ['', '-f', '-q', '-qf', '-qt', '--force', '--quiet', '-t', '--track', '--track=inherit', '--no-track', '--create-reflog', '-m a', '-fm a', '-qM a', '--move a', '-c a', '-fC a', '--copy a']) assert.deepEqual(ramas(`git branch ${o} fix/39-x`), ['fix/39-x'], o);
+  for (const c of ['git switch -qc fix/39-x', 'git switch -fcfix/39-x', 'git switch --create=fix/39-x', 'git switch --conflict merge -c fix/39-x', 'git switch -c fix/39-x --track=direct main', 'git checkout -fb fix/39-x', 'git checkout -bfix/39-x', 'git worktree add -fb fix/39-x ../y', 'git worktree add --lock --reason z -b fix/39-x ../y']) assert.deepEqual(ramas(c), ['fix/39-x'], c);
+  for (const c of ['git switch --creat fix/39-x', 'git switch --detach -c fix/39-x', 'git switch -dc fix/39-x', 'git switch --quiet=x -c fix/39-x', 'git checkout -p -b fix/39-x', 'git checkout --inventada -b fix/39-x', 'git worktree add --detach -b fix/39-x ../y', 'git worktree add -xb fix/39-x ../y', 'git worktree remove -b fix/39-x', 'git toString -b fix/39-x']) assert.deepEqual(ramas(c), [], c);
+});
+
 test('cambiar de rama, de la que sale la siguiente', () => {
   assert.deepEqual(analizar('git switch main && git pull && git switch -c chore/x', BASE).map((a) => [a.tipo, a.rama]), [['cambio', 'main'], ['rama', 'chore/x']]);
   for (const c of ['git checkout -- a', 'git checkout main a.txt', 'git switch -', 'git switch --detach x']) assert.deepEqual(analizar(c, BASE), [], c);

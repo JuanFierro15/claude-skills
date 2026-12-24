@@ -284,6 +284,9 @@ en una línea que no la tocó.
   rama como `fix/404-pagina` se lee como la issue 404; si no existe o está
   cerrada, no se toca nada. Con `fix/issue-<n>-...` no hay duda.
 - Usa el remoto `origin`. En un fork, ese no es el repositorio de las issues.
+- De las opciones de `git switch`, `checkout`, `branch` y `worktree add`, solo
+  conoce las de crear una rama. Con otra, o con una abreviada (`--forc`), no hace
+  nada.
 - Una rama que ya existía no toma la issue, salvo que el comando la borre y la
   cree otra vez.
 - Bajar la rama de otra persona con su mismo nombre (`git switch -c fix/39-x
