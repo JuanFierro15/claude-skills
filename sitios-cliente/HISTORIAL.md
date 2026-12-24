@@ -32,19 +32,23 @@ No se sabe todavía cuánto ahorra la skill: falta el primer sitio hecho con ell
   ellas.
 - **El bloque de datos corre mientras se elige el diseño:** en el piloto 2, B1
   corrió así y no hubo que rehacer nada al cambiar de dirección. En ese piloto los
-  datos para buscadores fueron un bloque aparte, al final (70 min, más dos
-  corridas cortadas), aunque no dependían del diseño: ahora van en `datos`.
+  datos para buscadores fueron un bloque aparte, al final (70 min, más una
+  corrida detenida y otra cortada por la cuota), aunque no dependían del diseño: ahora van en `datos`. Va en su propio worktree porque
+  el script atribuye al agente todo archivo que cambie durante su turno.
 - **Revisión del encargo:** los tres bloques detenidos por archivos fuera de la
   lista fueron por un ayudante nuevo (`tests/apoyo/copia.ts`, `src/lib/texto.ts`)
   y por una página de `pruebas/` que usaba una propiedad cambiada. Además, tres de
   los cuatro encargos del piloto 2 chocaban con una prueba, una regla del build o
   la lista de permitidos. La revisión previa del supervisor no vio ninguno de los
   tres (issue 101): por eso esta lista la hace el orquestador.
+- **Quién toca qué archivo de pruebas:** en los pilotos se permitió `tests/**` para
+  no quedarse cortos. Eso deja sin control del script las pruebas viejas; ahora se
+  permiten `tests/apoyo/**`, las propias y las ajustables.
 - **Verificación más ligera en las secciones sin lógica** (decisión de Juan,
   24-12-2026): el verificador tomó entre 45 y 75 min por bloque en el piloto 2; en
   las secciones, 48 fueron de mutaciones en la primera ronda. Ese bloque mezclaba
-  secciones con dos funciones de horario, y pedía revisar a siete anchos. No se
-  tocó la regla de mutaciones del verificador: se le quita la lógica al bloque.
+  secciones con dos funciones de horario. No se tocó la regla de mutaciones del
+  verificador ni se quitaron tamaños de pantalla: se le quita la lógica al bloque.
 - **La portada la construye el orquestador:** en el piloto 1, el ciclo cumplió los
   textos y precios, pero dejó los planes en una columna angosta. El ciclo cumple
   el contrato, no compone.
@@ -57,6 +61,7 @@ No se sabe todavía cuánto ahorra la skill: falta el primer sitio hecho con ell
 
 ## Sin probar todavía
 
-- `secciones` y `pieza` a la vez, en dos worktrees: en los pilotos fueron en fila.
+- El bloque `datos` en un worktree mientras se dibujan las direcciones: en el
+  piloto 2 corrieron a la vez en el mismo checkout y no se sabe si alcanzaron a chocar.
 - El verificador en `medium` para las secciones: si el revisor del PR encuentra
   algo que ese verificador debió ver, se anota aquí y se vuelve a `high`.

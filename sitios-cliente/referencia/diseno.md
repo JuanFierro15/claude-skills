@@ -29,7 +29,8 @@ propio de los sitios de clientes.
 - **Quién elige:** con un cliente, Juan y Miguel escogen 2 y el cliente elige
   entre esas 2. En un sitio de muestra eligen ellos.
 - Se comprueba antes de enviarlas que ninguna se desborde a 390, 768 y 1440 px.
-- **Al elegir,** la ficha "en diseño" se fusiona en `portafolio-sitios` antes de
+- **Al elegir,** se repite la búsqueda de fichas del rubro (otro cliente pudo elegir
+  mientras tanto) y la ficha "en diseño" se fusiona en `portafolio-sitios` antes de
   construir. Las que no se eligieron y valen la pena pasan a `ideas/`.
 
 ## Fotos
@@ -59,8 +60,8 @@ Orden: las del cliente, después un banco gratuito, después generadas.
 
 - La construye el orquestador: `tokens.css`, fuentes, componentes base, la primera
   pantalla y el contrato de la dirección en `.impeccable/surfaces/`.
-- Revisar a 360×640, 390×844, 844×390, 768×1024, 1366×768 y 1440×900. En la más
-  baja se tienen que ver el `h1`, el botón y el aviso de muestra, si lo lleva.
+- Revisar a 320×640, 360×640, 390×844, 844×390, 768×1024, 1024×768, 1366×768 y
+  1440×900, y con la letra del navegador al doble. A 360×640 se tienen que ver el `h1`, el botón y el aviso de muestra, si lo lleva.
 - El contraste de un texto sobre una foto se mide con los píxeles que tiene
   detrás: la revisión automática no lo ve.
 - Las letras del sitio se cargan desde el sitio. El CI corre en Linux, con otra

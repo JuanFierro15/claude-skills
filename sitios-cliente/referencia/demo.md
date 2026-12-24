@@ -48,7 +48,9 @@ En la dirección publicada, no en el PC:
       `public/_headers`.
 - [ ] La imagen al compartir y los íconos cargan desde la dirección de la demo.
 - [ ] A 360 y 1440 px: sin desborde, sin errores en la consola y sin fallas de
-      accesibilidad.
+      accesibilidad. Los demás tamaños ya se midieron en los bloques.
+- [ ] Los textos legales corresponden al sitio: no hablan de un formulario que no
+      tiene ni ofrecen un reembolso que no aplica.
 - [ ] Cada enlace de WhatsApp abre el número del cliente con su mensaje.
 - [ ] El formulario, si lo lleva, rechaza datos malos y no envía nada.
 - [ ] No queda ningún dato de otro negocio ni de la plantilla: buscar el nombre de

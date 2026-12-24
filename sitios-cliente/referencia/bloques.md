@@ -13,16 +13,19 @@ modelos y resultado. Aquí va lo que ya se sabe de los sitios.
 
 - La portada no es un bloque: la hace el orquestador.
 - Un sitio sencillo no lleva `pieza`. No se arma un bloque para completar.
-- `secciones` y `pieza` pueden correr a la vez, cada uno en su worktree, si la
-  memoria alcanza. Cada uno agrega solo su línea en `src/pages/index.astro`, y la
-  unión la resuelve el orquestador, que vuelve a correr las pruebas de los dos.
+- Van en fila, cada uno desde `main` con el anterior fusionado: todos usan
+  Playwright y tocan `src/pages/index.astro`. Lo que sí avanza a la vez es el
+  bloque `datos`, en su worktree, con las direcciones de diseño.
 - Un PR por bloque. Los arreglos de la revisión de diseño van en otro.
 
 ### `datos`
 
 - **No se escribe desde cero.** Mientras siga abierta la issue 43 de
-  `plantilla-sitios`, se copia de los pilotos con sus pruebas, y el bloque cambia
-  solo los datos y lo que sea distinto:
+  `plantilla-sitios`, **el orquestador copia** estos archivos de los pilotos, con
+  sus pruebas, y los deja en un primer commit de la rama, tal como están. El
+  agente no puede leer otros repositorios. El bloque parte de ese commit y cambia
+  solo los datos y lo que sea distinto, y el revisor del PR mira esas diferencias.
+  Los dos pilotos tienen que estar clonados en `sitios/`:
 
   | Pieza | De dónde |
   |---|---|
@@ -58,28 +61,30 @@ modelos y resultado. Aquí va lo que ya se sabe de los sitios.
 
 ## Revisión del encargo
 
-Se hace antes de lanzar cada bloque y toma unos minutos. En los pilotos, 3 de 8
-bloques se detuvieron con el trabajo hecho porque a `permitidos` le faltaba un
+Se hace antes de lanzar cada bloque y toma unos minutos. En los pilotos 2 y 3, 3 de
+8 bloques se detuvieron con el trabajo hecho porque a `permitidos` le faltaba un
 archivo, y otros llegaron con una prueba vieja que chocaba con la tarea.
 
 1. **Quién usa lo que cambia.** Por cada función, propiedad o componente que la
    tarea modifica:
 
    ```sh
-   grep -rnE '<nombre>' src tests pruebas scripts
+   git grep -nE '<nombre>'
    ```
 
-   Todo archivo que tenga que cambiar va en `permitidos`. `pruebas/` se olvida:
-   sus páginas usan las propiedades de `Base.astro`.
-2. **Dónde puede nacer un archivo.** Un ayudante nuevo en `src/lib/` o en
-   `tests/apoyo/` también cuenta. Se permite la carpeta (`src/lib/**`,
-   `tests/**`) y lo que no se puede tocar lo protege el criterio de frontera.
+   En todo el repositorio, no solo en `src/`: también cuentan `pruebas/` (sus
+   páginas usan las propiedades de `Base.astro`), `public/`, `package.json`,
+   `playwright.config.ts`, `.gitignore` y `.github/`. Todo archivo que tenga que
+   cambiar va en `permitidos`.
+2. **Dónde puede nacer un archivo.** Un ayudante nuevo también cuenta: se permiten
+   `src/lib/**` y `tests/apoyo/**`, además de las pruebas propias del bloque. No se
+   permite `tests/**`: de las pruebas viejas entran solo las ajustables del punto 3.
 3. **Pruebas viejas que chocan.** Abrir, no suponer, cada prueba de
    `comandoPrueba` que nombre un texto, una etiqueta o una cantidad que la tarea
    cambia:
 
    ```sh
-   grep -rnE '<texto o selector que cambia>' tests
+   git grep -nE '<texto o selector que cambia>' -- tests
    ```
 
    Las que casi siempre hay que ajustar:
@@ -92,10 +97,14 @@ archivo, y otros llegaron con una prueba vieja que chocaba con la tarea.
    | `tests/formulario/formulario-plantilla.spec.ts`, P5 | el título y el párrafo de contacto de la plantilla | cambian esos textos |
    | `tests/formulario/formulario-sitio.spec.ts`, S2, y `formulario.e2e.ts` | que el primer servicio se envíe sin más datos | ese servicio pide otros campos |
 
-   Cada una va en la tarea con el cambio exacto que se permite.
+   Cada una va en `permitidos` y en la tarea, con el cambio exacto que se permite.
+   Un bloque que reemplaza la portada provisional nombra todas las pruebas que la
+   miden. Para un mapa o un video, además, los archivos que pide el README de la
+   plantilla ("Permitir un mapa o un video embebido").
 4. **Los textos cumplen las reglas del build:** la descripción mide de 120 a 160
-   caracteres, el título 60 o menos y el `h1` 10 palabras o menos. Se cuentan con
-   un comando, no a ojo.
+   caracteres; el título, 60 o menos, con el servicio y, si el negocio es local, la
+   ciudad; y el `h1`, 10 palabras o menos con lo mismo. Se cuentan con un comando,
+   no a ojo. Las reglas completas están en "Reglas de SEO" del README.
 5. **Los criterios no se contradicen** entre sí ni con la tarea, y cada texto
    exacto está escrito igual en los dos.
 6. **`comandoPrueba`** trae las pruebas de quien usa lo que cambia, y termina solo.
@@ -106,11 +115,15 @@ Se copian y se adaptan. Los propios del bloque van antes.
 
 ```
 - Cn: Los textos, precios y datos son los exactos de la tarea, y salen de
-  `src/lib/`. Cómo comprobarlo: cambiar un precio y una hora en los datos,
-  compilar, ver el cambio en la página y deshacerlo.
+  `src/lib/`. Cómo comprobarlo: con una copia en `mutaciones/`, como en las
+  mutaciones de tu plantilla, cambiar un precio y una hora en los datos,
+  compilar, ver el cambio en la página y restaurar el archivo.
   No debe: haber un dato del negocio escrito en un componente.
-- Cn: A 360, 768 y 1440 px y a 844x390 no hay desborde horizontal ni texto
-  cortado o montado sobre otro. Cómo comprobarlo: medir las cajas.
+- Cn: Cada enlace de WhatsApp lleva el número del negocio y, al decodificarlo,
+  el mensaje exacto. Comprobar el primero, el segundo y el último.
+- Cn: A 320, 360, 768, 1024, 1440 y 1920 px, a 844x390 y con la letra al doble no
+  hay desborde horizontal ni texto cortado o montado sobre otro. Cómo
+  comprobarlo: un solo script que mida las cajas en todos.
 - Cn: Contraste AA en textos, enlaces y foco; donde el texto va sobre una foto,
   medido con los píxeles que tiene detrás. axe sin violaciones `serious` ni
   `critical`.
@@ -125,8 +138,8 @@ Se copian y se adaptan. Los propios del bloque van antes.
 ```
 
 Más el criterio de frontera y el del detector de `impeccable`, que están en
-`ciclo-verificado`, sección 1. En un bloque a fondo se agregan los tamaños límite
-(320, 1024 y 1920 px) y los casos propios de su lógica.
+`ciclo-verificado`, sección 1. En un bloque a fondo se agregan los casos propios
+de su lógica.
 
 ## `ciclo.json`: lo propio de un sitio
 
@@ -141,7 +154,11 @@ Más el criterio de frontera y el del detector de `impeccable`, que están en
 
 - `comandoPrueba`: `npm run check && npm test -- <pruebas de lo que cambia>
   <carpeta del verificador>`. La suite completa la corre el CI.
-- `verificador`: en `secciones`, effort `medium` si corre en Claude Code.
+- Effort `medium` en `secciones`: solo en el rol verificador que corra en Claude
+  Code (`verificador`, `respaldo.verificador` o `respaldoVerificador`, con `motor`
+  `claude`). El campo `effort` no vale con OpenCode.
+- `supervisor`: si se usa, sirve para las preguntas del implementador. Su revisión
+  previa no reemplaza la revisión del encargo.
 
 ## Trampas conocidas
 
@@ -160,4 +177,6 @@ Van en la instrucción cuando apliquen:
   estaba en la plantilla y ya la habían arreglado allá.
 - Con Docker y dos navegadores a la vez, un PC de 16 GB se queda sin memoria: una
   suite a la vez.
+- En Windows, `con-limite` no encuentra `npm` directamente: se pasa entre comillas,
+  como un solo comando (`con-limite.mjs -- "npm test"`).
 - El commit se sube solo después de leer el resultado de las pruebas.
