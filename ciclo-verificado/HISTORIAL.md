@@ -346,6 +346,11 @@ reglas de delegación y de cuotas está en
   `hooks/claude/suite-en-github.mjs` no deja fusionar sin ese verde ni
   repetirla en el PC. Por eso los turnos del ciclo llevan `CICLO_TURNO=1`.
 
+- **El tablero lo mueve un gancho** (issue #94, 23-12-2026): etiquetar, asignar
+  y mover la tarjeta al tomar una issue era una regla escrita y se olvidaba.
+  `hooks/claude/tablero.mjs` lo hace al crear la rama, y pasa la tarjeta a «En
+  revisión» al abrir el PR. Los turnos del ciclo no lo usan (`CICLO_TURNO=1`).
+
 ## Poda del 10-12-2026
 
 El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos
