@@ -6174,7 +6174,12 @@ describe('auditoria clasificada: clase, escritura, temporales y falsas alarmas',
       if (nombre === 'auditarAccesosOpencode') continue;
       const deLib = bloque(lib, nombre);
       if (nombre === 'rutaPermitida') assert.equal(deLib, rutaPermitidaEsperada, 'rutaPermitida');
-      else assert.equal(deLib, bloque(main, nombre), `${nombre} no es identico a main`);
+      else if (nombre === 'expandirLlaves') {
+        // Solo cambia la expresion, que ya no es cuadratica sin la llave de cierre.
+        const conLaVieja = deLib.replace('/\\{([^{},]*,[^{}]*)\\}/', '/\\{([^{}]*,[^{}]*)\\}/');
+        assert.equal(conLaVieja, bloque(main, nombre), `${nombre} difiere de main en algo mas`);
+        assert.notEqual(deLib, bloque(main, nombre), `${nombre} no trae la expresion nueva`);
+      } else assert.equal(deLib, bloque(main, nombre), `${nombre} no es identico a main`);
     }
   });
 
@@ -13024,6 +13029,115 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
     accesos(`if (1) ${'{ls}else'.repeat(20000)}`);
     const duracion = performance.now() - inicio;
     assert.ok(duracion < 1000, `${duracion} ms`);
+  });
+
+  const fueraAnidado = (command) => analizarTerminalesAnidadas(command, ALCANCE, 'C:/repo/proyecto').fuera;
+
+  test('B9.1 C1: las palabras que salen de las llaves se revisan', () => {
+    unicoFuera("bash -c '{cp,--target-directory=C:/otra,a.txt}'");
+    unicoFuera('bash {-c,cd}');
+    unicoFuera('{cp,--target-directory=C:/otra,a.txt}');
+    unicoFuera('{bash,-c,cd}');
+    unicoFuera('{cd,}');
+    unicoFuera('bash -c "{cd,}"');
+    unicoFuera('{git,-C..,status}');
+    unicoFuera('bash {-c,{cd,}}');
+    unicoFuera('{cp,{--target-directory=C:/otra,a.txt}}');
+    unicoFuera('{c"p",--target-directory=C:/otra,a.txt}');
+    unicoFuera('{echo,#}; {bash,-c,cd}');
+    unicoFuera('cmd //c "bash {-c,cd}"');
+  });
+
+  test('B9.1 C1: el texto armado conserva el orden y lo pegado a las llaves', () => {
+    unicoFuera('bash {,x}{-c,cd}');
+    unicoFuera('{bash,-c} c{d,}');
+    unicoFuera('{bash,-c} {c,}d');
+    unicoFuera('cd C:/bloques/b1 && bash -c "{cp,--target-directory=../proyecto/y,a}"');
+    unicoFuera('{,} cd');
+    unicoFuera('ls \\\n&& {cd,}');
+  });
+
+  test('B9.1 C1: una comilla o un escape no cierran ni abren las llaves', () => {
+    unicoFuera("{bash,-c,cd,'}'}");
+    unicoFuera('{bash,-c,cd,"}"}');
+    unicoFuera('{bash,-c,cd,"\\"}"}');
+    unicoFuera('{bash,-c,cd,"\\""}');
+    unicoFuera("{bash,-c,cd,\\'}");
+    unicoFuera("{bash,-c,cd,'\\'}");
+    unicoFuera("{bash,-c,cd,$'\\''}");
+    unicoFuera("{bash,-c,cd,$$'\\'}");
+  });
+
+  test('B9.1 C2: las llaves que no sacan un comando de fuera no se informan', () => {
+    for (const command of [
+      'bash {-c,ls}',
+      'bash {a,b}.sh',
+      'sh -n test/{a,b}.sh',
+      'mkdir -p src/{a,b}/{c,d}',
+      'cp a.{js,ts} dest/',
+      'echo {1..100}',
+      'echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}',
+      "echo '{cd,}'",
+      'echo "{cd,}"',
+      "{echo,'{cd,}'}",
+      '{echo,"a}b",cd}',
+      "{echo,'a}b',cd}",
+      'echo 1,2}{a,b}',
+      'cd sub && bash -c "cd a && ls"',
+      'echo a{b}c',
+      '{ ls; }',
+      'if true; then { ls; }; fi',
+      'git show HEAD@{1}',
+      'bash -c {}',
+      'bash -c {fd[0]} "ls"',
+      '{bash,-c,{cd}}',
+      'ls; >c{x,d}',
+      'echo $\\{cd,}',
+    ]) {
+      ningunoFuera(command);
+    }
+  });
+
+  test('B9.1 C2: un texto sin llaves no se vuelve a revisar sin sus continuaciones', () => {
+    // `echo` no abre nada: sin llaves que armar, el `..` partido no se informa.
+    assert.equal(fueraAnidado('echo .\\\n.'), false);
+    ningunoFuera('echo .\\\n.');
+  });
+
+  test('B9.1 C2: mas de 64 palabras de unas llaves se informan y ${ no expande', () => {
+    assert.equal(fueraAnidado('echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}'), false);
+    assert.equal(fueraAnidado('echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}'), true);
+    // El tope pasado dentro de una llave anidada tambien informa.
+    assert.equal(fueraAnidado('echo {x,{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}}'), true);
+    assert.equal(fueraAnidado('echo {x,y}${a,b}${a,b}${a,b}${a,b}${a,b}${a,b}'), false);
+    assert.equal(fueraAnidado('echo {x,y}$${a,b}$${a,b}$${a,b}$${a,b}$${a,b}$${a,b}'), false);
+  });
+
+  test('B9.1 C4: miles de comas sin cerrar y miles de cd entre llaves terminan rapido', () => {
+    for (const command of [
+      `bash -c {${','.repeat(20000)}`,
+      `${'{cd a}'.repeat(200)}{bash -c "ls"}`,
+      `${'{cd a}'.repeat(2000)}{bash -c "ls"}`,
+    ]) {
+      const inicio = performance.now();
+      accesos(command);
+      const duracion = performance.now() - inicio;
+      assert.ok(duracion < 1000, `${command.length} caracteres: ${duracion} ms`);
+    }
+  });
+
+  test('B9.1 C5: mas de 16 carpetas se informan', () => {
+    ningunoFuera('{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}');
+    unicoFuera('{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}{cd a}');
+  });
+
+  test('B9.1 C7: la cadena de cmd o PowerShell se arma solo en su lectura POSIX', () => {
+    unicoFuera('powershell -c "{cd,}"');
+    unicoFuera('cmd //c "{cd,}"');
+    for (const dialecto of ['cmd', 'powershell']) {
+      const [segmento] = leerSegmentos('a{b,c}', dialecto).segmentos;
+      assert.ok(segmento.palabras.every((palabra) => !palabra.llaves), dialecto);
+    }
   });
 });
 

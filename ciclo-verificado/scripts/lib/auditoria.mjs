@@ -255,7 +255,7 @@ function limpiarPalabraDeComando(texto) {
 // Expande las llaves con coma sin anidar (`{..,sub}/x`). Devuelve null cuando
 // pasaria de `limite` variantes; una llave sin coma queda literal.
 function expandirLlaves(palabra, limite) {
-  const grupo = /\{([^{}]*,[^{}]*)\}/.exec(palabra);
+  const grupo = /\{([^{},]*,[^{}]*)\}/.exec(palabra);
   if (!grupo) return [palabra];
   const alternativas = grupo[1].split(',');
   const prefijo = palabra.slice(0, grupo.index);
@@ -1308,7 +1308,8 @@ function dialectosDeCadena(dialectoHijo) {
 }
 
 // Base acumulada de un segmento: un `cd` que sale no se informa aqui (ya lo
-// informa `main`), solo no agrega base.
+// informa `main`), solo no agrega base. Null si las carpetas pasan del tope:
+// ante la duda, informa.
 function basesTrasSegmento(bases, texto, alcance) {
   const cambio = cambioDeCarpeta(texto);
   if (cambio === null || cambio.tipo !== 'carpeta') return bases;
@@ -1326,7 +1327,7 @@ function basesTrasSegmento(bases, texto, alcance) {
     const normal = normalizarParaContener(nueva);
     if (resultado.some((existente) => normalizarParaContener(existente) === normal)) continue;
     resultado.push(nueva);
-    if (resultado.length >= MAX_BASES_COMANDO) break;
+    if (resultado.length > MAX_BASES_COMANDO) return null;
   }
   return resultado;
 }
@@ -1401,6 +1402,79 @@ function cadenaConSintaxisOpaca(texto) {
   return false;
 }
 
+// Expande las llaves con coma de una palabra cruda como bash: anidadas, en orden
+// y sin tocar comillas, escapes ni `${...}`. Una secuencia (`{1..3}`) queda
+// literal. Si pasan de `limite` palabras lanza, y `analizarTerminalesAnidadas`
+// informa.
+function palabrasDeLlaves(crudo, limite) {
+  const grupos = new Map();
+  const abiertas = [];
+  let dolar = -2;
+  // El `$` que puede abrir un `$'...'`: el segundo de `$$` (el PID) no.
+  let dolarDeComilla = -2;
+  for (let i = 0; i < crudo.length; i += 1) {
+    const caracter = crudo[i];
+    if (caracter === '\\') {
+      i += 1;
+    } else if (caracter === "'" || caracter === '"') {
+      const conEscapes = caracter === '"' || dolarDeComilla === i - 1;
+      i += 1;
+      // La comilla siempre cierra (si no, el lector no lee el texto): el tope de
+      // `i` solo evita un bucle sin fin.
+      while (i < crudo.length && crudo[i] !== caracter) i += conEscapes && crudo[i] === '\\' ? 2 : 1;
+    } else if (caracter === '$') {
+      if (crudo[i + 1] === '$') i += 1;
+      else dolarDeComilla = i;
+      dolar = i;
+    } else if (caracter === '{') {
+      abiertas.push({ inicio: i, comas: [], expande: dolar !== i - 1 });
+    } else if (caracter === ',' && abiertas.length > 0) {
+      abiertas[abiertas.length - 1].comas.push(i);
+    } else if (caracter === '}' && abiertas.length > 0) {
+      const grupo = abiertas.pop();
+      if (grupo.expande && grupo.comas.length > 0) grupos.set(grupo.inicio, { comas: grupo.comas, fin: i });
+    }
+  }
+  const expandir = (desde, hasta) => {
+    let formas = [''];
+    let literal = desde;
+    for (let i = desde; i < hasta; i += 1) {
+      const grupo = grupos.get(i);
+      if (grupo === undefined) continue;
+      const alternativas = [];
+      let inicio = i + 1;
+      for (const corte of [...grupo.comas, grupo.fin]) {
+        alternativas.push(...expandir(inicio, corte));
+        if (alternativas.length * formas.length > limite) throw new RangeError('demasiadas variantes de llaves');
+        inicio = corte + 1;
+      }
+      const prefijo = crudo.slice(literal, i);
+      formas = formas.flatMap((forma) => alternativas.map((alternativa) => forma + prefijo + alternativa));
+      i = grupo.fin;
+      literal = grupo.fin + 1;
+    }
+    return formas.map((forma) => forma + crudo.slice(literal, hasta));
+  };
+  return expandir(0, crudo.length);
+}
+
+// El texto con sus expansiones de llaves ya armadas, o el mismo texto si no
+// tiene ninguna.
+function textoConLlavesArmadas(texto, segmentos) {
+  const unido = unirContinuaciones(texto);
+  let salida = '';
+  let desde = 0;
+  for (const palabra of segmentos.flatMap((segmento) => segmento.palabras)) {
+    if (!palabra.llaves || palabra.esDestinoDeRedireccion) continue;
+    const formas = palabrasDeLlaves(palabra.crudo, MAX_VARIANTES_LLAVES);
+    // Una `#` que sale de las llaves no abre un comentario.
+    const armadas = formas.map((forma) => (forma.startsWith('#') ? `\\${forma}` : forma)).join(' ');
+    salida += unido.slice(desde, palabra.inicio) + armadas;
+    desde = palabra.fin;
+  }
+  return desde === 0 ? texto : salida + unido.slice(desde);
+}
+
 // Lecturas de un texto. En POSIX son dos: la de bash, donde una llave pegada es
 // parte de la palabra, y la de `llavesCortan`, porque PowerShell abre y cierra
 // bloques con llaves pegadas (`&{bash`, `}else{`), no tiene `$'...'` y sus
@@ -1442,9 +1516,19 @@ function analizarCadenas(texto, dialecto, bases, alcance, estado, profundidad) {
   if (profundidad > MAX_PROFUNDIDAD_ANIDADA) return true;
   const clave = claveDeAnalisis(dialecto, texto, bases);
   if (estado.memo.has(clave)) return estado.memo.get(clave);
-  const fuera = lecturasDeTexto(texto, dialecto).some((leido) =>
-    analizarLectura(leido, dialecto, bases, alcance, estado, profundidad),
-  );
+  const lecturas = lecturasDeTexto(texto, dialecto);
+  const analizar = (leido) => analizarLectura(leido, dialecto, bases, alcance, estado, profundidad);
+  let fuera = lecturas.some(analizar);
+  if (!fuera) {
+    // Bash ejecuta las palabras que salen de las llaves (`{cp,a,b}` es `cp a b`).
+    // Solo la lectura POSIX marca `llaves`: otro dialecto no se arma.
+    const armado = textoConLlavesArmadas(texto, lecturas[0].segmentos);
+    if (armado !== texto) {
+      fuera =
+        bases.some((base) => comandoSaleDelRepo(armado, alcance, base)) ||
+        lecturasDeTexto(armado, dialecto).some(analizar);
+    }
+  }
   estado.memo.set(clave, fuera);
   return fuera;
 }
@@ -1511,6 +1595,7 @@ function analizarLectura(leido, dialecto, bases, alcance, estado, profundidad) {
       return true;
     }
     basesActuales = basesTrasSegmento(basesActuales, segmento.texto, alcance);
+    if (basesActuales === null) return true;
   }
   return false;
 }
@@ -1529,7 +1614,8 @@ export function analizarTerminalesAnidadas(comando, alcance, base) {
   try {
     fuera = analizarCadenas(comando, DIALECTO_POSIX, bases, alcance, estado, 0);
   } catch {
-    // Ante la duda, informa: ninguna excepcion sale del analisis anidado.
+    // Ante la duda, informa: ninguna excepcion sale del analisis anidado (la del
+    // tope de variantes de llaves tambien llega aqui).
     fuera = true;
   }
   return { fuera, candidatas: estado.candidatas, revisiones: estado.revisiones };
