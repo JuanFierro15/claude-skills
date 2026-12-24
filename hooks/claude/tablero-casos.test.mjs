@@ -66,8 +66,10 @@ test('un repo que no está en la lista, de un dueño que sí: una línea y nada 
 test('configuración dañada: avisa y no bloquea', () => {
   writeFileSync(CONFIG, '{');
   assert.match(antes('git switch -c fix/39-x', repoNuevo()).additionalContext, /no se pudo leer tablero\.json/);
-  for (const mala of [{}, { tableros: [] }, { tableros: [{ url: 'https://github.com/equipo/app', repos: ['a/b'] }] }, { tableros: [{ url: 'https://github.com/users/a/projects/1', repos: ['app'] }] }, { tableros: [{ url: 'https://github.com/users/a/projects/1' }] }]) {
-    assert.throws(() => validarConfig(mala), JSON.stringify(mala));
+  const url = 'https://github.com/users/a/projects/1';
+  for (const [mala, mensaje] of [[{}, /falta la lista «tableros»/], [{ tableros: [] }, /falta la lista «tableros»/], [{ tableros: [{ url: 'https://github.com/equipo/app', repos: ['a/b'] }] }, /«url» debe ser/],
+    [{ tableros: [{ url, repos: ['app'] }] }, /«repos» debe ser/], [{ tableros: [{ url }] }, /«repos» debe ser/], [{ tableros: [{ url, repos: ['a/b'] }, { url, repos: ['a/b', 3] }] }, /«repos» debe ser/]]) {
+    assert.throws(() => validarConfig(mala), mensaje, JSON.stringify(mala));
   }
   assert.equal(validarConfig({ tableros: [{ url: 'https://github.com/orgs/a/projects/12/views/1', repos: ['a/b'], columnas: { enProceso: 'Doing' } }] }).tableros[0].numero, 12);
 });
