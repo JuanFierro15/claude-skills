@@ -157,14 +157,22 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
 ## Límites
 
 - Es un seguro contra olvidos, no una barrera: una fusión escrita de una forma
-  rara (dentro de un script, con un alias), desde la web de GitHub o fuera de
-  Claude Code no la ve.
-- Puede rechazar de más un texto que tenga la orden de fusión al inicio de una
-  línea o después de un separador, por ejemplo dentro de un heredoc.
+  rara (dentro de un script, con un alias, con `eval` o `bash -xc`), desde la
+  web de GitHub o fuera de Claude Code no la ve.
+- No revisa el texto que en Bash se guarda con `cat > archivo.md <<'EOF'` (o
+  `>>`, `.txt`, `<<"EOF"`), porque ahí la terminal no ejecuta nada. Sí puede
+  rechazar de más otros textos con la orden al inicio de una línea o después de
+  un separador o una comilla invertida: un argumento,
+  `git commit -m "$(cat <<'EOF' ...)"` o un heredoc hacia otro tipo de archivo.
+  La salida es guardarlo antes en un `.md` y pasarlo con `-F` o `--body-file`.
+  Tampoco ve una fusión guardada en un `.md` o `.txt` que después se ejecute.
 - Reconoce como suite las órdenes de prueba escritas en el flujo: `npm test`,
   `npm run test...`, `pytest`, `node --test`, y `playwright test`, `vitest` y
   `jest`, con `npx` o sin él. También la que corre el script `test` de
   `package.json`. Otras (`yarn test`, `make test`) no las reconoce.
+- Puede no reconocer la suite de un `bash -c "npm test"` si antes hay un texto
+  que parece otro envoltorio con la comilla abierta, como `echo ' -c "'`:
+  empareja mal las comillas. La fusión sí la ve.
 - Si en un comando hay un `cd` que no va al principio, o con una variable, la
   regla de la suite mira la carpeta de la sesión.
 - Los agentes del ciclo verificado llevan `CICLO_TURNO=1` y pueden correr sus
