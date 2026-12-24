@@ -13,7 +13,7 @@ test('una carpeta que no existe, o que no es un repositorio: no frena, no toca n
   mkdirSync(vacia);
   for (const c of [`cd "${join(RAIZ, 'no-existe')}" && git switch -c fix/39-x`, `cd "${vacia}" && git switch -c fix/39-x`, `git clone x "${join(RAIZ, 'clon')}" && cd "${join(RAIZ, 'clon')}" && git switch -c fix/39-x`]) {
     assert.equal(antes(c, repoNuevo()), null, c);
-    assert.match(despues(c, repoNuevo()).additionalContext, /No se supo en qué carpeta se creó fix\/39-x: no se tocó nada/, c);
+    assert.match(despues(c, repoNuevo()).additionalContext, /No se supo en qué carpeta se crea fix\/39-x: no se revisó ni se tocó nada/, c);
   }
   assert.deepEqual([llamadas(), estado().issues[39].etiquetas], [[], []]);
 });
@@ -48,11 +48,23 @@ test('carpeta que no se puede leer en el comando: no toca la issue de la sesión
   git(repo, 'switch', '-c', 'fix/39-x');
   for (const [c, rama] of [['cd "$d" && git switch -c fix/39-x', 'fix/39-x'], ['cd "$d" && git switch -c "$n"', 'la rama'], ['pushd ../otro; git switch -c fix/39-x; popd', 'fix/39-x']]) {
     assert.equal(antes(c, repo), null);
-    assert.ok(despues(c, repo).additionalContext.includes(`No se supo en qué carpeta se creó ${rama}:`), c);
+    assert.ok(despues(c, repo).additionalContext.includes(`No se supo en qué carpeta se crea ${rama}:`), c);
   }
   assert.equal(antes('cd "$d" && git switch -c chore/x', repo), null);
   assert.equal(despues('', repo), null, 'sin número no hay nada que hacer');
   assert.deepEqual([llamadas(), estado().issues[39]], [[], issue(39)]);
+});
+
+test('PowerShell: no frena, no llama a GitHub y recuerda hacerlo a mano', () => {
+  ponerEstado({ issues: { 39: issue(39, { asignados: ['ana'] }) } });
+  const ps = { tool_name: 'PowerShell' }, repo = repoNuevo();
+  const correrPs = (c, salida = '') => { assert.equal(antes(c, repo, ps), null, c); return despues(c, repo, salida, ps)?.additionalContext ?? null; };
+  assert.match(correrPs('git switch -c fix/39-x'), /en PowerShell no se actualiza solo\. Si fix\/39-x es de una issue/);
+  assert.match(correrPs('$u = gh issue create -t a', 'https://github.com/Equipo/app/issues/39\n'), /a mano la tarjeta de la issue nueva/);
+  assert.match(correrPs('gh pr create --fill', 'https://github.com/Equipo/app/pull/5\n'), /a mano la tarjeta de la issue que cierra el PR/);
+  assert.equal(correrPs('gh pr create --fill', 'https://github.com/otros/app/pull/5\n'), null);
+  assert.equal(correrPs('git switch -c chore/x'), null);
+  assert.deepEqual([llamadas(), notas()], [[], []]);
 });
 
 test('sin configuración, en otro repositorio o sin remoto, silencio', () => {

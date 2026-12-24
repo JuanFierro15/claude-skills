@@ -272,14 +272,14 @@ en una línea que no la tocó.
 - Si el nombre de la rama no se puede leer en el comando (viene de otra orden),
   no la detiene: la revisa después de creada, y solo con `git switch` y `git
   checkout`.
-- Si no sabe con certeza en qué carpeta se crea la rama, no frena el comando ni
-  toca nada, y avisa en una línea para hacerlo a mano. Pasa con una carpeta que
-  no existe todavía (`git clone` en el mismo comando) o que no es un
-  repositorio, con `pushd`, `popd`, `cd -` y `cd "$x"`, y con un `cd` que pudo no
-  correr (`cd a || cd b`, dentro de un `if`).
-- En PowerShell es más estricto: solo confía en la carpeta si lo que va antes de
-  crear la rama son órdenes de git, un `cd` o `Set-Location` a una ruta escrita, o
-  una variable con un valor escrito.
+- **En PowerShell solo recuerda** hacerlo a mano: no frena nada ni toca GitHub.
+- Si no sabe con certeza en qué carpeta se crea la rama, tampoco frena ni toca
+  nada, y lo avisa en una línea. Le pasa con una carpeta que no existe todavía
+  (`git clone` en el mismo comando) o que no es un repositorio, con `pushd`,
+  `popd`, `cd -` y `cd "$x"`, dentro de un bucle, y con un `cd` que pudo no correr
+  (`cd a || cd b`) o que va después de un `if`, un bucle, un grupo `{ }` o una
+  función. Un `cd <ruta>` al principio, `git -C <ruta>` y `( cd <ruta> && ... )`
+  siempre funcionan.
 - Una fecha de día y mes que sube (`chore/11-12-x`) se lee como dos issues. Una
   rama como `fix/404-pagina` se lee como la issue 404; si no existe o está
   cerrada, no se toca nada. Con `fix/issue-<n>-...` no hay duda.

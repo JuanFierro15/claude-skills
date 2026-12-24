@@ -11,7 +11,7 @@ const CORTE = /[\s;&|()<>]/;
 const PROFUNDIDAD_MAXIMA = 20;
 
 // Devuelve una lista plana: { palabras, previo, sigue } por cada orden, con el
-// operador que tiene a cada lado, y { abre } o { cierra } alrededor de lo que corre
+// operador que tiene a cada lado, y { abre, previo } o { cierra } alrededor de lo que corre
 // en su propia subshell (con `sustitucion` si es un `$(...)`). Una palabra es una lista de
 // partes: { texto }, { variable } o { desconocida }, que con `de` guarda la orden
 // de un `$(...)`.
@@ -31,8 +31,8 @@ export function separar(texto, ps = false) {
       }
     }
   }
-  function subshell(cierre, nivel, sustitucion = true) {
-    salida.push({ abre: true, sustitucion });
+  function subshell(cierre, nivel, previo = null) {
+    salida.push({ abre: true, previo, sustitucion: previo === null });
     leer(cierre, nivel + 1);
     salida.push({ cierra: true });
   }
@@ -149,7 +149,7 @@ export function separar(texto, ps = false) {
         const operador = texto[i + 1] === c && c !== ';' ? c + c : c;
         terminar(operador);
         i += operador.length;
-      } else if (ps && (c === '{' || c === '}')) { terminar(); previo = c; i++; }
+      } else if (ps && (c === '{' || c === '}')) { terminar(); i++; }
       else if (ps && c === '(' && palabras.length) { i++; subshell(')', nivel); palabras.push([{ desconocida: true }]); }
       else if (c === '(') {
         // `lista=(a b)` es un arreglo, no una subshell con la orden `a b`.
@@ -158,7 +158,7 @@ export function separar(texto, ps = false) {
         // `f()` define una función: sin la orden `f` delante, queda la subshell vacía.
         if (!esArreglo) { if (texto[i + 1] === ')') palabras = []; terminar(); }
         i++;
-        subshell(')', nivel, false);
+        subshell(')', nivel, previo);
         huboAlgo = true;
         if (esArreglo) salida.length = marca;
       } else if (c === ')') { terminar(); i++; }
@@ -176,10 +176,12 @@ export function separar(texto, ps = false) {
 }
 
 const RESERVADAS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', 'fi', 'done', 'esac', '!', '{', '}', 'time', 'command', 'builtin', 'exec', 'nohup', 'sudo', 'env', 'export']);
-const ABREN_CONTROL = new Set(['if', 'while', 'until', 'for', 'select', 'case']);
-const CIERRAN_CONTROL = new Set(['fi', 'done', 'esac']);
+// Con cualquiera de estas, un `cd` que venga después pudo no correr, correr varias
+// veces o quedar en otra subshell.
+const COMPUESTAS = new Set(['if', 'while', 'until', 'for', 'select', 'case', 'function', 'coproc', '{']);
+const BUCLES = new Set(['while', 'until', 'for', 'select']);
 // Dejan variables con un valor que no está en el comando.
-const CAMBIAN_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'local', 'declare', 'typeset', 'readonly', 'unset', 'for', 'select']);
+const CAMBIAN_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'local', 'declare', 'typeset', 'readonly', 'unset', 'for', 'select', 'let', 'getopts', 'printf']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
 
 const esCarpetaReal = (ruta) => { try { return statSync(ruta).isDirectory(); } catch { return false; } };
@@ -272,18 +274,19 @@ function accionDeGh(args, carpeta) {
 
 // Lista de { tipo, ... }: 'rama' (crea una), 'cambio' (pasa a otra), 'issue' y 'pr'.
 //
-// `carpeta` es null si no se sabe con certeza en cuál corre la orden. En Bash
-// solo la cambian unas pocas órdenes, y cualquiera que no sea un `cd` seguro a una
-// carpeta que existe la deja en null. En PowerShell es al revés: se confía solo si
-// todo lo anterior es git, un `cd` a una ruta escrita o una variable con un valor.
+// `carpeta` es null si no se sabe con certeza en cuál corre la orden, y ante la
+// duda es null. Un `cd` solo vale si va a una carpeta que existe, escrita en el
+// comando, y antes no hubo ninguna orden compuesta (`if`, un bucle, `{ }`, una
+// función). En PowerShell siempre es null: no se interpreta.
 export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal } = {}) {
   const acciones = [];
   const hogar = homedir();
-  const variablesBase = { HOME: hogar, USERPROFILE: hogar, 'env:USERPROFILE': hogar, 'env:HOME': hogar };
+  const variablesBase = { HOME: hogar, USERPROFILE: hogar };
   const irA = (base, ruta) => { const r = carpetaNueva(base, ruta); return r !== null && esCarpeta(r) ? r : null; };
   // `segura`: en su cadena de `&&` solo hay órdenes que no fallan. `condicional`: el
-  // último `cd` pudo no correr, y solo vale hasta que la cadena termine.
-  const nuevo = ({ carpeta, variables }) => ({ carpeta, variables: { ...variables }, control: 0, llaves: [], segura: true, condicional: false });
+  // último `cd` pudo no correr, y solo vale hasta que la cadena termine. `inicio`: la
+  // carpeta y las variables al empezar la cadena, a las que se vuelve si acaba en `&`.
+  const nuevo = ({ carpeta, variables, bucles = 0 }) => ({ carpeta: bucles > 0 ? null : carpeta, variables: { ...variables }, compuesta: false, bucles: 0, segura: true, condicional: false, inicio: null });
 
   function recorrer(texto, esPs, inicial, nivel) {
     let ambito = inicial;
@@ -297,34 +300,40 @@ export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal }
       }
       return t;
     };
+    const empezarCadena = (previo) => {
+      if (previo === '&&') return;
+      if (previo === '&' && ambito.inicio) Object.assign(ambito, ambito.inicio);
+      else if (ambito.condicional) ambito.carpeta = null;
+      ambito.condicional = false;
+      ambito.segura = previo !== '||';
+      if (previo !== '||' && previo !== '|') ambito.inicio = { carpeta: ambito.carpeta, variables: { ...ambito.variables } };
+    };
+    const perder = () => { ambito.carpeta = null; ambito.compuesta = true; };
+    // El `)` de `case x in a)` se lee como el cierre de una subshell, así que desde ahí
+    // no se sabe en cuál está cada orden.
+    const hayCase = () => { for (const a of [ambito, ...pila]) Object.assign(a, { carpeta: null, compuesta: true, inicio: null }); };
     const ordenes = separar(texto, esPs);
     for (const [indice, orden] of ordenes.entries()) {
       if (orden.abre) {
-        // Una función puede correr después, y en otra carpeta.
-        if (!esPs && !orden.sustitucion && ordenes[indice + 1]?.cierra) ambito.carpeta = null;
+        if (!orden.sustitucion) empezarCadena(orden.previo);
+        // `f()`: una función puede correr después, y en otra carpeta.
+        if (!orden.sustitucion && ordenes[indice + 1]?.cierra) perder();
         pila.push(ambito);
         ambito = nuevo(ambito);
         ambito.sustitucion = orden.sustitucion;
         continue;
       }
       if (orden.cierra) {
-        const dentro = ambito;
+        const { sustitucion } = ambito;
         ambito = pila.pop();
-        if (!dentro.sustitucion) ambito.segura = false;
-        // En PowerShell, los paréntesis no abren otra terminal.
-        if (esPs && dentro.carpeta !== ambito.carpeta) ambito.carpeta = null;
+        if (!sustitucion) ambito.segura = false;
         continue;
       }
       const { previo, sigue } = orden;
-      if (previo !== '&&') {
-        if (ambito.condicional) ambito.carpeta = null;
-        ambito.condicional = false;
-        ambito.segura = previo !== '||';
-      }
-      if (previo === '{' || previo === '}') ambito.carpeta = null;
+      empezarCadena(previo);
 
       const palabras = [...orden.palabras], asignadas = [];
-      // `$x = 'valor'`, `[tipo]$x = 'valor'` o `$x = orden`, con espacios o sin ellos.
+      // PowerShell: `$x = 'valor'`, `[tipo]$x = 'valor'` o `$x = orden`.
       const v = esPs ? palabras[0].findIndex((p) => p.variable) : -1;
       if (v === 0 || (v > 0 && /^\[[\w.]+\]$/.test(palabras[0].slice(0, v).map((p) => p.texto).join('')))) {
         const { variable } = palabras[0][v], pegado = palabras[0].slice(v + 1);
@@ -332,68 +341,69 @@ export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal }
         if (resto[0]?.[0].texto === '=') {
           resto[0] = resto[0].slice(1);
           if (!resto[0].length) resto.shift();
-          // Una sola palabra sin comillas es una orden, salvo un número u otra variable.
-          const esValor = resto.length === 1 && (resto[0][0].citada || resto[0][0].variable || /^\d$/.test(resto[0][0].texto));
+          // Una palabra sin comillas es una orden.
+          const esValor = resto.length === 1 && resto[0][0].citada;
           ambito.variables[variable] = esValor ? valor(resto[0]) : null;
-          if (esValor && ambito.variables[variable] !== null) continue;
-          if (esValor || !resto.length) { ambito.carpeta = null; continue; }
+          if (esValor || !resto.length) continue;
           palabras.splice(0, palabras.length, ...resto);
         }
       }
       while (palabras.length) {
-        const cruda = palabras[0], m = /^([A-Za-z_]\w*)=/.exec(cruda.map((p) => p.texto ?? '\0').join(''));
+        const cruda = palabras[0], m = /^([A-Za-z_]\w*)(\+|\[[^\]]*\])?=/.exec(cruda.map((p) => p.texto ?? '\0').join(''));
         const t = valor(cruda);
         if (m) {
-          asignadas.push([m[1], t === null ? null : t.slice(m[0].length)]);
+          asignadas.push([m[1], t === null || m[2] ? null : t.slice(m[0].length)]);
           palabras.shift();
         } else if (t !== null && RESERVADAS.has(t)) {
-          if (t === '{') { ambito.llaves.push(/^[&|]{2}$/.test(previo)); if (ambito.llaves.at(-1)) ambito.control++; }
-          else if (t === '}') { if (ambito.llaves.pop()) ambito.control--; }
-          else if (ABREN_CONTROL.has(t)) ambito.control++;
-          else if (CIERRAN_CONTROL.has(t)) ambito.control--;
+          if (COMPUESTAS.has(t)) ambito.compuesta = true;
+          if (t === 'case') hayCase();
+          if (BUCLES.has(t)) ambito.bucles++;
+          else if (t === 'done') ambito.bucles--;
           palabras.shift();
         } else if (t === 'timeout') palabras.splice(0, 2);
         else break;
       }
-      const seguro = ambito.segura && ambito.control <= 0;
       if (!palabras.length) {
-        for (const [n, t] of asignadas) { ambito.variables[n] = seguro ? t : null; if (t === null) ambito.segura = false; }
+        for (const [n, t] of asignadas) { ambito.variables[n] = ambito.segura && !ambito.compuesta ? t : null; if (t === null) ambito.segura = false; }
         continue;
       }
       const args = palabras.map(valor), nombre = String(args.shift() ?? '').replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
-      if (ABREN_CONTROL.has(nombre)) ambito.control++;
-      if (CAMBIAN_VARIABLES.has(nombre)) for (const a of args) ambito.variables[(a ?? '').split('=')[0]] = null;
+      if (COMPUESTAS.has(nombre)) ambito.compuesta = true;
+      if (nombre === 'case') hayCase();
+      if (BUCLES.has(nombre)) ambito.bucles++;
+      if (CAMBIAN_VARIABLES.has(nombre)) for (const a of args) ambito.variables[/^\w*/.exec(a ?? '')[0]] = null;
 
-      if (nombre === 'cd' || nombre === 'chdir' || (esPs && (nombre === 'set-location' || nombre === 'sl'))) {
-        const opciones = esPs ? /^-(?:Literal)?Path$/i : /^(?:-[LP]|--)$/;
-        const destinos = args.filter((a) => a === null || !opciones.test(a)), cruda = palabras.at(-1);
+      if (nombre === 'cd' || nombre === 'chdir') {
+        const destinos = args.filter((a) => a === null || !/^(?:-[LP]|--)$/.test(a)), cruda = palabras.at(-1);
         // La raíz del mismo repositorio: para saber cuál es, da igual la subcarpeta.
         const aLaRaiz = destinos.length === 1 && cruda.length <= 2 && cruda.at(-1).de?.trim() === 'git rev-parse --show-toplevel';
         let destino = null;
         if (aLaRaiz) destino = ambito.carpeta;
-        else if (!destinos.length) destino = esPs ? null : irA(null, hogar);
+        else if (!destinos.length) destino = irA(null, hogar);
         // `cd -` y un `~` entre comillas no son una ruta que se pueda leer.
         else if (destinos.length === 1 && destinos[0] && !destinos[0].startsWith('-') && !(cruda[0].citada && destinos[0].startsWith('~'))) destino = irA(ambito.carpeta, destinos[0]);
-        const corre = previo !== '||' && previo !== '|' && sigue !== '|' && sigue !== '&' && ambito.control <= 0;
+        const corre = previo !== '||' && previo !== '|' && sigue !== '|' && !ambito.compuesta;
         ambito.carpeta = corre ? destino : null;
         if (!ambito.segura) ambito.condicional = true;
         continue;
       }
       ambito.segura = false;
+      const carpeta = esPs || ambito.bucles > 0 ? null : ambito.carpeta;
       if (nombre === 'git') {
-        const conOtroGit = asignadas.some(([n]) => n.startsWith('GIT_')) || Object.keys(ambito.variables).some((n) => /^(?:env:)?GIT_(?:DIR|WORK_TREE)$/.test(n));
-        const a = accionDeGit(args, conOtroGit ? null : ambito.carpeta, irA);
+        const conOtroGit = esPs || asignadas.some(([n]) => n.startsWith('GIT_')) || 'GIT_DIR' in ambito.variables || 'GIT_WORK_TREE' in ambito.variables;
+        const a = accionDeGit(args, conOtroGit ? null : carpeta, conOtroGit ? () => null : irA);
         if (a) acciones.push(a);
         continue;
       }
-      if (nombre === 'gh') { const a = accionDeGh(args, ambito.carpeta); if (a) acciones.push(a); }
+      if (nombre === 'gh') { const a = accionDeGh(args, carpeta); if (a) acciones.push(a); }
       else if (nivel < 3) {
         const enPs = nombre === 'powershell' || nombre === 'pwsh';
         const c = SHELLS.has(nombre) ? args.findIndex((a) => /^-[a-z]*c$/.test(a ?? '')) : enPs ? args.findIndex((a) => /^-c(?:ommand)?$/i.test(a ?? '')) : -1;
         if (c >= 0 && typeof args[c + 1] === 'string') recorrer(args[c + 1], enPs, nuevo(ambito), nivel + 1);
         else if (nombre === 'eval' && !args.includes(null)) recorrer(args.join(' '), esPs, nuevo(ambito), nivel + 1);
       }
-      if (esPs || ['pushd', 'popd', 'source', '.', 'eval', 'alias'].includes(nombre)) ambito.carpeta = null;
+      // Estas cambian de carpeta, o pueden hacerlo. Sin nombre, la orden sale de una variable.
+      if (['', 'pushd', 'popd', 'source', '.', 'eval', 'alias', 'function'].includes(nombre)) perder();
     }
   }
   recorrer(comando, ps, nuevo({ carpeta: typeof cwd === 'string' && cwd ? cwd : null, variables: variablesBase }), 0);

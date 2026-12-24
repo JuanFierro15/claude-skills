@@ -133,6 +133,14 @@ function ramaVieja(repo, rama) {
   writeFileSync(historial, readFileSync(historial, 'utf8').replace(/> \d+ /, `> ${Math.floor(Date.now() / 1000) - 86400} `));
 }
 
+test('restaurar un archivo antes de crear la rama no cuenta como cambio de rama', () => {
+  const repo = repoNuevo(), c = 'git checkout . && git switch -c feat/bloque-a';
+  git(repo, 'switch', '-c', 'feat/39-x');
+  antes(c, repo);
+  git(repo, 'switch', '-c', 'feat/bloque-a');
+  assert.equal(despues(c, repo), null);
+});
+
 test('borrar la rama y crearla otra vez toma la issue', () => {
   const repo = repoNuevo(), c = 'git branch -D fix/39-x; git switch -c fix/39-x';
   ramaVieja(repo, 'fix/39-x');

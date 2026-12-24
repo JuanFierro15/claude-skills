@@ -104,18 +104,26 @@ test('sin certeza de la carpeta, no se dice ninguna', () => {
   const g = 'git switch -c fix/39-x', sub = join(BASE, 'sub');
   for (const c of [`pushd sub; ${g}`, `pushd sub && popd && ${g}`, `popd; ${g}`, `cd -; ${g}`, `cd "$VAR"; ${g}`, `cd "$(ls)" && ${g}`, `cd falta && ${g}`, `cd falta; ${g}`,
     'git -C falta switch -c fix/39-x', 'git -C "$X" switch -c fix/39-x', 'git --git-dir=x/.git switch -c fix/39-x', 'git --git-dir x/.git switch -c fix/39-x', 'GIT_DIR=x git switch -c fix/39-x', `export GIT_DIR=x; ${g}`,
-    `cd x || cd y; ${g}`, `ls x || cd y; ${g}`, `test -d x && cd x; ${g}`, `ls && cd x || ${g}`, `cd x | cat; ${g}`, `cd x & ${g}`,
+    `cd x || cd y; ${g}`, `ls x || cd y; ${g}`, `test -d x && cd x; ${g}`, `ls && cd x || ${g}`, `cd x | cat; ${g}`,
     `if test -d x; then cd x; fi; ${g}`, `for d in a b; do cd "$d"; ${g}; done`, `while read d; do cd $d; ${g}; done`, `case $a in b) cd x;; esac; ${g}`,
     `ls || { echo; cd x; }; ${g}`, `f() { cd x; }; f; ${g}`, `source a.sh; ${g}`, `. a.sh && ${g}`, `eval "cd x"; ${g}`, `eval "$X"; ${g}`,
     `d=a; test -d b && d=b; cd $d; ${g}`, `d=a; read d; cd $d; ${g}`, `cd "~/x" && ${g}`, `cd a b; ${g}`]) assert.equal(carpeta(c), null, c);
   for (const [c, esperada] of [[`(cd sub; ls); ${g}`, BASE], [`(cd sub; ${g})`, sub], [`(cd "$VAR"; ls); ${g}`, BASE], [`x=$(cd sub && pwd); ${g}`, BASE], [`cd sub || exit 1; ${g}`, sub], [`cd sub || { echo no; exit 1; }; ${g}`, sub],
     [`cd sub && git fetch && ${g}`, sub], [`cd sub && git switch fix/39-x || ${g}`, sub], [`test -d sub && cd sub && ${g}`, sub], [`cd sub &&\n${g}`, sub], [`cd sub >/dev/null; npm ci; ${g}`, sub],
-    [`if ls; then ls; fi; cd sub; ${g}`, sub], [`{ cd sub; ${g}; }`, sub], [`cd -P sub; ${g}`, sub], [`npm ci && ${g}`, BASE], [`command cd sub; ${g}`, sub]]) assert.equal(carpeta(c), esperada, c);
+    [`if ls; then ls; fi; ${g}`, BASE], [`cd -P sub; ${g}`, sub], [`npm ci && ${g}`, BASE], [`command cd sub; ${g}`, sub]]) assert.equal(carpeta(c), esperada, c);
 
-  const ps = { ps: true };
-  for (const c of [`Push-Location sub; ${g}; Pop-Location`, `Set-Location (Join-Path $r app); ${g}`, `cd (git rev-parse --show-toplevel); ${g}`, `Set-Location $r; ${g}`, `Set-Location falta; ${g}`, `cd -; ${g}`, `cd; ${g}`,
-    `(cd sub); ${g}`, `if ($a) { cd sub }; ${g}`, `if ($a) { ${g} }`, `& { cd sub }; ${g}`, `. ./a.ps1; ${g}`, `Write-Host a; ${g}`, `Set-Location -PassThru sub; ${g}`, `$d = Get-Location; ${g}`, `$d=(cd sub); ${g}`, `$env:GIT_DIR = 'x'; ${g}`, `cd x || cd y; ${g}`]) assert.equal(carpeta(c, ps), null, c);
-  for (const [c, esperada] of [[g, BASE], [`git fetch; ${g}`, BASE], [`$n = 'a'; git pull && ${g}`, BASE], [`Set-Location sub; ${g}`, sub], [`Set-Location -LiteralPath 'sub'; ${g}`, sub], [`$d = 'sub'; cd $d; ${g}`, sub], [`$o = ${g}`, BASE]]) assert.equal(carpeta(c, ps), esperada, c);
+  // Rutas absolutas: un `cd` así no se puede recuperar después de perder la certeza.
+  const otra = resolve('/otra').replaceAll('\\', '/'), ir = `cd "${otra}"`;
+  for (const c of [`${ir} && npm start & ${g}`, `${ir} & ${g}`, `ls; ${ir} && ls | cat & ${g}`]) assert.equal(carpeta(c), BASE, c);
+  assert.equal(carpeta(`cd sub; (ls) & ${g}`), sub);
+  assert.equal(carpeta(`d=sub; d=falta & cd $d; ${g}`), sub);
+  for (const c of [`{ ${ir}; ls; } | tee log; ${g}`, `{ ${ir}; } & ${g}`, `f() { ${ir}; }; ${g}`, `function f { ls; ${ir}; }; ${g}`, `f() { ${g}; }; ${ir}; f`, `if ls; then ${ir}; fi; ${g}`, `for d in a; do ${ir}; done; ${g}`,
+    `for d in a b; do ${g}; cd ..; done`, `while ls; do ${g}; ${ir}; done`, `pushd x; ${ir}; ${g}`, `x=$(case a in a) ls;; esac; ${g})`, `(case a in a) ${ir};; esac; ${g})`, `x=$(ls; case a in b) ls;; esac); ${ir}; ${g}`, `$orden ${otra}; ${g}`, `ls || { ${ir}; }; ${g}`, `d=sub; d+=x; cd $d; ${g}`, `d=sub; printf -v d x; cd $d; ${g}`]) assert.equal(carpeta(c), null, c);
+  assert.equal(carpeta(`for d in a b; do ls; done; ${g}`), BASE);
+
+  // En PowerShell nunca se dice una carpeta.
+  for (const c of [g, `Set-Location sub; ${g}`, `cd "${otra}"; ${g}`, `git -C "${otra}" switch -c fix/39-x`, `function ir {${ir}; git fetch}; ${g}`]) assert.equal(carpeta(c, { ps: true }), null, c);
+  assert.equal(carpeta(`powershell -Command "${g}"`), null);
 });
 
 test('cambiar de rama, de la que sale la siguiente', () => {
@@ -146,7 +154,6 @@ test('PowerShell', () => {
   assert.deepEqual(ramas('<#\ngit switch -c fix/39-x\n#>\nGet-ChildItem', ps), []);
   assert.deepEqual(ramas('<# a #> git switch -c fix/39-x', ps), ['fix/39-x']);
   assert.deepEqual(ramas("$b=@'\nit's;\ngit switch -c fix/1-a\n'@\ngit switch -c fix/39-x", ps), ['fix/39-x']);
-  assert.equal(analizar('Set-Location sub; git switch -c fix/39-x', BASE, ps)[0].carpeta, join(BASE, 'sub'));
   assert.deepEqual(ramas('powershell -NoProfile -Command "git switch -c fix/39-x"'), ['fix/39-x']);
 });
 

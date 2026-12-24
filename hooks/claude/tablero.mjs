@@ -249,7 +249,8 @@ function antes(entrada, medio) {
 
   const porRepo = new Map(), utiles = [], enCarpeta = new Map();
   for (const a of acciones) {
-    if (a.tipo === 'cambio') { enCarpeta.set(a.carpeta, a.rama); continue; }
+    // `git checkout <archivo>` se escribe igual que un cambio de rama.
+    if (a.tipo === 'cambio') { if (a.rama === null || existeRama(a.carpeta, a.rama)) enCarpeta.set(a.carpeta, a.rama); continue; }
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
       if (!repo || tableroDe(config, repo)) utiles.push(a);
@@ -280,7 +281,7 @@ function antes(entrada, medio) {
     const ajenas = [...c.issues].filter(([, i]) => i?.state === 'OPEN').map(([n, i]) => [n, otraPersona(i, c.yo.login, config.etiqueta)]).filter(([, otra]) => otra);
     if (ajenas.length) return { bloqueo: `No se corrió el comando: ${ajenas.map(([n, otra]) => `la issue #${n} la tiene ${otra}`).join('; ')}. ${QUE_HACER}` };
   }
-  try { guardarNota(env, entrada.tool_use_id, { inicio: Date.now(), acciones: utiles }); }
+  try { guardarNota(env, entrada.tool_use_id, { inicio: Date.now(), acciones: utiles, ps: entrada.tool_name === 'PowerShell' }); }
   catch (error) { avisos.push(`Tablero: no se va a actualizar con este comando (${enUnaLinea(error.message)}). Hazlo a mano.`); }
   return avisos.length ? { aviso: avisos.join('\n') } : null;
 }
@@ -310,7 +311,7 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
   for (const a of acciones) {
     const { carpeta } = a;
     if (carpeta === null) {
-      lineas.push(`No se supo en qué carpeta se creó ${a.rama ?? 'la rama'}: no se tocó nada. Si es de una issue del tablero, pon a mano la etiqueta, la asignación y la tarjeta.`);
+      lineas.push(`No se supo en qué carpeta se crea ${a.rama ?? 'la rama'}: no se revisó ni se tocó nada. Si es de una issue del tablero, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
       continue;
     }
     const repo = repoEn(carpeta), rama = a.rama ?? (a.actual ? ramaActual(carpeta) : null);
@@ -389,14 +390,28 @@ function despuesDePr(texto, config, consultar) {
   return { lineas, fallas };
 }
 
+// En PowerShell el gancho solo recuerda: no se interpreta el comando.
+function recordar(acciones, texto, config, fallido) {
+  const lineas = [];
+  const nombres = acciones.filter((a) => a.tipo === 'rama').map((a) => a.rama ?? 'la rama');
+  if (nombres.length) lineas.push(`Si ${nombres.join(', ')} es de una issue del tablero, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
+  for (const [tipo, ruta, que] of [['issue', 'issues', 'la issue nueva'], ['pr', 'pull', 'la issue que cierra el PR']]) {
+    if (!acciones.some((a) => a.tipo === tipo)) continue;
+    const repos = [...enlaces(texto, ruta).keys()];
+    if (repos.length ? repos.some((r) => tableroDe(config, r)) : !fallido) lineas.push(`Pon a mano la tarjeta de ${que}.`);
+  }
+  return lineas.length ? { aviso: `Tablero: en PowerShell no se actualiza solo. ${lineas.join(' ')}` } : null;
+}
+
 function despues(entrada, medio) {
   const { env } = medio;
   const nota = sacarNota(env, entrada.tool_use_id);
   if (!nota) return null;
   const config = leerConfig(env);
   if (!config || config.error) return null;
-  const consultar = crearConsulta(medio, LIMITE_DESPUES_MS), texto = salidaDelComando(entrada);
-  const fallido = entrada.hook_event_name === 'PostToolUseFailure';
+  const texto = salidaDelComando(entrada), fallido = entrada.hook_event_name === 'PostToolUseFailure';
+  if (nota.ps) return recordar(nota.acciones, texto, config, fallido);
+  const consultar = crearConsulta(medio, LIMITE_DESPUES_MS);
   const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), nota.inicio, config, consultar)];
   // Si el comando falló y no hay enlace, lo normal es que no se haya creado nada.
   if (nota.acciones.some((a) => a.tipo === 'issue') && !(fallido && !enlaces(texto, 'issues').size)) partes.push(despuesDeIssues(texto, config, consultar));
