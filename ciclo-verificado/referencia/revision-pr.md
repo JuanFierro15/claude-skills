@@ -111,8 +111,9 @@ pierde lo gastado, así que antes de lanzar debe quedar al menos:
 | Carbon `high`, re-revisión | 25 % | 4 % |
 
 Neon se lanza mientras quede algo de la semanal (decisión de Juan): gasta muy
-poco, y lo que sobra se pierde al renovarse. Si se corta por falta de cupo, el
-PR espera a que se renueve, y se repite. Los demás mínimos son para Carbon.
+poco, y lo que sobra se pierde al renovarse. Si se corta por falta de cupo,
+cuenta como sin cuota y se vuelve a la sección 1. Los demás mínimos semanales
+son para Carbon.
 
 ## 3. El encargo
 
