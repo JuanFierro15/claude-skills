@@ -242,27 +242,32 @@ function antes(entrada, medio) {
   const comando = entrada.tool_input?.command;
   if (typeof comando !== 'string' || !interesa(comando)) return null;
   const acciones = analizar(comando, entrada.cwd, { ps: entrada.tool_name === 'PowerShell' });
-  if (!acciones.length) return null;
+  if (!acciones.some((a) => a.tipo !== 'cambio')) return null;
   const config = leerConfig(env);
   if (!config) return null;
   if (config.error) return { aviso: `Tablero: ${config.error}. No se actualiza nada.` };
 
   const porRepo = new Map(), utiles = [], enCarpeta = new Map();
   for (const a of acciones) {
+    if (a.tipo === 'cambio') { enCarpeta.set(a.carpeta, a.rama); continue; }
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
       if (!repo || tableroDe(config, repo)) utiles.push(a);
       continue;
     }
-    // Una carpeta que todavía no existe (`git clone` antes) se mira después.
     const repo = repoEn(a.carpeta);
-    if (!repo && a.carpeta && existsSync(join(a.carpeta, '.git'))) continue;
-    if (repo && !tableroDe(config, repo) && !duenoConocido(config, repo)) continue;
+    if (!repo) {
+      // Sin certeza de la carpeta no se frena ni se toca nada: solo se avisa después.
+      const sinRepo = a.carpeta === null || gitEn(a.carpeta, 'rev-parse', '--git-dir') === null;
+      if (sinRepo && (a.rama === null || issuesDeRama(a.rama).length)) utiles.push({ tipo: 'rama', carpeta: null, rama: a.rama });
+      continue;
+    }
+    if (!tableroDe(config, repo) && !duenoConocido(config, repo)) continue;
     // La rama en la que estará la carpeta cuando le toque a esta orden.
-    const previa = enCarpeta.get(a.carpeta) ?? (repo ? ramaActual(a.carpeta) : null);
-    if (a.actual && a.rama) enCarpeta.set(a.carpeta, a.rama);
-    utiles.push({ ...a, antes: previa, existia: Boolean(repo && a.rama) && existeRama(a.carpeta, a.rama) });
-    if (repo && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
+    const previa = enCarpeta.has(a.carpeta) ? enCarpeta.get(a.carpeta) : ramaActual(a.carpeta);
+    if (a.actual) enCarpeta.set(a.carpeta, a.rama);
+    utiles.push({ ...a, antes: previa, existia: a.rama !== null && existeRama(a.carpeta, a.rama) });
+    if (tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
   }
   if (!utiles.length) return null;
 
@@ -275,7 +280,7 @@ function antes(entrada, medio) {
     const ajenas = [...c.issues].filter(([, i]) => i?.state === 'OPEN').map(([n, i]) => [n, otraPersona(i, c.yo.login, config.etiqueta)]).filter(([, otra]) => otra);
     if (ajenas.length) return { bloqueo: `No se corrió el comando: ${ajenas.map(([n, otra]) => `la issue #${n} la tiene ${otra}`).join('; ')}. ${QUE_HACER}` };
   }
-  try { guardarNota(env, entrada.tool_use_id, { cwd: entrada.cwd, acciones: utiles }); }
+  try { guardarNota(env, entrada.tool_use_id, { inicio: Date.now(), acciones: utiles }); }
   catch (error) { avisos.push(`Tablero: no se va a actualizar con este comando (${enUnaLinea(error.message)}). Hazlo a mano.`); }
   return avisos.length ? { aviso: avisos.join('\n') } : null;
 }
@@ -293,17 +298,24 @@ function enlaces(texto, ruta) {
   return porRepo;
 }
 
-function despuesDeRamas(acciones, cwd, config, consultar) {
+// Una rama que ya existía se pudo borrar y crear otra vez en el mismo comando: su
+// historial (reflog) empieza entonces después de la nota.
+function esNueva(carpeta, rama, inicio) {
+  const primera = /@\{(\d+)\}$/.exec(gitEn(carpeta, 'log', '-g', '--format=%gd', '--date=unix', `refs/heads/${rama}`, '--') ?? '');
+  return primera !== null && Number(primera[1]) >= Math.floor(inicio / 1000);
+}
+
+function despuesDeRamas(acciones, inicio, config, consultar) {
   const lineas = [], fallas = [], porRepo = new Map();
   for (const a of acciones) {
-    if (a.existia || (a.carpeta === null && a.rama === null)) continue;
-    // Si la carpeta no se pudo leer en el comando, se prueba con la de la sesión.
-    const carpeta = a.carpeta ?? cwd, repo = repoEn(carpeta);
-    const rama = a.rama ?? (a.actual ? ramaActual(carpeta) : null);
-    if (!repo || !rama || (a.rama === null && rama === a.antes) || !existeRama(carpeta, rama)) {
-      if (a.carpeta === null && issuesDeRama(a.rama).length) fallas.push(`${lista(issuesDeRama(a.rama))}: no se supo en qué carpeta se creó ${a.rama}`);
+    const { carpeta } = a;
+    if (carpeta === null) {
+      lineas.push(`No se supo en qué carpeta se creó ${a.rama ?? 'la rama'}: no se tocó nada. Si es de una issue del tablero, pon a mano la etiqueta, la asignación y la tarjeta.`);
       continue;
     }
+    const repo = repoEn(carpeta), rama = a.rama ?? (a.actual ? ramaActual(carpeta) : null);
+    if (!repo || !rama || (a.rama === null && rama === a.antes) || !existeRama(carpeta, rama)) continue;
+    if (a.existia && !esNueva(carpeta, rama, inicio)) continue;
     const numeros = issuesDeRama(rama);
     if (!tableroDe(config, repo)) {
       if (numeros.length && duenoConocido(config, repo)) lineas.push(`${repo} no está en tablero.json: no se tocó ${lista(numeros)}. Si va en el tablero, agrégalo ahí.`);
@@ -385,7 +397,7 @@ function despues(entrada, medio) {
   if (!config || config.error) return null;
   const consultar = crearConsulta(medio, LIMITE_DESPUES_MS), texto = salidaDelComando(entrada);
   const fallido = entrada.hook_event_name === 'PostToolUseFailure';
-  const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), entrada.cwd ?? nota.cwd, config, consultar)];
+  const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), nota.inicio, config, consultar)];
   // Si el comando falló y no hay enlace, lo normal es que no se haya creado nada.
   if (nota.acciones.some((a) => a.tipo === 'issue') && !(fallido && !enlaces(texto, 'issues').size)) partes.push(despuesDeIssues(texto, config, consultar));
   if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar));

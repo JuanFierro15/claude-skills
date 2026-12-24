@@ -2,21 +2,20 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { LIMITE_ANTES_MS, procesar, validarConfig } from './tablero.mjs';
 import { CONFIG, ENV, RAIZ, antes, despues, estado, ghFalso, git, issue, leer, llamadas, notas, ponerEstado, repoNuevo, tomar } from './pruebas/entorno-tablero.mjs';
 
-test('un repo recién clonado en el mismo comando se mira después', () => {
-  const nuevo = join(RAIZ, 'clon');
-  const c = `git clone x "${nuevo}" && cd "${nuevo}" && git switch -c fix/39-x`;
-  assert.equal(antes(c, RAIZ), null);
-  const repo = repoNuevo();
-  git(repo, 'switch', '-c', 'fix/39-x');
-  spawnSync('git', ['clone', '-q', repo, nuevo]);
-  git(nuevo, 'remote', 'set-url', 'origin', 'https://github.com/equipo/app');
-  assert.match(despues(c, RAIZ).additionalContext, /#39 tomada/);
+test('una carpeta que no existe, o que no es un repositorio: no frena, no toca nada y avisa', () => {
+  ponerEstado({ issues: { 39: issue(39, { asignados: ['ana'] }) } });
+  const vacia = join(RAIZ, 'vacia');
+  mkdirSync(vacia);
+  for (const c of [`cd "${join(RAIZ, 'no-existe')}" && git switch -c fix/39-x`, `cd "${vacia}" && git switch -c fix/39-x`, `git clone x "${join(RAIZ, 'clon')}" && cd "${join(RAIZ, 'clon')}" && git switch -c fix/39-x`]) {
+    assert.equal(antes(c, repoNuevo()), null, c);
+    assert.match(despues(c, repoNuevo()).additionalContext, /No se supo en qué carpeta se creó fix\/39-x: no se tocó nada/, c);
+  }
+  assert.deepEqual([llamadas(), estado().issues[39].etiquetas], [[], []]);
 });
 
 test('si la rama no quedó creada, no toca nada', () => {
@@ -44,15 +43,16 @@ test('un nombre que no se puede leer se mira en git después', () => {
   assert.equal(despues('', repo), null, 'sigue en la misma rama');
 });
 
-test('carpeta que no se puede leer en el comando', () => {
+test('carpeta que no se puede leer en el comando: no toca la issue de la sesión', () => {
   const repo = repoNuevo();
-  assert.equal(antes('cd "$d" && git switch -c fix/39-x', repo), null);
-  assert.match(despues('', repo).additionalContext, /#39: no se supo en qué carpeta se creó fix\/39-x/);
-  // Sin carpeta ni nombre no se adivina: la rama de la sesión puede ser de otra issue.
   git(repo, 'switch', '-c', 'fix/39-x');
-  antes('cd "$d" && git switch -c "$n"', repo);
-  assert.equal(despues('', repo), null);
-  assert.deepEqual(estado().issues[39], issue(39));
+  for (const [c, rama] of [['cd "$d" && git switch -c fix/39-x', 'fix/39-x'], ['cd "$d" && git switch -c "$n"', 'la rama'], ['pushd ../otro; git switch -c fix/39-x; popd', 'fix/39-x']]) {
+    assert.equal(antes(c, repo), null);
+    assert.ok(despues(c, repo).additionalContext.includes(`No se supo en qué carpeta se creó ${rama}:`), c);
+  }
+  assert.equal(antes('cd "$d" && git switch -c chore/x', repo), null);
+  assert.equal(despues('', repo), null, 'sin número no hay nada que hacer');
+  assert.deepEqual([llamadas(), estado().issues[39]], [[], issue(39)]);
 });
 
 test('sin configuración, en otro repositorio o sin remoto, silencio', () => {

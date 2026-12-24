@@ -2,6 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { procesar } from './tablero.mjs';
 import { ENV, RAIZ, antes, correr, despues, estado, ghFalso, git, issue, leer, llamadas, notas, ponerEstado, repoNuevo, tomar } from './pruebas/entorno-tablero.mjs';
@@ -116,13 +117,42 @@ test('la rama de un bloque que sale de la rama de la issue no recuerda nada', ()
   assert.doesNotMatch(despues(c, otro)?.additionalContext ?? '', /no lleva número/);
 });
 
+test('volver a main antes de crear la rama: el recordatorio sí sale', () => {
+  const repo = repoNuevo(), c = 'git switch main && git pull && git switch -c chore/limpieza';
+  git(repo, 'switch', '-c', 'fix/39-x');
+  antes(c, repo);
+  git(repo, 'switch', 'main');
+  git(repo, 'switch', '-c', 'chore/limpieza');
+  assert.match(despues(c, repo).additionalContext, /no lleva número/);
+});
+
+// Una rama que lleva ahí un día.
+function ramaVieja(repo, rama) {
+  git(repo, '-c', 'user.name=x', '-c', 'user.email=x@x', 'branch', rama);
+  const historial = join(repo, '.git', 'logs', 'refs', 'heads', ...rama.split('/'));
+  writeFileSync(historial, readFileSync(historial, 'utf8').replace(/> \d+ /, `> ${Math.floor(Date.now() / 1000) - 86400} `));
+}
+
+test('borrar la rama y crearla otra vez toma la issue', () => {
+  const repo = repoNuevo(), c = 'git branch -D fix/39-x; git switch -c fix/39-x';
+  ramaVieja(repo, 'fix/39-x');
+  antes(c, repo);
+  assert.equal(despues(c, repo), null, 'sigue la vieja');
+  antes(c, repo);
+  git(repo, 'branch', '-D', 'fix/39-x');
+  git(repo, '-c', 'user.name=x', '-c', 'user.email=x@x', 'switch', '-c', 'fix/39-x');
+  assert.match(despues(c, repo).additionalContext, /#39 tomada/);
+});
+
 test('main y master no llevan número y no se recuerda', () => {
-  assert.equal(correr('git branch -m main master', repoNuevo(), 'branch', '-m', 'main', 'master').posterior, null);
+  const repo = repoNuevo();
+  assert.equal(correr('git branch -m main master', repo, 'branch', '-m', 'main', 'master').posterior, null);
+  assert.equal(correr('git branch -m master main', repo, 'branch', '-m', 'master', 'main').posterior, null);
 });
 
 test('una rama que ya existía no toma la issue', () => {
   const repo = repoNuevo();
-  git(repo, 'branch', 'fix/39-x');
+  ramaVieja(repo, 'fix/39-x');
   antes('git switch -c fix/39-x', repo);
   assert.equal(leer(procesar({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repo, error: 'Exit code 128\nfatal: already exists' }, ENV, ghFalso)), null);
   assert.deepEqual(estado().issues[39], issue(39));

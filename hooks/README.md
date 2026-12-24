@@ -272,14 +272,20 @@ en una línea que no la tocó.
 - Si el nombre de la rama no se puede leer en el comando (viene de otra orden),
   no la detiene: la revisa después de creada, y solo con `git switch` y `git
   checkout`.
-- Si la carpeta del comando sale de una variable o de otra orden (`cd "$x"`),
-  tampoco la detiene, y puede avisar que no supo dónde se creó. Con `cd "$(git
-  rev-parse --show-toplevel)"` sí funciona.
+- Si no sabe con certeza en qué carpeta se crea la rama, no frena el comando ni
+  toca nada, y avisa en una línea para hacerlo a mano. Pasa con una carpeta que
+  no existe todavía (`git clone` en el mismo comando) o que no es un
+  repositorio, con `pushd`, `popd`, `cd -` y `cd "$x"`, y con un `cd` que pudo no
+  correr (`cd a || cd b`, dentro de un `if`).
+- En PowerShell es más estricto: solo confía en la carpeta si lo que va antes de
+  crear la rama son órdenes de git, un `cd` o `Set-Location` a una ruta escrita, o
+  una variable con un valor escrito.
 - Una fecha de día y mes que sube (`chore/11-12-x`) se lee como dos issues. Una
   rama como `fix/404-pagina` se lee como la issue 404; si no existe o está
   cerrada, no se toca nada. Con `fix/issue-<n>-...` no hay duda.
 - Usa el remoto `origin`. En un fork, ese no es el repositorio de las issues.
-- Una rama que ya existía no toma la issue.
+- Una rama que ya existía no toma la issue, salvo que el comando la borre y la
+  cree otra vez.
 - Bajar la rama de otra persona con su mismo nombre (`git switch -c fix/39-x
   origin/fix/39-x`) no toma la issue.
 - Una rama nueva no saca la tarjeta de «En revisión». Tampoco se devuelve nada

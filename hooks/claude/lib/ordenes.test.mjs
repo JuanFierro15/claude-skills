@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { analizar, issuesDeRama } from './ordenes.mjs';
+import { analizar as leerComando, issuesDeRama } from './ordenes.mjs';
 
 const BASE = resolve('/repos/base');
+// Todas las carpetas existen, menos las que se llamen «falta».
+const analizar = (comando, cwd, opciones) => leerComando(comando, cwd, { esCarpeta: (r) => !/falta/.test(r), ...opciones });
 const ramas = (comando, opciones) => analizar(comando, BASE, opciones).filter((a) => a.tipo === 'rama').map((a) => a.rama);
-const tipos = (comando, opciones) => analizar(comando, BASE, opciones).map((a) => a.tipo);
+const tipos = (comando, opciones) => analizar(comando, BASE, opciones).map((a) => a.tipo).filter((t) => t !== 'cambio');
 
 test('número de issue en el nombre de la rama', () => {
   const casos = {
@@ -97,12 +99,37 @@ test('carpeta en la que corre', () => {
   if (process.platform === 'win32') assert.equal(carpeta(`cd /c/repos/a && ${g}`).toLowerCase(), 'c:\\repos\\a');
 });
 
+test('sin certeza de la carpeta, no se dice ninguna', () => {
+  const carpeta = (c, o) => analizar(c, BASE, o).filter((a) => a.tipo === 'rama').at(-1).carpeta;
+  const g = 'git switch -c fix/39-x', sub = join(BASE, 'sub');
+  for (const c of [`pushd sub; ${g}`, `pushd sub && popd && ${g}`, `popd; ${g}`, `cd -; ${g}`, `cd "$VAR"; ${g}`, `cd "$(ls)" && ${g}`, `cd falta && ${g}`, `cd falta; ${g}`,
+    'git -C falta switch -c fix/39-x', 'git -C "$X" switch -c fix/39-x', 'git --git-dir=x/.git switch -c fix/39-x', 'git --git-dir x/.git switch -c fix/39-x', 'GIT_DIR=x git switch -c fix/39-x', `export GIT_DIR=x; ${g}`,
+    `cd x || cd y; ${g}`, `ls x || cd y; ${g}`, `test -d x && cd x; ${g}`, `ls && cd x || ${g}`, `cd x | cat; ${g}`, `cd x & ${g}`,
+    `if test -d x; then cd x; fi; ${g}`, `for d in a b; do cd "$d"; ${g}; done`, `while read d; do cd $d; ${g}; done`, `case $a in b) cd x;; esac; ${g}`,
+    `ls || { echo; cd x; }; ${g}`, `f() { cd x; }; f; ${g}`, `source a.sh; ${g}`, `. a.sh && ${g}`, `eval "cd x"; ${g}`, `eval "$X"; ${g}`,
+    `d=a; test -d b && d=b; cd $d; ${g}`, `d=a; read d; cd $d; ${g}`, `cd "~/x" && ${g}`, `cd a b; ${g}`]) assert.equal(carpeta(c), null, c);
+  for (const [c, esperada] of [[`(cd sub; ls); ${g}`, BASE], [`(cd sub; ${g})`, sub], [`(cd "$VAR"; ls); ${g}`, BASE], [`x=$(cd sub && pwd); ${g}`, BASE], [`cd sub || exit 1; ${g}`, sub], [`cd sub || { echo no; exit 1; }; ${g}`, sub],
+    [`cd sub && git fetch && ${g}`, sub], [`cd sub && git switch fix/39-x || ${g}`, sub], [`test -d sub && cd sub && ${g}`, sub], [`cd sub &&\n${g}`, sub], [`cd sub >/dev/null; npm ci; ${g}`, sub],
+    [`if ls; then ls; fi; cd sub; ${g}`, sub], [`{ cd sub; ${g}; }`, sub], [`cd -P sub; ${g}`, sub], [`npm ci && ${g}`, BASE], [`command cd sub; ${g}`, sub]]) assert.equal(carpeta(c), esperada, c);
+
+  const ps = { ps: true };
+  for (const c of [`Push-Location sub; ${g}; Pop-Location`, `Set-Location (Join-Path $r app); ${g}`, `cd (git rev-parse --show-toplevel); ${g}`, `Set-Location $r; ${g}`, `Set-Location falta; ${g}`, `cd -; ${g}`, `cd; ${g}`,
+    `(cd sub); ${g}`, `if ($a) { cd sub }; ${g}`, `if ($a) { ${g} }`, `& { cd sub }; ${g}`, `. ./a.ps1; ${g}`, `Write-Host a; ${g}`, `Set-Location -PassThru sub; ${g}`, `$d = Get-Location; ${g}`, `$d=(cd sub); ${g}`, `$env:GIT_DIR = 'x'; ${g}`, `cd x || cd y; ${g}`]) assert.equal(carpeta(c, ps), null, c);
+  for (const [c, esperada] of [[g, BASE], [`git fetch; ${g}`, BASE], [`$n = 'a'; git pull && ${g}`, BASE], [`Set-Location sub; ${g}`, sub], [`Set-Location -LiteralPath 'sub'; ${g}`, sub], [`$d = 'sub'; cd $d; ${g}`, sub], [`$o = ${g}`, BASE]]) assert.equal(carpeta(c, ps), esperada, c);
+});
+
+test('cambiar de rama, de la que sale la siguiente', () => {
+  assert.deepEqual(analizar('git switch main && git pull && git switch -c chore/x', BASE).map((a) => [a.tipo, a.rama]), [['cambio', 'main'], ['rama', 'chore/x']]);
+  for (const c of ['git checkout -- a', 'git checkout main a.txt', 'git switch -', 'git switch --detach x']) assert.deepEqual(analizar(c, BASE), [], c);
+});
+
 test('nombre de la rama en una variable', () => {
   assert.deepEqual(ramas('r=fix/39-x; git switch -c "$r"'), ['fix/39-x']);
   assert.deepEqual(ramas('n=39 && git switch -c "fix/${n}-x"'), ['fix/39-x']);
   assert.deepEqual(ramas('git switch -c "$r"'), [null]);
   assert.deepEqual(ramas('git switch -c "fix/$(date +%s)"'), [null]);
   assert.deepEqual(ramas('(r=fix/39-x); git switch -c "$r"'), [null]);
+  assert.deepEqual(ramas('r=fix/39-x; ls || r=fix/40-x; git switch -c "$r"'), [null]);
 });
 
 test('PowerShell', () => {
@@ -115,6 +142,7 @@ test('PowerShell', () => {
   for (const c of ["$r='fix/39-x'; git switch -c $r", "$r = 'fix/39-x'\ngit switch -c $r"]) assert.deepEqual(ramas(c, ps), ['fix/39-x'], c);
   assert.deepEqual(ramas("$o = 'git switch -c fix/39-x'", ps), []);
   assert.deepEqual(tipos('$url = gh pr create --fill; $n=gh issue create -t a', ps), ['pr', 'issue']);
+  for (const c of ['if ($ok) { $url = gh pr create --fill }', 'try { $o = gh pr create } catch {}', '[string]$url = gh pr create', '$url=(gh pr create --fill)', '$url = (gh pr create --fill)', '& gh pr create']) assert.deepEqual(tipos(c, ps), ['pr'], c);
   assert.deepEqual(ramas('<#\ngit switch -c fix/39-x\n#>\nGet-ChildItem', ps), []);
   assert.deepEqual(ramas('<# a #> git switch -c fix/39-x', ps), ['fix/39-x']);
   assert.deepEqual(ramas("$b=@'\nit's;\ngit switch -c fix/1-a\n'@\ngit switch -c fix/39-x", ps), ['fix/39-x']);
