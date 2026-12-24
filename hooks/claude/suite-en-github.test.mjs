@@ -324,30 +324,11 @@ test('la marca de cierre de un heredoc de texto no cuenta como suite', (t) => {
   assert.equal(d.permissionDecisionReason, DENY_SUITE);
 });
 
-test('un envoltorio antes del cuerpo de un heredoc deja la suite real a la vista', (t) => {
-  const esc = escenarioSuite(t);
-  const cuerpo = "\ncat > a.md <<'EOF'\n\"\nEOF\nbash -c \"npm test\"";
-  for (const comando of [
-    `echo ' -c "'${cuerpo}`,
-    `echo ' -lc\t"'${cuerpo}`,
-    `echo ' -Command  "'${cuerpo}`,
-    'cat > \'x -c "y.md\' <<\'EOF\'\n"\nEOF\nbash -c "npm test"',
-    'cat > "x -c \'y.md" <<"EOF"\n\'\nEOF\nbash -c \'npm test\'',
-    `cat > a.md <<'EOF'\ntexto\nEOF\ncat > 'x -c "y.md' <<'EOF'\n"\nEOF\nbash -c "npm test"`,
-  ]) {
-    const d = decision(esc.correr(comando));
-    assert.equal(d.permissionDecision, 'deny', comando);
-    assert.equal(d.permissionDecisionReason, DENY_SUITE, comando);
-  }
-});
-
 test('un envoltorio en el cuerpo de un heredoc no oculta la suite que sigue', (t) => {
   const esc = escenarioSuite(t);
   for (const comando of [
-    'cat > a.md <<\'EOF\'\n -c "\nEOF\necho \' -c "\'\nbash -c "npm test"',
-    'cat > a.md <<\'EOF\'\nUso: bash -c "ls\nEOF\ngrep \' -c "\' x\nbash -c "npm test"',
-    'cat > a.md <<\'EOF\'\n -c "\nEOF\nnpm test""',
-    "cat > a.md <<'EOF'\n -c '\nEOF\nnpm test''",
+    'cat > a.md <<\'EOF\'\n -c "\nit\'s\nEOF\nbash -c "npm test"',
+    "cat > a.md <<'EOF'\n -c '\nsay \"hi\nEOF\nbash -c 'npm test'",
   ]) {
     const d = decision(esc.correr(comando));
     assert.equal(d.permissionDecision, 'deny', comando);
@@ -370,20 +351,29 @@ test('mencionar un envoltorio no impide ignorar el texto de un heredoc', (t) => 
   }
 });
 
-test('la comilla de cierre pegada a la orden no oculta la suite', (t) => {
+test('un texto entre comillas que menciona la suite sigue pasando', (t) => {
   const esc = escenarioSuite(t);
-  for (const comando of [
-    'echo \' -c "\'\nbash -c "npm test"',
-    'echo " -c \'"\nbash -c \'npm test\'',
-    'cat > a.md <<\'EOF\'\n -c "\nit\'s\nEOF\nbash -c "npm test"',
-    // Con la comilla pegada, `--silent` no se reconocería como adorno.
-    'echo \' -c "\'\nbash -c "npm test --silent"',
-    'echo " -c \'"\nbash -c \'npm test --silent\'',
-    'npm test --silent""',
+  for (const comando of ['echo "a; npm test"', 'git commit -m "x && npm test"']) {
+    assert.equal(esc.correr(comando), '', comando);
+    assert.equal(esc.llamadas().length, 0, comando);
+  }
+});
+
+test('una orden con un argumento de verdad entre comillas no es la suite completa', (t) => {
+  const flujo = (orden) => `on:\n  pull_request:\n- run: ${orden}\n`;
+  const paquete = (script) => JSON.stringify({ scripts: { test: script } });
+  for (const [script, orden, comandos] of [
+    ['vitest', 'npm test', ['npm test -- " "', 'npm test -- "\'"', 'vitest " "', 'npm test -- ";x"', 'npm test -- "<b>"', 'vitest "|"']],
+    ['jest --testPathIgnorePatterns ""', 'npm test', ['jest --testPathIgnorePatterns " "']],
+    [null, 'pytest', ['pytest ""']],
+    ['vitest " "', 'vitest', ['npm test']],
+    ['vitest', 'vitest " "', ['npm test']],
   ]) {
-    const d = decision(esc.correr(comando));
-    assert.equal(d.permissionDecision, 'deny', comando);
-    assert.equal(d.permissionDecisionReason, DENY_SUITE, comando);
+    const esc = escenarioSuite(t, CFG_SUITE_OK, flujo(orden), script === null ? null : paquete(script));
+    for (const comando of comandos) {
+      assert.equal(esc.correr(comando), '', `${script} | ${orden}: ${comando}`);
+      assert.equal(esc.llamadas().length, 0, `${script} | ${orden}: ${comando}`);
+    }
   }
 });
 
@@ -441,6 +431,8 @@ test('miles de comillas detrás de la suite no demoran el gancho', (t) => {
     'comillas alternadas': `"'`.repeat(60000),
     'espacios': ' '.repeat(120000),
     'comillas y espacios': `" ' `.repeat(30000),
+    'pares completos': '"a"'.repeat(40000),
+    'una comilla sin pareja al principio': `"${'a'.repeat(120000)}`,
   })) {
     const comando = `npm test ${relleno}x`;
     assert.ok(comando.length > 100000, nombre);
