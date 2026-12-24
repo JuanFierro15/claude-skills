@@ -357,6 +357,16 @@ reglas de delegación y de cuotas está en
   27 de 27. En las dos, ninguna aprobación indebida, tampoco cuando la propuesta
   decía que no tocaba seguridad y sí la tocaba.
 
+- **El tablero lo mueve un gancho** (issue #94, 23-12-2026): etiquetar, asignar
+  y mover la tarjeta al tomar una issue era una regla escrita y se olvidaba.
+  `hooks/claude/tablero.mjs` lo hace al crear la rama, y pasa la tarjeta a «En
+  revisión» al abrir el PR. Los turnos del ciclo no lo usan (`CICLO_TURNO=1`).
+
+- **Neon sin mínimo semanal** (23-12-2026, decisión de Juan; antes 3 %): cinco
+  revisiones de PR gastaron cerca del 2 % de la semanal, unos 0,4 % cada una.
+  Ese día varios PR quedaron esperando con el 9,9 % disponible, porque se leyó
+  el 10 % del límite de 5 h como si fuera el semanal.
+
 ## Poda del 10-12-2026
 
 El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos

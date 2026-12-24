@@ -31,6 +31,41 @@ const BUCKETS = new Set(['pass', 'fail', 'pending', 'skipping', 'cancel']);
 const ask = (motivo) => ({ tipo: 'ask', motivo });
 const deny = (motivo) => ({ tipo: 'deny', motivo });
 const aviso = (motivo) => ({ tipo: 'aviso', motivo });
+// La forma de un heredoc que solo guarda texto, armada con lo permitido. Fuera
+// quedan las comillas invertidas, \ # < ( y lo que puede seguir abierto en otra
+// línea y cambiar cómo se lee la siguiente: `${a-`, `$'` y `a[`.
+const CAMBIA_LECTURA = String.raw`\x60\\#<(`;
+const VARIABLE = String.raw`\$(?=\w)|\$\{\w+\}`;
+const EN_DOBLES = String.raw`(?:[^"$${CAMBIA_LECTURA}]|${VARIABLE})*`;
+const TRAMO = String.raw`(?:[^'"$\[${CAMBIA_LECTURA}]|(?<!\w)\[|${VARIABLE}|"${EN_DOBLES}"|'[^'${CAMBIA_LECTURA}]*')*`;
+const DE_TEXTO = String.raw`\.(?:md|txt)`;
+const DESTINO = String.raw`>>?[ \t]*(?:"${EN_DOBLES}${DE_TEXTO}"|'[^']*${DE_TEXTO}'|(?:[\w./:~-]|${VARIABLE})+${DE_TEXTO})`;
+const MARCA = String.raw`<<[ \t]*(?:'(\w+)'|"(\w+)")`;
+const LINEA_SIMPLE = new RegExp(`^${TRAMO}$`);
+const CABECERA_DE_TEXTO = new RegExp(String.raw`^(?:${TRAMO}(?:&&|;))?[ \t]*cat[ \t]*(?:${DESTINO}[ \t]*${MARCA}|${MARCA}[ \t]*${DESTINO})[ \t]*$`);
+
+// Con la marca entre comillas la terminal no ejecuta nada del cuerpo, y `cat`
+// solo lo guarda: no se revisa. Desde lo que no se entiende, se revisa todo.
+function sinTextoDeHeredoc(comando) {
+  // El bash de Git para Windows descarta todo `\r`: con uno, `E\rOF` cierra el
+  // heredoc y lo que sigue se ejecuta. Se revisa entero.
+  if (comando.includes('\r')) return comando;
+  const lineas = comando.split('\n'), revisadas = [];
+  let i = 0;
+  while (i < lineas.length) {
+    const cabecera = CABECERA_DE_TEXTO.exec(lineas[i]);
+    if (!cabecera) {
+      if (!LINEA_SIMPLE.test(lineas[i])) break;
+      revisadas.push(lineas[i++]);
+      continue;
+    }
+    const cierre = lineas.indexOf(cabecera.slice(1).find(Boolean), i + 1);
+    if (cierre < 0) break;
+    revisadas.push(lineas[i]);
+    i = cierre + 1;
+  }
+  return [...revisadas, ...lineas.slice(i)].join('\n');
+}
 
 function inicios(comando) {
   const rangos = [];
@@ -312,7 +347,8 @@ export function procesar(entrada, opciones = {}) {
   if (entrada.tool_name !== 'Bash' && entrada.tool_name !== 'PowerShell') return '';
   const datos = entrada.tool_input;
   if (!datos || typeof datos !== 'object' || typeof datos.command !== 'string') return '';
-  const comando = datos.command; if (!comando.trim()) return '';
+  // PowerShell no tiene heredocs: ahí esa forma puede rodear una orden que sí corre.
+  const comando = entrada.tool_name === 'Bash' ? sinTextoDeHeredoc(datos.command) : datos.command; if (!comando.trim()) return '';
   if (hayApiFusion(comando)) return salida([deny(MOTIVO_API)]);
   const env = opciones.env ?? process.env, correr = crearEjecutor(opciones, env), decisiones = [];
   if (ordenesFusion(comando).length) {
