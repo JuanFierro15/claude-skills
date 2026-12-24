@@ -170,9 +170,8 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
   `npm run test...`, `pytest`, `node --test`, y `playwright test`, `vitest` y
   `jest`, con `npx` o sin él. También la que corre el script `test` de
   `package.json`. Otras (`yarn test`, `make test`) no las reconoce.
-- Puede no reconocer la suite de un `bash -c "npm test"` si antes hay un texto
-  que parece otro envoltorio con la comilla abierta, como `echo ' -c "'`:
-  empareja mal las comillas. La fusión sí la ve.
+- Puede no ver la suite de un `bash -c "npm test"` si antes hay un texto que
+  parece otro (`echo ' -c "'`) y además una forma del lenguaje que no conoce.
 - Si en un comando hay un `cd` que no va al principio, o con una variable, la
   regla de la suite mira la carpeta de la sesión.
 - Los agentes del ciclo verificado llevan `CICLO_TURNO=1` y pueden correr sus

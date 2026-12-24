@@ -1359,3 +1359,325 @@ test('el programa completo funciona lanzado directamente con entrada JSON', (t) 
   assert.equal(d2.permissionDecisionReason, MOTIVO_FUSION);
   assert.equal(esc.llamadas().length, 0);
 });
+
+// Con un gh en memoria, para revisar muchos comandos sin lanzar procesos.
+function decidirSuite(esc, comando, tool = 'Bash') {
+  let llamadas = 0;
+  const ejecutarGh = (args) => { llamadas++; return args[1] === 'view' ? CFG_SUITE_OK.viewSuite : CFG_SUITE_OK.checksSuite; };
+  return { salida: esc.correr(comando, { tool, opciones: { ejecutarGh } }), llamadas };
+}
+function seRechaza(esc, comandos, tool) {
+  for (const comando of comandos) {
+    const d = decision(decidirSuite(esc, comando, tool).salida);
+    assert.equal(d.permissionDecision, 'deny', comando);
+    assert.equal(d.permissionDecisionReason, DENY_SUITE, comando);
+  }
+}
+function pasa(esc, comandos, tool) {
+  for (const comando of comandos) assert.deepEqual(decidirSuite(esc, comando, tool), { salida: '', llamadas: 0 }, comando);
+}
+
+test('un texto que parece un envoltorio abierto no esconde la suite que sigue', (t) => {
+  const esc = escenarioSuite(t);
+  for (const op of ['-c', '-lc', '-Command']) {
+    seRechaza(esc, [
+      `echo ' ${op} "'\nbash ${op} "npm test"`,
+      `echo " ${op} '"; bash ${op} 'npm test'`,
+      `echo ' ${op} "' ' ${op} "'; bash ${op} "npm test"`,
+      `echo ' ${op} "'; echo " ${op} '"; echo ' ${op} "'; bash ${op} "npm test"`,
+    ]);
+  }
+  seRechaza(esc, [`grep -n ' -c "' a.md; bash -c "npm test"`, `echo ' -c "'; bash -c \t "npm test"`]);
+});
+
+test('lo que rompieron los arreglos anteriores de los envoltorios', (t) => {
+  const esc = escenarioSuite(t);
+  pasa(esc, ['npm test -- " "', 'echo "a; npm test"']);
+  const conScript = escenarioSuite(t, CFG_SUITE_OK, FLUJO_TEST, JSON.stringify({ scripts: { test: 'node --test "tests/*.mjs"' } }));
+  seRechaza(conScript, [`bash -c 'echo " -c "; node --test "tests/*.mjs"'`]);
+});
+
+test('la suite de un envoltorio se reconoce en cualquier nivel', (t) => {
+  const esc = escenarioSuite(t);
+  seRechaza(esc, [
+    'bash -c "npm test"',
+    "bash -lc 'npm test'",
+    'powershell -Command "npm test"',
+    'cd x && bash -c "cd y; npm test"',
+    'echo "$(bash -c "npm test")"',
+    "x=$(bash -c 'npm test')",
+    'echo `bash -c "npm test"`',
+    "echo \"`bash -c 'npm test'`\"",
+    'bash -c "ls"; bash -c "npm test"',
+    "bash <<'EOF'\nbash -c \"npm test\"\nEOF",
+    'bash <<EOF\nbash -c "npm test"\nEOF',
+    "ssh h 'bash -c \"npm test\"'",
+    "echo $'bash -c \"npm test\"'",
+    '# bash -c "npm test"',
+    // Dentro de otro: el límite es el del envoltorio de adentro
+    `bash -c "cd x; bash -c 'cd y; npm test'; ls"`,
+    'ssh h "cd x && bash -c \\"cd y && npm test\\""',
+    `ssh h "bash -c 'cd $(pwd) && npm test'"`,
+    // Lo que sigue al de adentro llega hasta el final del de afuera
+    `bash -c "bash -c 'ls'; npm test"`,
+    `bash -c "echo $(bash -c 'cd y; npm test'); ls"`,
+  ]);
+});
+
+test('una comilla sin pareja no esconde la suite que sigue', (t) => {
+  const esc = escenarioSuite(t);
+  for (const q of ['"', "'"]) {
+    const suite = `bash -c ${q}npm test${q}`;
+    seRechaza(esc, [
+      `# don${q}t\n${suite}`,
+      `ls # don${q}t\n${suite}`,
+      `cat <<'EOF'\ndon${q}t\nEOF\n${suite}`,
+      `cat <<EOF\ndon${q}t\nEOF\n${suite}`,
+      `cat <<\\EOF\ndon${q}t\nEOF\n${suite}`,
+      `cat <<-EOF\n\tdon${q}t\n\tEOF\n${suite}`,
+      `cat <<-EOF\n\tdon${q}t\nEOF\n${suite}`,
+      `cat <<A <<B\ndon${q}t\nA\ndon${q}t\nB\n${suite}`,
+      `cat <<EOF\r\ndon${q}t\r\nEOF\r\n${suite}`,
+      `echo don\\${q}t; ${suite}`,
+      `${suite}; echo don${q}t`,
+      `${suite} ${q}`,
+    ]);
+  }
+  seRechaza(esc, [
+    'echo "a \\" -c \\" b"; bash -c "npm test"',
+    `echo "a \\\\"; bash -c "npm test"`,
+    `echo don"t; bash -c 'npm test'`,
+    `echo $(echo don"t); bash -c 'npm test'`,
+    `echo don't; bash -c "npm test"`,
+    `echo a#'b; c'; bash -c 'npm test'`,
+    `echo $'don\\'t'; bash -c 'npm test'`,
+    `cat <<<'EOF'\nEOF'; bash -c "npm test"\nEOF`,
+    `echo a#'b\nc'; bash -c 'npm test'`,
+    `echo "$(echo a\\ #b)"; bash -c "npm test"`,
+    `echo "$(echo a \\\n# it's\n)"; bash -c 'npm test'`,
+    `cat <<<EOF\necho "\nEOF\n"; bash -c "npm test"`,
+    "echo `echo it's`; bash -c 'npm test'",
+    'echo ` ; bash -c "npm test"',
+  ]);
+});
+
+test('una comilla dentro de una sustitución o de su texto no esconde la suite', (t) => {
+  const esc = escenarioSuite(t);
+  seRechaza(esc, [
+    `echo "it's $(bash -c 'npm test')"`,
+    "echo \"it's `bash -c 'npm test'`\"",
+    `echo "$( (echo a); echo "it's")"; bash -c 'npm test'`,
+    `ssh h "echo 'a $(ls "it's") b'; bash -c 'npm test'"`,
+    "ssh h \"echo 'a `ls \\\"it's\\\"` b'; bash -c 'npm test'\"",
+    `echo "\${x:-"it's"}"; bash -c 'npm test'`,
+    "echo \"`echo \\\"it's\\\"; bash -c 'npm test'`\"",
+    "echo `echo \\`; bash -c 'npm test'; echo \\``",
+    `ssh h "echo \\"it's\\"; bash -c 'npm test'"`,
+    `git commit -m "$(cat <<'EOF'\nit's\nEOF\n)"; bash -c 'npm test'`,
+    "cat <<EOF\nit's `bash -c 'npm test'`\nEOF",
+    "cat <<EOF\nit's $(bash -c 'npm test')\nEOF",
+    // El cuerpo sin cierre también se ejecuta
+    "cat <<EOF\nit's $(bash -c 'npm test')",
+    `cat <<EOF\n$(\nbash -c "npm test"\nEOF`,
+    `echo "$(echo $((1<<2))\n)"; bash -c "npm test"`,
+    // En `${...}` no hay comentarios ni heredocs, pero sí en su `$(...)`
+    `line='a #b'; echo "\${line%% #*}"; bash -c "npm test"`,
+    `echo "\${x:-a # b}"; bash -c "npm test"`,
+    `echo \${x%% #*}"\nlisto"; bash -c "npm test"`,
+    `echo "\${x:-$(ls # it's\n)}"; bash -c 'npm test'`,
+    `echo "\${x:-{}"; bash -c "npm test"`,
+    `echo "\${x//<<E /}"\necho "\nE\n"; bash -c "npm test"`,
+    // El `)` de un patrón de `case` no cierra la sustitución
+    `x="$(case $a in b) echo "it's";; esac)"; bash -c 'npm test'`,
+    `x="$(case $a in (b) echo "it's";; esac)"; bash -c "npm test"`,
+    `x="$(if true; then case $a in\nb) echo;;\nc) echo "it's";;\nesac; fi)"; bash -c 'npm test'`,
+    `x="$( (case a in a) echo;; esac); echo "it's")"; bash -c 'npm test'`,
+    `x="$(echo case a in b)"; bash -c "npm test"`,
+    `x="$(case $a in b) echo;; esac)"; bash -c "npm test"`,
+    `x="$(case a in a) echo esac.; echo "it's";; esac)"; bash -c 'npm test'`,
+    // El `)` puede ir en la línea que cierra el heredoc
+    `x="$(cat <<EOF\nit's\nEOF )"; bash -c 'npm test'`,
+    `x="$(cat <<EOF\nit's\nEOF)"; bash -c 'npm test'`,
+    `x="$(cat <<-EOF\n\tit's\n\tEOF)"; bash -c 'npm test'`,
+  ]);
+  // Quitar el cuerpo de un heredoc de texto no deja su marca abierta
+  seRechaza(esc, [`cat > a.md <<'EOF'\nx\nEOF\ngit commit -m "$(cat <<'EOF'\nx\nEOF\n)"; bash -c "npm test"`]);
+  // Dentro de comillas simples `$(` es solo texto
+  seRechaza(esc, [`echo '$('; bash -c "npm test"`]);
+});
+
+// Una suite que la expresión regular no ve: solo la encuentra el recorrido, si llega a
+// ella sabiendo bien qué comillas están abiertas.
+// La comilla suelta de antes se prueba igual a la de la suite y distinta: con una de las
+// dos, leerla mal puede dar el mismo resultado.
+const PAREJAS = [['"', '"'], ['"', "'"], ["'", '"'], ["'", "'"]];
+const suiteEscondida = (q, lanza = 'bash -c') => `${q === '"' ? `echo ' -c "'` : `echo " -c '"`}; ${lanza} ${q}npm test${q}`;
+
+test('una suite escondida se encuentra después de cada forma de Bash', (t) => {
+  const esc = escenarioSuite(t);
+  for (const [q, deSuite] of PAREJAS) {
+    const suite = suiteEscondida(deSuite);
+    seRechaza(esc, [
+      `# don${q}t\n${suite}`,
+      `ls # don${q}t\n${suite}`,
+      `cat <<'EOF'\ndon${q}t\nEOF\n${suite}`,
+      `cat <<"EOF"\ndon${q}t\nEOF\n${suite}`,
+      `cat <<EOF\ndon${q}t\nEOF\n${suite}`,
+      `cat << \\EOF\ndon${q}t\nEOF\n${suite}`,
+      `cat <<-EOF\n\tdon${q}t\n\tEOF\n${suite}`,
+      `cat <<EOF\n\tEOF\ndon${q}t\nEOF\n${suite}`,
+      `cat <<A <<B\ndon${q}t\nA\ndon${q}t\nB\n${suite}`,
+      `echo don\\${q}t; ${suite}`,
+      `${suite}; echo don${q}t`,
+      `${suite} ${q}`,
+      `echo "a \\""; ${suite}`,
+      `echo "a \\\\"; ${suite}`,
+      `echo a#${q}b\nc${q}; ${suite}`,
+      `echo "$( (echo a); echo "it's")"; ${suite}`,
+      `git commit -m "$(cat <<'EOF'\ndon${q}t\nEOF\n)"; ${suite}`,
+      `echo \`echo it's\`; ${suite}`,
+      `echo \` ; ${suite}`,
+      // Quitar el cuerpo de un heredoc de texto no deja su marca abierta
+      `cat > a.md <<'EOF'\nx\nEOF\ngit commit -m "$(cat <<'EOF'\nx\nEOF\n)"; ${suite}`,
+      `bash <<EOF\n${suite}\nEOF`,
+      `cat <<EOF\n${suite}`,
+      `echo "it's $(${suite})"`,
+      `echo "it's \`${suite}\`"`,
+    ]);
+  }
+  seRechaza(esc, [
+    // La comilla sin pareja va entre el texto que engaña y la suite
+    `echo " -c '"; echo don"t; bash -c 'npm test'`,
+    `echo " -c '"; echo $(echo don"t); bash -c 'npm test'`,
+    `echo ' -c "'; echo don't; bash -c "npm test"`,
+    // Lo de adentro de `$(...)` y de los acentos graves no es parte del texto de afuera
+    `ssh h "echo 'a $(ls "it's") b'; echo \\" -c '\\"; bash -c 'npm test'"`,
+    "ssh h \"echo 'a `ls \\\"it's\\\"` b'; echo ' -c \\\"'; bash -c \\\"cd y; npm test\\\"\"",
+  ]);
+});
+
+test('una suite escondida se encuentra después de cada forma de PowerShell', (t) => {
+  const esc = escenarioSuite(t);
+  for (const [q, deSuite] of PAREJAS) {
+    const suite = suiteEscondida(deSuite, 'pwsh -Command');
+    seRechaza(esc, [
+      `cd .; cd "C:\\dir\\"; ${suite}`,
+      `Write-Host 'it''s -Command "'; ${suite}`,
+      `Write-Host "a "" -Command "" b"; ${suite}`,
+      `Write-Host "a \`""; ${suite}`,
+      `Write-Host don\`${q}t; ${suite}`,
+      `$x = @'\ndon${q}t\n'@; ${suite}`,
+      `$x = @'\n'@; ${suite}`,
+      `$x = @"\r\ndon${q}t\r\n"@\r\n${suite}`,
+      `# don${q}t\n${suite}`,
+      `Write-Host "it's $(${suite})"`,
+    ], 'PowerShell');
+  }
+});
+
+test('cada paso del recorrido cambia lo que se encuentra', (t) => {
+  const esc = escenarioSuite(t);
+  seRechaza(esc, [
+    // Lo que va después de un envoltorio ya cerrado no tiene su límite
+    'bash -c "ls"; npm test',
+    // Un escape dentro de los acentos graves no los cierra, y vale por una letra
+    "x=`echo a \\` it's`; echo ' -c \"'; bash -c \"npm test\"",
+    "x=`echo \\\"-c '\\\"; bash -c 'npm test'`",
+    // Un acento grave sin pareja no se lleva lo que sigue
+    "echo \" -c '\"; echo \"a`b\"; bash -c \"cd '.'; npm test\"",
+    // En Bash no hay here-strings de PowerShell
+    "echo ' -c \"'; echo @'\n'; bash -c \"cd '.'; npm test\"",
+    // La línea que cierra un heredoc no es parte del siguiente
+    "echo ' -c \"'; cat <<xB <<B\nxB\n'\nB\nbash -c \"cd '.'; npm test\"",
+  ]);
+  seRechaza(esc, [
+    // Una comilla doblada vale por una letra
+    "pwsh -Command 'Write-Host '' -c \"''; pwsh -Command \"npm test\"'",
+    // En PowerShell no hay heredocs
+    "echo ' -c \"'; x <<E\n'\nE\n'; pwsh -Command \"cd '.'; npm test\"",
+  ], 'PowerShell');
+});
+
+test('la herramienta PowerShell se lee con sus reglas', (t) => {
+  const esc = escenarioSuite(t);
+  seRechaza(esc, [
+    // El primer `cd` deja la sesión en el repositorio: `C:\dir` no lo es
+    'cd .; cd "C:\\dir\\"; powershell -Command "npm test"',
+    `Write-Host 'it''s -Command "'; powershell -Command 'npm test'`,
+    'Write-Host "a "" -Command "" b"; pwsh -Command "npm test"',
+    'Write-Host "a `" -Command `" b"; pwsh -Command "npm test"',
+    "Write-Host don`'t; pwsh -Command 'npm test'",
+    `$x = @'\nit's\n'@; pwsh -Command 'npm test'`,
+    `$x = @'\n'@; pwsh -Command 'npm test'`,
+    `$x = @"\r\na " b\r\n"@\r\npwsh -Command "npm test"`,
+    `$x = @"\nit's $(pwsh -Command 'npm test')\n"@`,
+    `# it's\npwsh -Command 'npm test'`,
+    `if ($x) {# it's\npwsh -Command 'npm test' }`,
+    `<# it's #> pwsh -Command 'npm test'`,
+    `Write-Host "it's $(pwsh -Command 'npm test')"`,
+    `Write-Host “don't”; pwsh -Command 'npm test'`,
+    `Write-Host ‘a"b’; pwsh -Command "npm test"`,
+    'pwsh -Command "pwsh -Command ""cd x; npm test"""',
+    "pwsh -Command 'cd ''x''; npm test'",
+    `cmd --% /c echo it's\npwsh -Command 'npm test'`,
+    `cmd --% /c "a|it's" | pwsh -Command 'npm test'`,
+    `cmd --% it's && pwsh -Command 'npm test'`,
+    `cmd --% /c bash -c "cd x; npm test" y`,
+    `Write-Host a--% 'b\nc'; pwsh -Command 'npm test'`,
+  ], 'PowerShell');
+  // `-Command` se lee como PowerShell aunque lo lance Bash
+  seRechaza(esc, [`powershell -Command 'cd "C:\\dir\\"; powershell -Command "npm test"'`]);
+  pasa(esc, ['Write-Host "a; npm test"', 'npm test -- " "', 'pwsh -Command "npm test -- tests/a.spec.ts"'], 'PowerShell');
+});
+
+test('lo que no es la suite sigue pasando con un texto que parece un envoltorio', (t) => {
+  const esc = escenarioSuite(t);
+  const sueltas = ['bash -c "npm test -- tests/a.spec.ts"', 'echo "npm test"', 'git commit -m "x && npm test"', `npm test -- '"'`, 'echo -c"a; npm test"'];
+  pasa(esc, sueltas);
+  pasa(esc, [`bash -c 'npm test -- "a b"'`]);
+  pasa(esc, sueltas.map((comando) => `echo ' -c "'; ${comando}`));
+  seRechaza(esc, ['grep -c "npm test" a.md']);
+});
+
+test('una entrada muy larga con comillas o sustituciones no demora el gancho', (t) => {
+  const esc = escenarioSuite(t);
+  const repetidas = ['"', "'", `"'`, '$(', '"$(', '`', ' -c "', ' -c "x"', '<<E', '<<E\n', '\\"', '(', '()', '"${', '"$(\'"`', "$'", '#', "<<E\n'", '<<E\n$(', '"a$(b)"', ';', '$(<<E\n'];
+  const entradas = repetidas.map((s) => [s, s.repeat(Math.ceil(110000 / s.length))]);
+  entradas.push(['anidadas', '"$('.repeat(22000) + ')"'.repeat(22000)]);
+  entradas.push(['envoltorios anidados', 'bash -c "$('.repeat(9000) + ')"'.repeat(9000)]);
+  entradas.push(['marcas distintas', Array.from({ length: 14000 }, (_, i) => `<<a${i}\n`).join('')]);
+  entradas.push(["@'", "@'\n".repeat(37000), 'PowerShell'], ['""', '""'.repeat(55000), 'PowerShell']);
+  // Lo que no cierra se relee: no puede multiplicarse por cada nivel
+  let relecturas = 'x'.repeat(100000), cuerpos = relecturas;
+  for (let k = 0; k < 18; k++) {
+    if (k < 6) relecturas = `${'"$('.repeat(20)}\n<<'A${k}'\n${relecturas}\nA${k}\n`;
+    cuerpos = `$( <<A${k}\n${cuerpos}\nA${k}\n`;
+  }
+  entradas.push(['relecturas', relecturas], ['cuerpos sin cerrar', `<<E\n${cuerpos}E`]);
+  for (const [nombre, comando, tool] of entradas) {
+    assert.ok(comando.length > 100000, nombre);
+    const inicio = process.cpuUsage();
+    assert.equal(decidirSuite(esc, comando, tool).salida, '', nombre);
+    const { user, system } = process.cpuUsage(inicio);
+    assert.ok(user + system < 1_000_000, `${nombre}: tardó ${(user + system) / 1000} ms de CPU`);
+  }
+});
+
+test('al llegar al tope de anidamiento se conservan los envoltorios encontrados', (t) => {
+  const esc = escenarioSuite(t);
+  const suite = suiteEscondida('"');
+  seRechaza(esc, [
+    `${suite}; ${'"$('.repeat(30000)}`,
+    `${'"$('.repeat(30000)}; ${suite}`,
+    `${suite}; ${'<<E\n'.repeat(30000)}`,
+    `${'"$('.repeat(30000)}${')"'.repeat(30000)}; ${suite}`,
+  ]);
+});
+
+test('una fusión con un espacio raro antes se sigue rechazando', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  for (const comando of ['\u00a0gh pr merge 22 -R a/b --merge', 'ls;\vgh pr merge 22']) {
+    assert.equal(decision(esc.correr(comando)).permissionDecisionReason, MOTIVO_FUSION, comando);
+  }
+  assert.equal(esc.llamadas().length, 0);
+});
