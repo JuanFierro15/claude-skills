@@ -54,7 +54,8 @@ No se sabe todavía cuánto ahorra la skill: falta el primer sitio hecho con ell
   secciones con dos funciones de horario. No se tocó la regla de mutaciones del
   verificador ni se quitaron tamaños de pantalla: se le quita la lógica al bloque.
 - **La portada la construye el orquestador** (decisión de Juan, 18-12-2026): los
-  modelos chicos producen páginas reconocibles. En el piloto 1, el ciclo cumplió los
+  modelos más chicos hacen páginas genéricas, que se notan hechas por un modelo. En
+  el piloto 1, el ciclo cumplió los
   textos y precios, pero dejó los planes en una columna angosta. El ciclo cumple
   el contrato, no compone.
 - **La demo, con la dirección directa del panel:** el panel nuevo de Cloudflare

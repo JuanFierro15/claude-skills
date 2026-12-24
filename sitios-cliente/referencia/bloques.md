@@ -44,8 +44,10 @@ modelos y resultado. Aquí va lo que ya se sabe de los sitios.
 - Los datos para buscadores llevan solo lo que el sitio muestra: sin
   calificaciones, coordenadas ni fechas que nadie dio.
 - La portada queda provisional, sin estilos, para que haya qué probar.
-- Las rutas de los íconos y de la imagen se fijan aquí; los archivos definitivos
-  los pone el orquestador con la portada.
+- Los íconos y la imagen al compartir tienen que existir antes de lanzar, porque
+  las pruebas los piden: el orquestador deja en un commit unos provisionales, con
+  el nombre y las medidas finales, y los reemplaza al hacer la portada. `public/`
+  no va en `permitidos`.
 
 ### `secciones`
 

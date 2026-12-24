@@ -95,9 +95,10 @@ se lanza apenas exista el repositorio, **en su propio worktree**. En el checkout
 principal el orquestador escribe `PRODUCT.md` y los bocetos del paso 4, y el
 script del ciclo se los atribuiría al agente y detendría el bloque. Si el sitio
 no lleva formulario, se quita en este mismo bloque con la receta del README de la
-plantilla.
+plantilla, **menos su paso 6** (los textos legales): la tarea lo dice y
+`src/content/legal/**` no va en `permitidos`.
 
-**Los textos legales los adapta el orquestador,** en el mismo PR, en su propio
+**Ese paso 6 y todo texto legal los hace el orquestador,** en el mismo PR, en su propio
 commit y **cuando el ciclo de `datos` ya terminó**: mientras corre, nadie más
 escribe en ese worktree.
 
