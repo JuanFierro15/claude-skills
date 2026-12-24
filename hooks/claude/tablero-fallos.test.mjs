@@ -14,6 +14,7 @@ test('un fallo a medias dice solo lo que faltó', () => {
     [{ noAsignable: true }, /asignación de #39/, /etiqueta|tarjeta/],
     [{ fallaMover: true }, /tarjeta de #39 a «En proceso»: sin permiso para mover/, /etiqueta|asignación/],
     [{ sinTablero: true }, /tarjeta de #39: no se encontró el tablero/, /etiqueta|asignación/],
+    [{ sinPermiso: true }, /tarjeta de #39: .*falta el permiso/, /etiqueta|asignación/],
     [{ columnas: ['Todo'] }, /no tiene la columna «En proceso»/, /etiqueta|asignación/],
     [{ stderrMutacion: 'HTTP 502' }, /etiqueta de #39: HTTP 502; asignación de #39: HTTP 502; tarjeta de #39: HTTP 502/, /tomada/],
     [{ sinRepo: true }, /etiqueta, asignación y tarjeta de #39/, /tomada/],
@@ -45,8 +46,13 @@ test('los agentes del ciclo y de issues-automaticas no toman issues', () => {
 });
 
 test('entradas que no sirven', () => {
+  // Una nota de verdad fuera de la carpeta: un identificador con ruta no la alcanza.
+  const fuera = join(NOTAS, '..', 'x.json');
+  mkdirSync(NOTAS, { recursive: true });
+  writeFileSync(fuera, JSON.stringify({ cwd: NOTAS, acciones: [{ tipo: 'issue' }] }));
   for (const e of [null, {}, 'x', { tool_name: 'Edit' }, { tool_name: 'Bash', hook_event_name: 'PreToolUse' }, { tool_name: 'Bash', hook_event_name: 'PreToolUse', tool_input: { command: 3 } },
-    { tool_name: 'Bash', hook_event_name: 'PostToolUse', tool_use_id: '../../x' }, { tool_name: 'Bash', hook_event_name: 'Stop' }]) assert.equal(procesar(e, ENV, ghFalso), '');
+    { tool_name: 'Bash', hook_event_name: 'PostToolUse', tool_use_id: '../x' }, { tool_name: 'Bash', hook_event_name: 'Stop' }]) assert.equal(procesar(e, ENV, ghFalso), '');
+  assert.ok(existsSync(fuera));
   assert.match(antes('git switch -c fix/39-x', repoNuevo(), { tool_use_id: undefined }).additionalContext, /no se va a actualizar/);
 });
 

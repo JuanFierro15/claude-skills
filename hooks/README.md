@@ -258,7 +258,7 @@ los que no van justo después del tipo (`fix/v2-39`, `main2`).
    ```
 
 Necesita Node y `gh` con la sesión iniciada y el permiso `project`
-(`gh auth refresh -s project`). Sin `tablero.json`, o en un repositorio que no
+(`gh auth refresh -s project`; sin él, solo pone la etiqueta y la asignación). Sin `tablero.json`, o en un repositorio que no
 está en su lista, no hace nada. La excepción es un repositorio que falta en la
 lista pero es de un dueño que sí aparece: al crear la rama de una issue, avisa
 en una línea que no la tocó.
@@ -272,10 +272,14 @@ en una línea que no la tocó.
 - Si el nombre de la rama no se puede leer en el comando (viene de otra orden),
   no la detiene: la revisa después de creada, y solo con `git switch` y `git
   checkout`.
+- Si la carpeta del comando sale de una variable o de otra orden (`cd "$x"`),
+  tampoco la detiene, y puede avisar que no supo dónde se creó. Con `cd "$(git
+  rev-parse --show-toplevel)"` sí funciona.
 - Una fecha de día y mes que sube (`chore/11-12-x`) se lee como dos issues. Una
   rama como `fix/404-pagina` se lee como la issue 404; si no existe o está
   cerrada, no se toca nada. Con `fix/issue-<n>-...` no hay duda.
 - Usa el remoto `origin`. En un fork, ese no es el repositorio de las issues.
+- Una rama que ya existía no toma la issue.
 - Bajar la rama de otra persona con su mismo nombre (`git switch -c fix/39-x
   origin/fix/39-x`) no toma la issue.
 - Una rama nueva no saca la tarjeta de «En revisión». Tampoco se devuelve nada

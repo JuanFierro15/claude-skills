@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { RAIZ, antes, correr, despues, estado, git, issue, llamadas, notas, ponerEstado, repoNuevo, tomar } from './pruebas/entorno-tablero.mjs';
+import { procesar } from './tablero.mjs';
+import { ENV, RAIZ, antes, correr, despues, estado, ghFalso, git, issue, leer, llamadas, notas, ponerEstado, repoNuevo, tomar } from './pruebas/entorno-tablero.mjs';
 
 test('tomar una issue: etiqueta, asignación y tarjeta', () => {
   const { previo, posterior } = tomar('fix/39-telefono');
@@ -108,6 +109,23 @@ test('la rama de un bloque que sale de la rama de la issue no recuerda nada', ()
   // Una que sale de main estando en la rama de otra issue sí es trabajo aparte.
   git(repo, 'switch', 'feat/39-x');
   assert.match(correr('git switch -c fix/aparte main', repo, 'switch', '-c', 'fix/aparte', 'main').posterior, /no lleva número/);
+  // Las dos en el mismo comando, desde main.
+  const otro = repoNuevo(), c = 'git switch -c feat/39-x && git switch -c feat/bloque-c';
+  antes(c, otro);
+  for (const r of ['feat/39-x', 'feat/bloque-c']) git(otro, 'switch', '-c', r);
+  assert.doesNotMatch(despues(c, otro)?.additionalContext ?? '', /no lleva número/);
+});
+
+test('main y master no llevan número y no se recuerda', () => {
+  assert.equal(correr('git branch -m main master', repoNuevo(), 'branch', '-m', 'main', 'master').posterior, null);
+});
+
+test('una rama que ya existía no toma la issue', () => {
+  const repo = repoNuevo();
+  git(repo, 'branch', 'fix/39-x');
+  antes('git switch -c fix/39-x', repo);
+  assert.equal(leer(procesar({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repo, error: 'Exit code 128\nfatal: already exists' }, ENV, ghFalso)), null);
+  assert.deepEqual(estado().issues[39], issue(39));
 });
 
 test('una segunda rama no saca la tarjeta de «En revisión», pero sí de las demás', () => {

@@ -12,6 +12,7 @@ test('número de issue en el nombre de la rama', () => {
   const casos = {
     'fix/39-telefono': [39], 'feat/1-a': [1], 'fix/39': [39], 'Fix/39-X': [39], 'docs/123456-x': [123456],
     'fix/24-25-dos': [24, 25], 'fix/24-25-26': [24, 25, 26],
+    'feat/1899-x': [1899], 'feat/2100-x': [2100], 'fix/999999-x': [999999],
     'fix/issue-39': [39], 'feat/issue-39-2': [39], 'fix/issue-2026-x': [2026], 'fix/39-2fa': [39],
   };
   for (const [rama, numeros] of Object.entries(casos)) assert.deepEqual(issuesDeRama(rama), numeros, rama);
@@ -19,7 +20,7 @@ test('número de issue en el nombre de la rama', () => {
 
 test('números de la rama que no son una issue', () => {
   const casos = ['main2', 'main', '39', '39-telefono', 'telefono-39', 'fix/telefono-39', 'fix/v2-39', 'chore/2026-12-23-notas',
-    'chore/23-12-2026', 'docs/2026-notas', 'chore/23-12-poda', 'fix/01-12-poda', 'fix/039-x', 'feat/0-x', 'fix/1.2.3', 'release/39-x',
+    'chore/23-12-2026', 'docs/2026-notas', 'feat/1900-x', 'feat/2099-x', 'fix/39-1900-x', 'chore/23-12-poda', 'fix/01-12-poda', 'fix/039-x', 'feat/0-x', 'fix/1.2.3', 'release/39-x',
     'feat/3d-visor', 'fix/24-24-x', 'fix/1234567-x', 'fix/issue-', 'fix/issues-39', 'a/fix/39-x', 'worktree-agent-39', '', null, undefined];
   for (const rama of casos) assert.deepEqual(issuesDeRama(rama), [], String(rama));
 });
@@ -91,6 +92,8 @@ test('carpeta en la que corre', () => {
   assert.equal(carpeta(`d=sub; cd "$d" && ${g}`), join(BASE, 'sub'));
   assert.equal(carpeta(`cd "$NO_SE_SABE" && ${g}`), null);
   assert.equal(carpeta(`cd - && ${g}`), null);
+  assert.equal(carpeta(`cd "$(git rev-parse --show-toplevel)" && ${g}`), BASE);
+  assert.equal(carpeta(`cd $(git rev-parse --show-toplevel)/.. && ${g}`), null);
   if (process.platform === 'win32') assert.equal(carpeta(`cd /c/repos/a && ${g}`).toLowerCase(), 'c:\\repos\\a');
 });
 
@@ -108,6 +111,13 @@ test('PowerShell', () => {
   assert.deepEqual(ramas('git switch `\n -c fix/39-x', ps), ['fix/39-x']);
   assert.deepEqual(ramas("Write-Output 'it''s; git switch -c fix/39-x'", ps), []);
   assert.deepEqual(ramas("$b = @'\nit's; \ngit switch -c fix/1-a\n'@\ngit switch -c fix/39-x", ps), ['fix/39-x']);
+  for (const c of ['$o = git switch -c fix/39-x 2>&1', '$o=git switch -c fix/39-x', '$o =git switch -c fix/39-x', '$o= git switch -c fix/39-x']) assert.deepEqual(ramas(c, ps), ['fix/39-x'], c);
+  for (const c of ["$r='fix/39-x'; git switch -c $r", "$r = 'fix/39-x'\ngit switch -c $r"]) assert.deepEqual(ramas(c, ps), ['fix/39-x'], c);
+  assert.deepEqual(ramas("$o = 'git switch -c fix/39-x'", ps), []);
+  assert.deepEqual(tipos('$url = gh pr create --fill; $n=gh issue create -t a', ps), ['pr', 'issue']);
+  assert.deepEqual(ramas('<#\ngit switch -c fix/39-x\n#>\nGet-ChildItem', ps), []);
+  assert.deepEqual(ramas('<# a #> git switch -c fix/39-x', ps), ['fix/39-x']);
+  assert.deepEqual(ramas("$b=@'\nit's;\ngit switch -c fix/1-a\n'@\ngit switch -c fix/39-x", ps), ['fix/39-x']);
   assert.equal(analizar('Set-Location sub; git switch -c fix/39-x', BASE, ps)[0].carpeta, join(BASE, 'sub'));
   assert.deepEqual(ramas('powershell -NoProfile -Command "git switch -c fix/39-x"'), ['fix/39-x']);
 });

@@ -74,6 +74,7 @@ export function repoDeUrl(url) {
 }
 const repoEn = (carpeta) => repoDeUrl(gitEn(carpeta, 'remote', 'get-url', 'origin'));
 const ramaActual = (carpeta) => gitEn(carpeta, 'branch', '--show-current') || null;
+const existeRama = (carpeta, rama) => gitEn(carpeta, 'rev-parse', '--verify', '--quiet', `refs/heads/${rama}`) !== null;
 
 const enUnaLinea = (t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
 
@@ -114,6 +115,8 @@ function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
     `query($dueno:String!,$nombre:String!,$etiqueta:String!${tablero ? ',$duenoTablero:String!,$numero:Int!,$campo:String!' : ''}){viewer{id login} repository(owner:$dueno,name:$nombre){id label(name:$etiqueta){id} ${pedidas.join(' ')}}${proyecto}}`,
     { dueno, nombre, etiqueta, ...(tablero && { duenoTablero: tablero.dueno, numero: tablero.numero, campo: tablero.campo }) },
   );
+  // Sin el permiso de los tableros, GitHub rechaza la consulta entera.
+  if (r.fallo && tablero && /required scopes/i.test(r.fallo)) return consultarIssues(consultar, repo, numeros, etiqueta);
   if (r.fallo) return r;
   if (!r.data.viewer || !r.data.repository) return { fallo: enUnaLinea(r.errores[0]?.message) || 'respuesta inesperada de GitHub' };
   const issues = new Map(numeros.map((n) => [n, r.data.repository[`i${n}`] ?? null]));
@@ -136,7 +139,7 @@ export function otraPersona(issue, yo, etiqueta) {
 function moverTarjetas(consultar, tablero, proyecto, issues, elegir) {
   const hechas = [], quietas = [], fallas = [];
   const todas = lista(issues.map((i) => i.number));
-  if (!proyecto) return { hechas, quietas, fallas: [`tarjeta de ${todas}: no se encontró el tablero o no tienes acceso`] };
+  if (!proyecto) return { hechas, quietas, fallas: [`tarjeta de ${todas}: no se encontró el tablero o falta el permiso (gh auth refresh -s project)`] };
   const alta = consultar(
     `mutation($p:ID!,$campo:String!){${issues.map((i) => `i${i.number}:addProjectV2ItemById(input:{projectId:$p,contentId:${JSON.stringify(i.id)}}){item{id fieldValueByName(name:$campo){... on ProjectV2ItemFieldSingleSelectValue{name}}}}`).join(' ')}}`,
     { p: proyecto.id, campo: tablero.campo },
@@ -244,7 +247,7 @@ function antes(entrada, medio) {
   if (!config) return null;
   if (config.error) return { aviso: `Tablero: ${config.error}. No se actualiza nada.` };
 
-  const porRepo = new Map(), utiles = [];
+  const porRepo = new Map(), utiles = [], enCarpeta = new Map();
   for (const a of acciones) {
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
@@ -255,7 +258,10 @@ function antes(entrada, medio) {
     const repo = repoEn(a.carpeta);
     if (!repo && a.carpeta && existsSync(join(a.carpeta, '.git'))) continue;
     if (repo && !tableroDe(config, repo) && !duenoConocido(config, repo)) continue;
-    utiles.push({ ...a, antes: repo ? ramaActual(a.carpeta) : null });
+    // La rama en la que estará la carpeta cuando le toque a esta orden.
+    const previa = enCarpeta.get(a.carpeta) ?? (repo ? ramaActual(a.carpeta) : null);
+    if (a.actual && a.rama) enCarpeta.set(a.carpeta, a.rama);
+    utiles.push({ ...a, antes: previa, existia: Boolean(repo && a.rama) && existeRama(a.carpeta, a.rama) });
     if (repo && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
   }
   if (!utiles.length) return null;
@@ -290,10 +296,14 @@ function enlaces(texto, ruta) {
 function despuesDeRamas(acciones, cwd, config, consultar) {
   const lineas = [], fallas = [], porRepo = new Map();
   for (const a of acciones) {
+    if (a.existia || (a.carpeta === null && a.rama === null)) continue;
+    // Si la carpeta no se pudo leer en el comando, se prueba con la de la sesión.
     const carpeta = a.carpeta ?? cwd, repo = repoEn(carpeta);
-    if (!repo) continue;
     const rama = a.rama ?? (a.actual ? ramaActual(carpeta) : null);
-    if (!rama || (a.rama === null && rama === a.antes) || gitEn(carpeta, 'rev-parse', '--verify', '--quiet', `refs/heads/${rama}`) === null) continue;
+    if (!repo || !rama || (a.rama === null && rama === a.antes) || !existeRama(carpeta, rama)) {
+      if (a.carpeta === null && issuesDeRama(a.rama).length) fallas.push(`${lista(issuesDeRama(a.rama))}: no se supo en qué carpeta se creó ${a.rama}`);
+      continue;
+    }
     const numeros = issuesDeRama(rama);
     if (!tableroDe(config, repo)) {
       if (numeros.length && duenoConocido(config, repo)) lineas.push(`${repo} no está en tablero.json: no se tocó ${lista(numeros)}. Si va en el tablero, agrégalo ahí.`);
@@ -301,7 +311,7 @@ function despuesDeRamas(acciones, cwd, config, consultar) {
     }
     if (numeros.length) porRepo.set(repo, new Set([...(porRepo.get(repo) ?? []), ...numeros]));
     // Las ramas de los bloques salen de la rama de la issue, que ya lleva el número.
-    else if (!issuesDeRama(a.desde && a.desde !== 'HEAD' ? a.desde.replace(/^origin\//, '') : a.antes).length) {
+    else if (!/^(?:main|master)$/.test(rama) && !issuesDeRama(a.desde && a.desde !== 'HEAD' ? a.desde.replace(/^origin\//, '') : a.antes).length) {
       lineas.push(`La rama ${rama} no lleva número de issue. Si es de una, su nombre es <tipo>/<número>-texto (git branch -m).`);
     }
   }

@@ -44,6 +44,17 @@ test('un nombre que no se puede leer se mira en git después', () => {
   assert.equal(despues('', repo), null, 'sigue en la misma rama');
 });
 
+test('carpeta que no se puede leer en el comando', () => {
+  const repo = repoNuevo();
+  assert.equal(antes('cd "$d" && git switch -c fix/39-x', repo), null);
+  assert.match(despues('', repo).additionalContext, /#39: no se supo en qué carpeta se creó fix\/39-x/);
+  // Sin carpeta ni nombre no se adivina: la rama de la sesión puede ser de otra issue.
+  git(repo, 'switch', '-c', 'fix/39-x');
+  antes('cd "$d" && git switch -c "$n"', repo);
+  assert.equal(despues('', repo), null);
+  assert.deepEqual(estado().issues[39], issue(39));
+});
+
 test('sin configuración, en otro repositorio o sin remoto, silencio', () => {
   for (const origen of ['https://github.com/otros/app.git', 'https://gitlab.com/equipo/app.git', null]) {
     assert.deepEqual(tomar('fix/39-x', repoNuevo(origen)), { previo: null, posterior: null });

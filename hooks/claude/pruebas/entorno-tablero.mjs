@@ -22,6 +22,7 @@ export function ghFalso(cuerpo) {
   hechas.push(query);
   const stderr = e.stderr ?? (/^mutation/.test(query) ? e.stderrMutacion : undefined);
   if (stderr !== undefined) return { status: 1, stdout: '', stderr };
+  if (e.sinPermiso && /ProjectV2/.test(query)) return { status: 1, stdout: '{"errors":[{"message":"Your token has not been granted the required scopes to execute this query."}]}', stderr: '' };
   const data = {}, errors = [];
   const porId = (id) => Object.values(e.issues).find((i) => i.id === id);
   const nodos = (l) => ({ nodes: l });
