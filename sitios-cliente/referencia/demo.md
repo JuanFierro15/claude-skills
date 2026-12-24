@@ -46,7 +46,8 @@ En la dirección publicada, no en el PC:
       404 del sitio.
 - [ ] Todas las páginas llevan `noindex`, y están los encabezados de
       `public/_headers`.
-- [ ] La imagen al compartir y los íconos cargan desde la dirección de la demo.
+- [ ] La imagen al compartir y los íconos cargan desde la dirección de la demo, y son
+      los finales, no los provisionales.
 - [ ] A 360 y 1440 px: sin desborde, sin errores en la consola y sin fallas de
       accesibilidad. Los demás tamaños se midieron después de los últimos arreglos.
 - [ ] Los textos legales corresponden al sitio: no hablan de un formulario que no

@@ -66,7 +66,8 @@ Orden: las del cliente, después un banco gratuito, después generadas.
   detrás: la revisión automática no lo ve.
 - Las letras del sitio se cargan desde el sitio. El CI corre en Linux, con otra
   letra de respaldo, y ahí puede desbordarse lo que en Windows cabe.
-- El orquestador deja hechos los íconos y la imagen al compartir (1200×630).
+- El orquestador reemplaza los íconos y la imagen al compartir (1200×630), que el
+  bloque `datos` dejó provisionales, por los finales.
 
 ## Revisión de diseño
 
