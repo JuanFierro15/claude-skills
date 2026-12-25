@@ -47,7 +47,7 @@ test('C7: con el PR dentro del texto o delante, se marca', () => {
 test('C8: lo que casi lo es no da salida ni llama', () => {
   preparar();
   for (const c of ['bash -c "$ORDEN"', 'bash -c "$AGY -p x --mode plan"', `bash -c "echo '${AGY}' > $S"`, 'bash -c "agy -p x --mode accept-edits > $S"', 'eval "$ORDEN"',
-    `echo eval "${AGY}"`, 'git commit -m "eval agy -p x --mode plan"', 'bash script.sh -c x', 'eval "$AGY -p x --mode plan"', `eval "echo '${AGY}'"`]) {
+    `echo eval "${AGY}"`, 'git commit -m "eval agy -p x --mode plan"', `bash script.sh -c '${AGY}'`, `bash -- -c '${AGY}'`, 'eval "$AGY -p x --mode plan"', `eval "echo '${AGY}'"`]) {
     assert.equal(antes(c, RAIZ), null, c);
   }
   assert.deepEqual([llamadas(), notas()], [[], []]);

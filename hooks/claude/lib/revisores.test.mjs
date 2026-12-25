@@ -133,7 +133,7 @@ test('las opciones que van junto a -c y después de él', () => {
     assert.deepEqual(programas(c), ['agy'], c);
   }
   // La palabra que se lleva `-o` no es el texto.
-  for (const c of [`bash -co '${AGY}'`, `bash -c -o '${AGY}'`, 'bash -c -e', 'bash -c --', 'bash script.sh -c x']) assert.deepEqual(revisores(c), [], c);
+  for (const c of [`bash -co '${AGY}'`, `bash -c -o '${AGY}'`, 'bash -c -e', 'bash -c --', `bash script.sh -c '${AGY}'`, `bash -x script.sh -c '${AGY}'`, `bash -- -c '${AGY}'`, `bash -- '${AGY}'`, `bash -c.x '${AGY}'`, `bash -c=x '${AGY}'`, `bash - -c '${AGY}'`, `bash -o -c '${AGY}'`, `bash --rcfile -c '${AGY}'`, `bash --init-file -c '${AGY}'`, `bash +c '${AGY}'`]) assert.deepEqual(revisores(c), [], c);
 });
 
 test('eval se lee uniendo sus argumentos y usa el dato de fuera', () => {

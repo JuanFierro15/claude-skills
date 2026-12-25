@@ -34,17 +34,21 @@ function leerPalabra(partes) {
   return { entero, inicio: hasta < 0 ? entero : entero.slice(0, hasta), texto: hasta < 0 ? entero : null };
 }
 
-// Lo que ejecuta el `-c` de un shell: la primera palabra que le sigue y no es otra
-// opción. Cada `o` u `O` de un grupo toma una palabra como valor.
+// Lo que ejecuta el `-c` de un shell. Lee sus opciones en orden, como él: acaban
+// en `--`, en `-` o en la primera palabra que no es una opción, que es el texto si
+// antes hubo una `c` y, si no, un script con sus propios argumentos. Cada `o` u `O`
+// de un grupo toma una palabra como valor.
 function textoDeC(args, shell) {
-  let i = args.findIndex((a, k) => k > shell && /^-[a-zA-Z]+$/.test(a.texto) && a.texto.includes('c'));
-  for (; i >= 0 && i < args.length; i++) {
+  let hayC = false;
+  for (let i = shell + 1; i < args.length; i++) {
     const { inicio, entero } = args[i];
-    // Un `-` solo termina las opciones, como `--`.
-    if (inicio === '--' || inicio === '-') return args[i + 1]?.entero;
-    if (!/^[-+]/.test(inicio)) return entero;
-    // Las opciones largas (`--no-rcs`, de zsh) no son un grupo: sus `o` no llevan valor.
-    if (!inicio.startsWith('--')) i += inicio.split(/[oO]/).length - 1;
+    if (inicio === '--' || inicio === '-') return hayC ? args[i + 1]?.entero : null;
+    if (!/^[-+]/.test(inicio)) return hayC ? entero : null;
+    if (inicio === '--rcfile' || inicio === '--init-file') i++;
+    if (inicio.startsWith('--')) continue;
+    if (!/^[-+][a-zA-Z]*$/.test(entero)) return null;
+    hayC ||= inicio.startsWith('-') && inicio.includes('c');
+    i += inicio.split(/[oO]/).length - 1;
   }
   return null;
 }
