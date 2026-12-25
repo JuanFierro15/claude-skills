@@ -104,7 +104,10 @@ si `ciclo.json` trae el campo `supervisor` (`{ modelo, effort, permisosEnVivo }`
 `"medium"` y `false`; `{}` equivale a los de defecto, y ausente o `null` lo
 desactiva). `effort` acepta los mismos valores que un rol de claude (`low`,
 `medium`, `high`, `xhigh`, `max`) y `modelo` no puede empezar con `-` (sería
-una opción de `claude`); si no, el bloque termina en `ERROR` con código 2. También puede correrse a mano:
+una opción de `claude`); si no, el bloque termina en `ERROR` con código 2. El
+evento `revision-pr` no lo llama el ciclo: su foto la arma el orquestador
+([revision-pr.md](revision-pr.md), sección 5) y la pasa a `--supervisar`.
+También puede correrse a mano:
 
 ```
 node ciclo-verificado/scripts/ciclo.mjs --supervisar <fotoDir> --modelo <modelo> [--effort <effort>] [--timeout <minutos>]
@@ -143,7 +146,9 @@ existía): `foto.json` (con `evento: "revision-previa"`, `turno: null`,
 `llamadas: []` y `detalleEvento` con el prompt del primer turno del
 implementador y el motor y modelo de los dos roles del par elegido), copias
 de `instruccion.md`, `criterios.md` y `ciclo.json`, y `agy-settings.json`
-solo si algún rol del par elegido es `agy` y hay `permisosAgy`.
+solo si algún rol del par elegido es `agy` y hay `permisosAgy`. En
+`revision-pr` son además obligatorios `ronda-1.md`, `ronda-2.md`,
+`propuesta.md` y `diff.patch`.
 
 ```json
 {
@@ -164,16 +169,38 @@ solo si algún rol del par elegido es `agy` y hay `permisosAgy`.
 ```
 
 - `evento`: `revision-previa`, `negacion`, `tiempo`, `veredicto-invalido`,
-  `pregunta` o `permiso`.
+  `pregunta`, `permiso` o `revision-pr`.
 - `turno`: obligatorio (`rol` es `implementador` o `verificador`; `ronda`,
   `minutosTranscurridos`, `timeoutMinutos` y `extensiones` son enteros >= 0),
-  salvo en `revision-previa`, donde es `null` o no está.
+  salvo en `revision-previa` y `revision-pr`, donde es `null` o no está (si
+  viene, se valida igual).
 - `llamadas`: arreglo, puede ser vacío; cada una con `herramienta` y `detalle`
   de texto y, si está, `negado` booleano.
 - `revisionAnterior`: `null`, ausente o `{ hora, accion, causa }` de texto no
   vacío (se revisan en ese orden; uno vacío da `foto invalida:
   revisionAnterior.<campo> no puede ser vacio`). Sin `causa` el supervisor no
   puede saber si un `relanzar` anterior fue por la misma causa.
+- `revisionPr`: solo en `revision-pr`, `{ pr, rondas, modeloPropuesta,
+  revisores }`. Se revisa después de lo anterior y en este orden, con el motivo
+  que da cada falla:
+  - `revisionPr` es un objeto: `foto invalida: revisionPr debe ser un objeto`;
+  - `pr`, entero mayor que 0: `foto invalida: revisionPr.pr debe ser un entero
+    mayor que 0`;
+  - `rondas`, exactamente 2: `foto invalida: revisionPr.rondas debe ser 2`, y
+    con un entero de 3 o más `foto invalida: revisionPr.rondas es <n>: desde la
+    cuarta ronda decide una persona`;
+  - `modeloPropuesta`, texto con algo más que blancos: `foto invalida:
+    revisionPr.modeloPropuesta debe ser texto no vacio`;
+  - `revisores`, arreglo con al menos un texto: `foto invalida:
+    revisionPr.revisores debe ser un arreglo con al menos un texto`, o `foto
+    invalida: revisionPr.revisores[<i>] debe ser texto no vacio`;
+  - `ronda-1.md`, `ronda-2.md`, `propuesta.md` y `diff.patch`, cada uno un
+    archivo normal (no un enlace) que se puede leer, en UTF-8, sin caracteres
+    nulos y con algo más que blancos: `foto invalida: <nombre> debe ser un
+    archivo con texto`. `>` de Windows PowerShell 5.1 guarda en UTF-16 y no
+    vale. En `revision-pr`, `foto.json` cumple lo mismo que esos cuatro, se mira
+    justo después de `evento` y su motivo es `foto invalida: foto.json debe ser
+    un archivo con texto`.
 - `validarFoto(fotoDir)` da `{ ok: true, foto }` o `{ ok: false, motivo }` con
   el campo que falló (`foto invalida: turno.ronda debe ser un entero >= 0`);
   nunca lanza.
@@ -192,6 +219,7 @@ estas reglas:
 | `veredicto-invalido` | `relanzar`, `avisar` |
 | `pregunta` | `responder`, `consultar` |
 | `permiso` | `permitir`, `negar` |
+| `revision-pr` | `continuar`, `consultar` |
 
 - `responder` exige `respuesta` (texto con algo más que blancos) y acepta
   cualquier `tipoCausa`; `respuesta` solo va con `responder`.
@@ -228,6 +256,8 @@ arreglo `permission_denials` de la salida, o `[]` si no es un arreglo). Da
   vacío o solo tiene espacios y un `timeoutMinutos` presente que no es un
   entero > 0 (`'10'`, `0`, `-1`, `1.5`, `1n`, `NaN`). La foto se valida antes
   que el modelo; sin `timeoutMinutos` se usa 10;
+- en `revision-pr`, el supervisor es el mismo modelo que propuso el arreglo o
+  que revisó, o no se puede saber (no lanza el motor; ver "El mismo modelo");
 - la plantilla tiene un marcador desconocido, un `{{` que queda al quitar los
   tres marcadores conocidos en una sola pasada (`{{FO{{EVENTO}}TO}}`) o no se
   puede leer: el motivo empieza con `plantilla:` (no lanza el motor);
@@ -237,6 +267,45 @@ arreglo `permission_denials` de la salida, o `[]` si no es un arreglo). Da
   de 0;
 - la salida no es JSON, trae `is_error` o no trae el veredicto estructurado;
 - el veredicto no cumple el esquema ni la tabla del evento.
+
+**El mismo modelo (solo `revision-pr`).** Después de validar `modelo`, `effort`
+y `timeoutMinutos` y antes de leer la plantilla, cada nombre de modelo se
+compara por su familia de Claude: en minúsculas, `opus`, `sonnet`, `haiku` o
+`fable` como palabra entera (a cada lado, el principio, el final o un carácter
+que no es letra). `sonnet`, `claude-sonnet-5-6` y ` Sonnet ` son el mismo;
+`opusplan` no nombra ninguno. No se lanza el motor y el motivo es:
+
+- `configuracion: en revision-pr modelo debe nombrar opus, sonnet, haiku o
+  fable`, si `modelo` no nombra exactamente una;
+- `configuracion: modelo no es un nombre de modelo reconocido`, si nombra una
+  pero no tiene la forma de Claude;
+- `configuracion: <campo> no dice que modelo de Claude es`, si
+  `revisionPr.modeloPropuesta` o `revisionPr.revisores[<i>]` contiene `claude` y
+  no nombra exactamente una;
+- `configuracion: el supervisor (<familia>) es el mismo modelo que propuso el
+  arreglo`;
+- `configuracion: el supervisor (<familia>) es el mismo modelo que reviso una de
+  las rondas`;
+- `configuracion: <campo> no es un nombre de modelo reconocido`, si ese nombre,
+  que pasó los chequeos anteriores, no tiene una forma aceptada.
+
+Las formas aceptadas son tres: un modelo de Claude (`claude-sonnet-5-6`), uno de
+otra casa (`gemini-4-neon-medium`) y una persona (`una persona`). Es una lista
+cerrada: un alias como `opusplan` o `default` no dice qué modelo trabajó. Cada
+nombre se compara entero, sin los blancos de los lados y en minúsculas:
+
+- Claude: `claude-` opcional; una familia (`opus`, `sonnet`, `haiku` o
+  `fable`); una versión opcional, pegada o con un guion, de números separados
+  por un solo punto o un solo guion (`5`, `-5-6`, `-4.5`, `-4-5-20250929`); y
+  `[1m]` opcional al final.
+- Gemini: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` o
+  `gemini-helium`, siempre con su nivel: `-low`, `-medium`, `-high` o `-xhigh`.
+- NaN: `deepseek-v4-flash` o `glm5.3-flash`, con `nan/` opcional antes y
+  `#high` opcional al final.
+- Una persona: el texto `una persona`.
+
+Un prefijo de otro proveedor (`anthropic/`, el de Bedrock) no vale. Un modelo
+que falte se agrega aquí y en el código.
 
 ### Vigía del tiempo (`tiempo` al 80 %)
 

@@ -346,6 +346,26 @@ reglas de delegación y de cuotas está en
   `hooks/claude/suite-en-github.mjs` no deja fusionar sin ese verde ni
   repetirla en el PC. Por eso los turnos del ciclo llevan `CICLO_TURNO=1`.
 
+- **La tercera ronda la decide el supervisor** (decisión de Miguel, 23-12-2026,
+  issue #63): 4 de 9 PR siguieron con bloqueantes tras dos rondas, y en uno la
+  propuesta esperó 20 horas una respuesta que fue "de acuerdo". Los límites miran
+  lo que cambia el arreglo y no el PR entero, porque casi todos los PR de esta
+  skill son de contratos. Decide Sonnet: importa que no sea el mismo modelo que
+  propuso o revisó, no la casa (Claude, Gemini). Medido con nueve casos (cinco de
+  rondas reales y cuatro variantes) por tres repeticiones: la primera plantilla no
+  pasó, porque prohibía corregir de paso un detalle anotado por el revisor; con la
+  segunda, 27 de 27. En las dos, ninguna aprobación indebida, tampoco cuando la
+  propuesta decía que no tocaba seguridad y sí la tocaba. Los nombres de modelo
+  van en una lista cerrada: la primera versión tomaba por ajeno todo nombre que no
+  conocía, y `opusplan` o `default` dejaban que un modelo juzgara su propio
+  arreglo. La segunda dejaba partes libres y aceptaba `gemini-4` u
+  `opus.anthropic.haiku`, que no dicen un solo modelo: quedaron los nombres que
+  se usan, sin más parte libre que los números de versión de Claude, y
+  `--modelo` cumple la misma forma. Quien decide como supervisor tampoco revisa
+  la tercera ronda (decisión de Miguel, 24-12-2026): sin cuota de Gemini, la
+  lista de revisores podía elegir al mismo Sonnet que había autorizado el
+  arreglo.
+
 - **El tablero lo mueve un gancho** (issue #94, 23-12-2026): etiquetar, asignar
   y mover la tarjeta al tomar una issue era una regla escrita y se olvidaba.
   `hooks/claude/tablero.mjs` lo hace al crear la rama, y pasa la tarjeta a «En
@@ -355,6 +375,22 @@ reglas de delegación y de cuotas está en
   revisiones de PR gastaron cerca del 2 % de la semanal, unos 0,4 % cada una.
   Ese día varios PR quedaron esperando con el 9,9 % disponible, porque se leyó
   el 10 % del límite de 5 h como si fuera el semanal.
+
+- **Tres niveles de rigor y atacar el diseño** (25-12-2026, decisión de Juan,
+  issues #113 y #114): 20 de los 40 escapes anotados hasta ese día nacieron, al
+  menos en parte, en el criterio, la instrucción o el diseño, y un caso rarísimo
+  frenaba un PR igual que uno grave. Ese día, atacar el diseño antes de programar
+  encontró 6 fallas en un plan y 11 en otro. La primera versión de estas reglas
+  aligeraba también las rondas y las mutaciones: el ataque encontró 14 fallas,
+  entre ellas que dejaba de bloquear una prueba que no puede fallar y que Opus
+  podía dar por bueno su propio arreglo. Por eso solo cambian cuándo se ataca el
+  plan, cuántos revisan y qué se hace con el caso raro, que se define por lo que
+  no es. Para el supervisor de la tercera ronda siguen contando solo contratos y
+  seguridad: con todo el nivel alto, no decidiría nunca en esta skill.
+- **Los modelos de agy solo revisan PR, también con Miguel** (25-12-2026, decisión
+  de Juan): el par sin NaN pasa de agy y Sonnet a Sonnet y Opus, el mismo del
+  respaldo. Opus sale de la lista de revisores (antes podía revisar los PR de ese
+  par, issue #53), porque ahora verifica sus bloques.
 
 ## Poda del 10-12-2026
 

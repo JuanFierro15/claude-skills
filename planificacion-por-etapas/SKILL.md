@@ -19,8 +19,7 @@ planificacion/
 ├── INDICE-BLOQUES.md       una fila por bloque (se consulta solo cuando hace falta)
 ├── DESIGN_SYSTEM.md        (si el proyecto lo tiene)
 ├── comun/
-│   ├── base.md             empieza con [MODO EJECUTOR]; contexto, stack, convenciones y reglas: va al inicio de toda instrucción de bloque
-│   └── agy-permisos.json   comandos que agy puede correr en los bloques (si hace falta, ver paso 3)
+│   └── base.md             empieza con [MODO EJECUTOR]; contexto, stack, convenciones y reglas: va al inicio de toda instrucción de bloque
 ├── etapas/
 │   └── <n>-<nombre-corto>/ numeración cronológica: 1-fase-1, 2-ajustes, ...
 │       ├── PLAN.md         plan (dice si está aprobado)
@@ -32,8 +31,8 @@ planificacion/
 │       │       ├── tarea.md                 parte propia del bloque
 │       │       ├── instruccion.md           base.md + tarea.md (o base + retoma + tarea)
 │       │       ├── criterios.md             criterios de aceptación (ciclo verificado)
+│       │       ├── ataque.md                qué encontró el ataque al diseño y qué cambió (si se hizo)
 │       │       ├── ciclo.json               configuración del ciclo
-│       │       ├── agy-permisos.json        solo si el bloque necesita una lista de agy propia
 │       │       ├── verificacion.md          la genera el script del ciclo
 │       │       ├── hallazgos-r<n>.md        los genera el script en cada corrección
 │       │       ├── resultado.json           resultado del ciclo
@@ -70,9 +69,9 @@ En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive den
 2. **Plan.** Si el pedido deja decisiones abiertas, primero se interroga a Juan (skill `interrogar`). Apartar la etapa ("Apartar antes de empezar", arriba), crear `etapas/<n>-<nombre>/` y escribir `PLAN.md` antes de tocar código. Debe incluir:
    - qué se pidió y qué hay hoy (con rutas);
    - las decisiones, con su porqué;
-   - los bloques, con quién los hace, sus rutas y las olas;
+   - los bloques, con su nivel (alto, normal o ligero) y el motivo, quién los hace, sus rutas y las olas;
    - la verificación, con los criterios de aceptación de cada bloque (skill
-     `ciclo-verificado`, sección 1);
+     `ciclo-verificado`, sección 1), y qué cambió después de atacar el diseño, en los bloques que lo llevan (misma sección);
    - los PR en que se parte la etapa, uno por tema y chicos para que la revisión de cada uno salga barata, con los bloques y los commits de cada uno;
    - una sección "Por aprobar".
 
@@ -92,7 +91,6 @@ En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive den
 
    Armar `instruccion.md = comun/base.md + tarea.md` en UTF-8 sin BOM. Empieza con `[MODO EJECUTOR]` porque `base.md` empieza así; el script rechaza la instrucción que no la tenga. Escribir `criterios.md` y `ciclo.json` como dice la skill `ciclo-verificado` (sección 2) y agregar la fila del bloque a `INDICE-BLOQUES.md`, si no quedó puesta al apartarlo.
 
-   **Permisos de agy:** si el implementador es agy y quien lanza no tiene `always-proceed` en su agy (Miguel, por ejemplo), el bloque necesita su lista de comandos permitidos en `comun/agy-permisos.json` (skill `ciclo-verificado`, `referencia/agy.md`).
 4. **Lanzar el ciclo** como dice la skill `ciclo-verificado` (sección 3): en segundo plano, un proceso por bloque, con `con-limite`. Los ciclos de una misma ola van en paralelo según la memoria libre, y sobre el mismo repositorio cada uno en su worktree.
 5. **Revisar el resultado del ciclo.** Leer `resultado.json` de cada bloque, no el diff de cada ronda, y actuar como dice la skill `ciclo-verificado` (sección 5). Antes de relanzar un bloque, guardar su `resultado.json` como `resultado-intento<N>.json` (1 la primera vez, 2 la segunda): el ciclo nuevo lo pisa, y con él el consumo del intento.
 6. **Cerrar.**
@@ -102,7 +100,7 @@ En el `.gitignore` del repo de código: `planificacion/` (si la carpeta vive den
    - El texto del PR termina con una sección "Riesgo al fusionar": si se deshace con un revert o no (una migración, un cambio en datos guardados o en un contrato que otros ya usan no se deshacen solos) y qué toca (el radio de impacto que da `codegraph_explore` de lo que cambió; sin índice, los llamadores con `grep`).
    - Escribir `REPORTE.md`: commits, bloques con sus correcciones y escalados, ajustes del coordinador sobre el trabajo delegado, verificación con números, pendientes manuales y cambios en la forma de trabajar. Antes de las métricas va una sección "Escapes": cada error que pasó el ciclo y encontró alguien después (la revisión sin ventana, el revisor del PR o Juan), con quién lo encontró, el tipo y la regla que lo cubre; si no hubo, se dice. Cada escape se copia el mismo día en `~/.claude/referencias/escapes-del-ciclo.md` (skill `ciclo-verificado`, "Métricas y escapes"). Cierra con una sección "Métricas del ciclo", para comparar etapas y decidir ajustes al flujo:
      - por bloque: la tabla, el resumen y la tabla por modelo que escribe `node "$HOME/.claude/skills/ciclo-verificado/scripts/ciclo.mjs" --metricas planificacion/etapas/<NN-nombre>/bloques` (quién implementó cada intento, las rondas con las de los intentos anteriores, los intentos, los tokens, el costo y la duración; un bloque relanzado suma sus `resultado-intento<N>.json`). Un bloque que escaló y resolvió el coordinador se anota debajo de la tabla, con lo que hizo;
-     - por PR: las rondas de revisión, quién revisó (Neon, Carbon, Sonnet u Opus) y lo que gastó cada una. Con Neon o Carbon, lo que gastó de la semanal y del límite de 5 h de Gemini: `agy usage` solo da el valor del momento, así que en cada ronda se anota antes y después en `revision/<neon|carbon>-pr<n>-r<k>.txt`. Con Sonnet u Opus, el `total_cost_usd` de su JSON, que se guarda en `revision/<sonnet|opus>-pr<n>-r<k>.json`. Si un PR se revisa después de escribir el reporte, esta parte se completa cuando se revisa.
+     - por PR: las rondas de revisión, quién revisó (Neon, Carbon o Sonnet), la línea `Rigor` (skill `ciclo-verificado`, "Métricas y escapes") y lo que gastó cada una. Con Neon o Carbon, lo que gastó de la semanal y del límite de 5 h de Gemini: `agy usage` solo da el valor del momento, así que en cada ronda se anota antes y después en `revision/<neon|carbon>-pr<n>-r<k>.txt`. Con Sonnet, el `total_cost_usd` de su JSON, que se guarda en `revision/sonnet-pr<n>-r<k>.json`. Si un PR se revisa después de escribir el reporte, esta parte se completa cuando se revisa.
    - Cerrar la fila de la etapa en el README.
 7. **Reglas que cambian en la sesión:**
    - Si son del proyecto, se corrigen en su `CLAUDE.md`, `GEMINI.md`, `comun/base.md` y README a la vez, y se anotan en el reporte.

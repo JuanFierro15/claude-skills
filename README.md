@@ -144,9 +144,9 @@ Requisitos de `ciclo-verificado`:
   en el repositorio (su formato está en
   [referencia/script.md](ciclo-verificado/referencia/script.md)). Sin ese
   archivo, sin cupo o si no se puede leer el uso de NaN, los bloques con
-  `respaldo` corren en Claude Code (Sonnet implementa y Opus verifica). Quien no tiene NaN puede usar agy como
-  implementador, con Sonnet verificando
-  ([referencia/agy.md](ciclo-verificado/referencia/agy.md)).
+  `respaldo` corren en Claude Code (Sonnet implementa y Opus verifica). Ese es
+  también el par de quien no tiene NaN. agy solo se usa para revisar PR
+  ([referencia/revision-pr.md](ciclo-verificado/referencia/revision-pr.md)).
 - Recomendado: el repositorio
   [procesos](https://github.com/JuanFierro15/procesos), clonado en
   `~/.claude/herramientas/procesos`. Su `con-limite.mjs` lanza el ciclo y, si
@@ -196,7 +196,8 @@ proceso lo cerraron (`1`, sin señal) o si se cayó solo (un código grande, com
 `3221225477`). En GitHub, el `.tap` de una parte que falla queda como artefacto
 de la corrida.
 
-En Linux varias pruebas fallan, porque suponen Windows.
+En Linux varias pruebas fallan, porque suponen Windows. En GitHub corren ahí solo
+las que cierran un árbol de procesos.
 
 ## Estructura del repositorio
 
