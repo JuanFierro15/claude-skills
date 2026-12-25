@@ -146,7 +146,7 @@ test('C6 y C8: tabla de modelos escrita a mano, sin lanzar el motor en los recha
     ['sonnet', { revisores: ['claude5sonnet'] }, revisor],
     ['sonnet', { modeloPropuesta: 'x-sonnet-5' }, autor],
     ['claude-sonnet-5-6', { revisores: ['sonnet'] }, revisor],
-    ['us.anthropic.claude-sonnet-5-6-v1:0', { modeloPropuesta: ' Sonnet ' }, autor],
+    ['us.anthropic.claude-sonnet-5-6-v1:0', { modeloPropuesta: ' Sonnet ' }, 'configuracion: modelo no es un nombre de modelo reconocido'],
     ['opusplan', {}, supervisor],
     ['default', {}, supervisor],
     ['claude-opus-sonnet', {}, supervisor],
@@ -170,7 +170,7 @@ test('C8: un texto largo hostil se resuelve en menos de un segundo', async (t) =
     const inicio = Date.now();
     const res = await ejecutarSupervisor({ fotoDir: guardar(raiz, fotoPr()), modelo: largo });
     assert.ok(Date.now() - inicio < 1000);
-    assert.equal(res.motivo, 'configuracion: en revision-pr modelo debe nombrar opus, sonnet, haiku o fable');
+    assert.deepEqual(res, { ok: false, motivo: 'configuracion: en revision-pr modelo debe nombrar opus, sonnet, haiku o fable' });
   }
   assert.equal(llamadas(), 0);
 });

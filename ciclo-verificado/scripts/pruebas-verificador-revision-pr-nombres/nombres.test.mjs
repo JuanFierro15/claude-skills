@@ -69,6 +69,8 @@ test('C1: autor, primer revisor, el del medio y el ultimo se rechazan con su cam
     // Otros intentos: saltos de linea, controles, otras letras parecidas y mezclas.
     'opus\ndefault', 'default\nopus', 'una persona\ndefault', 'gemini-4\u200b', '\u043epus', 'una  persona', 'opus/default',
     'anthropic/anthropic.opus', 'us.anthropic/opus', 'gemini-٤', 'haiku٥', 'constructor', '__proto__', '[1m]', 'best',
+    // Salen de los aceptados en B10.3.
+    'claude-3-5-haiku-20241022', 'anthropic/claude-opus-5-6', 'us.anthropic.claude-opus-5-6-v1:0',
   ];
   for (const nombre of nombres) {
     for (const [cambios, campo] of [
@@ -88,8 +90,8 @@ test('C2: los nombres aceptados llegan al motor como autor y como ultimo revisor
   const raiz = crearRaiz(t);
   const llamadas = motor(t, raiz);
   const nombres = [
-    'opus', ' Opus ', 'opus[1m]', 'claude-opus-5-6', 'claude-opus-5-6[1m]', 'claude-3-5-haiku-20241022', 'haiku5',
-    'anthropic/claude-opus-5-6', 'us.anthropic.claude-opus-5-6-v1:0', 'gemini-4-neon-medium', 'gemini-4-carbon-high',
+    'opus', ' Opus ', 'opus[1m]', 'claude-opus-5-6', 'claude-opus-5-6[1m]', 'haiku5',
+    'gemini-4-neon-medium', 'gemini-4-carbon-high',
     'deepseek-v4-flash', 'nan/deepseek-v4-flash#high', 'nan/glm5.3-flash#high', PERSONA,
   ];
   for (const nombre of nombres) {

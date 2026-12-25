@@ -1557,7 +1557,7 @@ test('B10.1 C2: revision-pr vale sin turno o con turno nulo y rechaza un turno m
   });
   for (const evento of ['tiempo', 'negacion', 'veredicto-invalido', 'pregunta', 'permiso']) {
     const res = validarFoto(conFoto(raiz, { ...fotoBase(evento), turno: null }, evento));
-    assert.equal(res.motivo, 'foto invalida: turno debe ser un objeto', evento);
+    assert.deepEqual(res, { ok: false, motivo: 'foto invalida: turno debe ser un objeto' }, evento);
   }
 });
 
@@ -1660,24 +1660,24 @@ test('B10.1 C5: los chequeos de revisionPr van en orden y despues de los de siem
   foto.revisionPr = { pr: 0, rondas: 1, modeloPropuesta: '', revisores: [] };
   const fotoDir = conFoto(raiz, foto);
   for (const archivo of ARCHIVOS_REVISION_PR) fs.rmSync(path.join(fotoDir, archivo));
-  const motivo = () => validarFoto(fotoDir).motivo;
+  const rechazo = (motivo) => assert.deepEqual(validarFoto(fotoDir), { ok: false, motivo });
   const reescribir = () => escribirFoto(fotoDir, foto);
 
-  assert.equal(motivo(), 'foto invalida: llamadas debe ser un arreglo');
+  rechazo('foto invalida: llamadas debe ser un arreglo');
   foto.llamadas = [];
   for (const [campo, valor, esperado] of [
-    ['pr', 51, 'revisionPr.pr debe'],
-    ['rondas', 2, 'revisionPr.rondas debe'],
-    ['modeloPropuesta', 'opus', 'revisionPr.modeloPropuesta debe'],
-    ['revisores', ['a'], 'revisionPr.revisores debe'],
+    ['pr', 51, 'foto invalida: revisionPr.pr debe ser un entero mayor que 0'],
+    ['rondas', 2, 'foto invalida: revisionPr.rondas debe ser 2'],
+    ['modeloPropuesta', 'opus', 'foto invalida: revisionPr.modeloPropuesta debe ser texto no vacio'],
+    ['revisores', ['a'], 'foto invalida: revisionPr.revisores debe ser un arreglo con al menos un texto'],
   ]) {
     reescribir();
-    assert.ok(motivo().startsWith(`foto invalida: ${esperado}`), motivo());
+    rechazo(esperado);
     foto.revisionPr[campo] = valor;
   }
   reescribir();
   for (const archivo of ARCHIVOS_REVISION_PR) {
-    assert.equal(motivo(), `foto invalida: ${archivo} debe ser un archivo con texto`);
+    rechazo(`foto invalida: ${archivo} debe ser un archivo con texto`);
     fs.writeFileSync(path.join(fotoDir, archivo), 'texto\n', 'utf8');
   }
   assert.equal(validarFoto(fotoDir).ok, true);
@@ -1796,9 +1796,12 @@ test('B10.1 C6: el mismo modelo se mira despues de la configuracion y antes de l
   const fotoDir = conRevisionPr(raiz, { modeloPropuesta: 'sonnet' });
   const correr = (extra) => ejecutarSupervisor({ fotoDir, modelo: 'sonnet', ...extra });
 
-  assert.match((await correr({ effort: ' ' })).motivo, /^configuracion: effort /);
-  assert.match((await correr({ timeoutMinutos: 0 })).motivo, /^configuracion: timeoutMinutos /);
-  assert.equal((await correr({ modelo: ' ' })).motivo, 'configuracion: modelo debe ser texto no vacio');
+  assert.deepEqual(await correr({ effort: ' ' }), { ok: false, motivo: 'configuracion: effort debe ser texto no vacio' });
+  assert.deepEqual(await correr({ timeoutMinutos: 0 }), {
+    ok: false,
+    motivo: 'configuracion: timeoutMinutos debe ser un entero mayor que 0',
+  });
+  assert.deepEqual(await correr({ modelo: ' ' }), { ok: false, motivo: 'configuracion: modelo debe ser texto no vacio' });
   assert.deepEqual(await correr({ rutaPlantilla: path.join(raiz, 'no-existe.md') }), MISMO_AUTOR('sonnet'));
   sinMotor(escenario);
 });
@@ -1891,6 +1894,8 @@ test('B10.1 C12: referencia/script.md documenta revision-pr con los motivos del 
     'configuracion: el supervisor (<familia>) es el mismo modelo que propuso el arreglo',
     'configuracion: el supervisor (<familia>) es el mismo modelo que reviso una de las rondas',
     'configuracion: <campo> no es un nombre de modelo reconocido',
+    'foto invalida: foto.json debe ser un archivo con texto',
+    'configuracion: modelo no es un nombre de modelo reconocido',
     '[revision-pr.md](revision-pr.md), sección 5',
   ]) {
     assert.ok(seccion.includes(frase), frase);
@@ -1915,6 +1920,10 @@ test('B10.2 C1: un nombre sin una forma aceptada se rechaza con su campo y sin l
     'deepseek-4', 'deepseek-vx', 'glm5#', 'glm5#2', 'glm5#high default', 'glm5 default',
     // Una persona.
     'no una persona', 'una persona mas',
+    // Salen de la lista en B10.3.
+    'claude-3-5-haiku-20241022', 'anthropic/claude-opus-5-6', 'us.anthropic.claude-opus-5-6-v1:0',
+    'anthropic.claude-opus-5', 'ab.anthropic.opus', 'abcdef.anthropic.opus', '3-opus', 'claude-10-5-opus',
+    'claude-opus-5-6-v1', 'gemini-3.1-pro', 'glm5',
   ];
   let n = 0;
   for (const nombre of nombres) {
@@ -1943,12 +1952,10 @@ test('B10.2 C2: cada forma aceptada llega al motor como autor y como revisor', a
   const casos = [
     ...[
       'opus', ' Opus ', 'opus[1m]', 'claude-opus-5-6', 'claude-opus-5-6[1m]',
-      'claude-3-5-haiku-20241022', 'haiku5', 'anthropic/claude-opus-5-6',
-      'us.anthropic.claude-opus-5-6-v1:0', 'gemini-4-neon-medium', 'gemini-4-carbon-high',
+      'haiku5', 'gemini-4-neon-medium', 'gemini-4-carbon-high',
       'deepseek-v4-flash', 'nan/deepseek-v4-flash#high', 'nan/glm5.3-flash#high', 'una persona',
       // Cada parte opcional de las formas.
-      'anthropic.claude-opus-5', 'ab.anthropic.opus', 'abcdef.anthropic.opus', '3-opus', 'claude-10-5-opus',
-      'fable', 'haiku', 'opus-4.5', 'claude-opus-5-6-v1', 'gemini-3.1-pro', 'glm5', ' Una Persona ',
+      'fable', 'haiku', 'opus-4.5', ' Una Persona ',
     ].map((nombre) => [nombre, 'sonnet']),
     ['sonnet', 'opus'],
     ['claude-sonnet-5-6', 'opus'],
@@ -2052,6 +2059,261 @@ test('B10.2 C6: un enlace no vale aunque apunte a un archivo bueno', async (t) =
     assert.deepEqual(validarFoto(fotoDir), esperado, archivo);
     assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo: 'sonnet' }), esperado, archivo);
     lstat.mock.restore();
+  }
+  sinMotor(escenario);
+});
+
+// ------------------------------- lista exacta de modelos y foto.json (B10.3)
+
+const SUPERVISOR_NO_RECONOCIDO = { ok: false, motivo: 'configuracion: modelo no es un nombre de modelo reconocido' };
+const SUPERVISOR_SIN_FAMILIA = {
+  ok: false,
+  motivo: 'configuracion: en revision-pr modelo debe nombrar opus, sonnet, haiku o fable',
+};
+const FOTO_SIN_TEXTO = { ok: false, motivo: 'foto invalida: foto.json debe ser un archivo con texto' };
+
+test('B10.3 C1: un nombre fuera de la lista exacta se rechaza como autor y como revisor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const nombres = [
+    // Claude.
+    'opus.anthropic.haiku', 'anthropic/claude-opus-5-6', 'anthropic.opus', 'us.anthropic.claude-opus-5-6-v1:0',
+    'claude-3-5-haiku-20241022', '3-opus', 'claude-opus-5-6-v1', 'opus-5-', 'opus5..6', 'opus-5.-6', 'opus--5',
+    'opus.5', 'opus[1m]5', 'opus[1m][1m]', 'opus[1]', 'opus[m]',
+    // Gemini.
+    'gemini-4', 'gemini-4-default', 'gemini-4-neon', 'gemini-helium', 'gemini-4-neon-y-carbon', 'gemini-4-opus',
+    'gemini-4-neon-max', 'gemini-4-neon-high-low', 'gemini-3-neon-high', 'gemini-4-helium-high',
+    'gemini-pro-orchestrator', 'gemini-neon-high', 'gemini-4-neonhigh', 'gemini-heliumhigh',
+    'mi-gemini-4-neon-high', 'mi-gemini-helium-high',
+    // NaN.
+    'deepseek-v4', 'deepseek-v4-default', 'glm5', 'glm5#default', 'glm5.3-flash#max', 'glm5x3-flash',
+    'nan/nan/glm5.3-flash', 'nan/opus', 'nanglm5.3-flash', 'xglm5.3-flash', 'xan/glm5.3-flash',
+    'xdeepseek-v4-flash', 'glm5.3-flashx', 'glm5.3-flash#highx', 'glm5.3-flashhigh', 'glm5.3-flash#high#high',
+  ];
+  let n = 0;
+  for (const nombre of nombres) {
+    for (const [cambios, campo] of [
+      [{ modeloPropuesta: nombre }, 'revisionPr.modeloPropuesta'],
+      [{ revisores: [nombre, 'una persona'] }, 'revisionPr.revisores[0]'],
+      [{ revisores: ['una persona', nombre] }, 'revisionPr.revisores[1]'],
+    ]) {
+      n += 1;
+      const fotoDir = conRevisionPr(raiz, cambios, `f${n}`);
+      assert.deepEqual(
+        await ejecutarSupervisor({ fotoDir, modelo: 'sonnet' }),
+        NO_RECONOCIDO(campo),
+        `${nombre} en ${campo}`,
+      );
+    }
+  }
+  sinMotor(escenario);
+});
+
+test('B10.3 C2: cada nombre de la lista exacta llega al motor como autor y como revisor', async (t) => {
+  const raiz = crearRaiz(t);
+  const paso = { salida: salidaClaude(veredictoValido('continuar')) };
+  const niveles = ['low', 'medium', 'high', 'xhigh'];
+  const gemini = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-helium'].flatMap((base) =>
+    niveles.map((nivel) => `${base}-${nivel}`),
+  );
+  const casos = [
+    ...[
+      'opus', ' Opus ', 'opus[1m]', 'claude-opus-5-6', 'claude-opus-5-6[1m]', 'haiku5', 'opus-4.5', 'opus-10',
+      'claude-haiku-4-5-20251001', 'fable', ...gemini, 'deepseek-v4-flash', 'deepseek-v4-flash#high',
+      'nan/deepseek-v4-flash', 'nan/deepseek-v4-flash#high', 'glm5.3-flash', 'glm5.3-flash#high',
+      'nan/glm5.3-flash', 'nan/glm5.3-flash#high', 'una persona',
+    ].map((nombre) => [nombre, 'sonnet']),
+    ['claude-sonnet-5-6', 'opus'],
+  ];
+  for (const [i, [nombre, supervisor]] of casos.entries()) {
+    const escenario = prepararMotor(t, raiz, [paso, paso]);
+    for (const [j, cambios] of [
+      { modeloPropuesta: nombre, revisores: ['una persona'] },
+      { modeloPropuesta: 'una persona', revisores: ['una persona', nombre] },
+    ].entries()) {
+      const fotoDir = conRevisionPr(raiz, cambios, `f${i}-${j}`);
+      const res = await ejecutarSupervisor({ fotoDir, modelo: supervisor });
+      assert.equal(res.ok, true, `${nombre}: ${res.motivo}`);
+    }
+    assert.equal(leerLlamadas(escenario).length, 2, nombre);
+  }
+});
+
+test('B10.3 C3: el supervisor sin la forma de Claude se rechaza sin lanzar el motor', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const fotoDir = conRevisionPr(raiz);
+  const nombres = [
+    'opusplan-sonnet', 'sonnet default', 'gemini-4-sonnet', '-sonnet', 'anthropic/claude-sonnet-5-6',
+    'us.anthropic.claude-sonnet-5-6-v1:0', 'claude-3-5-sonnet',
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/sonnet',
+  ];
+  for (const modelo of nombres) {
+    assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo }), SUPERVISOR_NO_RECONOCIDO, modelo);
+  }
+  const env = { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario };
+  // El que empieza con guion no llega aqui: la linea de comandos lo toma por una opcion.
+  for (const modelo of nombres.filter((nombre) => !nombre.startsWith('-'))) {
+    const res = correrSupervisar([fotoDir, '--modelo', modelo], env);
+    assert.equal(res.status, 1, `${modelo}: ${res.stderr}`);
+    assert.deepEqual(JSON.parse(res.stdout), SUPERVISOR_NO_RECONOCIDO, modelo);
+  }
+  const conGuion = correrSupervisar([fotoDir, '--modelo', '-sonnet'], env);
+  assert.equal(conGuion.status, 2, conGuion.stdout);
+  assert.equal(conGuion.stdout, '');
+  assert.ok(conGuion.stderr.startsWith('uso: node ciclo-verificado/scripts/ciclo.mjs --supervisar '), conGuion.stderr);
+  sinMotor(escenario);
+});
+
+test('B10.3 C4: un supervisor valido llega al motor con el texto que se le dio', async (t) => {
+  const raiz = crearRaiz(t);
+  const paso = { salida: salidaClaude(veredictoValido('continuar')) };
+  const fotoDir = conRevisionPr(raiz);
+  const nombres = [
+    'sonnet', 'Sonnet', ' Sonnet ', 'claude-sonnet-5-6', 'claude-sonnet-5-6[1m]', 'sonnet5', 'haiku', 'fable',
+  ];
+  for (const modelo of nombres) {
+    const escenario = prepararMotor(t, raiz, [paso]);
+    const res = await ejecutarSupervisor({ fotoDir, modelo });
+    assert.equal(res.ok, true, `${modelo}: ${res.motivo}`);
+    assert.equal(valorDe(leerLlamadas(escenario)[0].argv, '--model'), modelo);
+  }
+  const escenario = crearEscenario(raiz, [paso], 'por-linea.json');
+  const env = { CICLO_CLAUDE: RUTA_CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escenario };
+  const res = correrSupervisar([fotoDir, '--modelo', 'sonnet'], env);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(valorDe(leerLlamadas(escenario)[0].argv, '--model'), 'sonnet');
+});
+
+test('B10.3 C5: la familia del supervisor va antes que su forma y los otros nombres despues', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const casos = [
+    ['opusplan', { modeloPropuesta: 'default' }, SUPERVISOR_SIN_FAMILIA],
+    ['claude-opus-sonnet', { modeloPropuesta: 'default' }, SUPERVISOR_SIN_FAMILIA],
+    ['sonnet default', { modeloPropuesta: 'sonnet' }, SUPERVISOR_NO_RECONOCIDO],
+    ['anthropic/claude-sonnet-5-6', { modeloPropuesta: 'claude' }, SUPERVISOR_NO_RECONOCIDO],
+    ['sonnet default', { modeloPropuesta: 'default' }, SUPERVISOR_NO_RECONOCIDO],
+    [
+      'sonnet',
+      { modeloPropuesta: 'claude', revisores: ['default'] },
+      { ok: false, motivo: 'configuracion: revisionPr.modeloPropuesta no dice que modelo de Claude es' },
+    ],
+    ['sonnet', { modeloPropuesta: 'sonnet', revisores: ['default'] }, MISMO_AUTOR('sonnet')],
+    ['sonnet', { modeloPropuesta: 'default', revisores: ['sonnet'] }, NO_RECONOCIDO('revisionPr.modeloPropuesta')],
+  ];
+  for (const [i, [modelo, cambios, esperado]] of casos.entries()) {
+    const fotoDir = conRevisionPr(raiz, cambios, `f${i}`);
+    assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo }), esperado, `caso ${i}`);
+  }
+  sinMotor(escenario);
+});
+
+// Una foto de `evento` cuyo foto.json queda en Windows-1252, con una tilde.
+function conFotoWindows1252(raiz, evento, nombre, cambios = {}) {
+  const foto = { ...fotoBase(evento), detalleEvento: 'revisi\u00f3n', ...cambios };
+  const fotoDir = conFoto(raiz, foto, nombre);
+  fs.writeFileSync(path.join(fotoDir, 'foto.json'), Buffer.from(JSON.stringify(foto), 'latin1'));
+  return fotoDir;
+}
+
+// Simula lo que diria lstat de foto.json si fuera un enlace.
+function simularEnlaceFoto(t, fotoDir) {
+  const rutaFoto = path.join(fotoDir, 'foto.json');
+  const lstatOriginal = fs.lstatSync;
+  return t.mock.method(fs, 'lstatSync', (ruta, ...resto) =>
+    ruta === rutaFoto ? { isFile: () => false, isSymbolicLink: () => true } : lstatOriginal(ruta, ...resto),
+  );
+}
+
+test('B10.3 C6: en revision-pr, foto.json que no es texto en UTF-8 invalida la foto', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const posteriores = [{}, { bloque: 5 }, { llamadas: 'x' }, { revisionPr: null }];
+  for (const [i, cambios] of posteriores.entries()) {
+    const fotoDir = conFotoWindows1252(raiz, 'revision-pr', `latin-${i}`, cambios);
+    assert.deepEqual(validarFoto(fotoDir), FOTO_SIN_TEXTO, `caso ${i}`);
+    assert.deepEqual(await ejecutarSupervisor({ fotoDir, modelo: 'sonnet' }), FOTO_SIN_TEXTO, `caso ${i}`);
+  }
+
+  const enlace = conRevisionPr(raiz, {}, 'enlace');
+  const lstat = simularEnlaceFoto(t, enlace);
+  assert.deepEqual(validarFoto(enlace), FOTO_SIN_TEXTO);
+  assert.deepEqual(await ejecutarSupervisor({ fotoDir: enlace, modelo: 'sonnet' }), FOTO_SIN_TEXTO);
+  lstat.mock.restore();
+
+  const conTildes = JSON.stringify({ ...fotoBase('revision-pr'), detalleEvento: 'revisi\u00f3n \u00f1' }, null, 2);
+  const buenos = [conTildes, `\ufeff${conTildes}`, conTildes.replaceAll('\n', '\r\n')];
+  for (const [i, contenido] of buenos.entries()) {
+    const fotoDir = conRevisionPr(raiz, {}, `bueno-${i}`);
+    fs.writeFileSync(path.join(fotoDir, 'foto.json'), contenido, 'utf8');
+    const res = validarFoto(fotoDir);
+    assert.equal(res.ok, true, `bueno ${i}: ${res.motivo}`);
+  }
+  sinMotor(escenario);
+});
+
+test('B10.3 C6: lo que ya se rechazaba de foto.json conserva su motivo', (t) => {
+  const raiz = crearRaiz(t);
+  const vacia = path.join(raiz, 'vacia');
+  fs.mkdirSync(vacia);
+  assert.deepEqual(validarFoto(vacia), { ok: false, motivo: 'foto invalida: no se pudo leer foto.json (ENOENT)' });
+
+  const utf16 = Buffer.from(`\ufeff${JSON.stringify(fotoBase('revision-pr'))}`, 'utf16le');
+  for (const [i, contenido] of [Buffer.from('no es json'), utf16].entries()) {
+    const fotoDir = conRevisionPr(raiz, {}, `no-json-${i}`);
+    fs.writeFileSync(path.join(fotoDir, 'foto.json'), contenido);
+    assert.deepEqual(validarFoto(fotoDir), { ok: false, motivo: 'foto invalida: foto.json no es JSON' }, `caso ${i}`);
+  }
+
+  const version = conFotoWindows1252(raiz, 'revision-pr', 'version', { version: 2 });
+  assert.deepEqual(validarFoto(version), { ok: false, motivo: 'foto invalida: version debe ser 1' });
+  const evento = conFotoWindows1252(raiz, 'revision-pr', 'evento', { evento: 'otro' });
+  assert.deepEqual(validarFoto(evento), {
+    ok: false,
+    motivo:
+      'foto invalida: evento debe ser uno de revision-previa, negacion, tiempo, veredicto-invalido, pregunta, permiso, revision-pr',
+  });
+});
+
+test('B10.3 C7: en los otros eventos foto.json no se comprueba como archivo de texto', (t) => {
+  const raiz = crearRaiz(t);
+  for (const evento of ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido', 'pregunta', 'permiso']) {
+    const latin = conFotoWindows1252(raiz, evento, `latin-${evento}`);
+    assert.equal(validarFoto(latin).ok, true, evento);
+
+    const enlace = conFoto(raiz, fotoBase(evento), `enlace-${evento}`);
+    const lstat = simularEnlaceFoto(t, enlace);
+    assert.equal(validarFoto(enlace).ok, true, evento);
+    lstat.mock.restore();
+  }
+});
+
+test('B10.3 C8: un nombre hecho para demorar las expresiones responde en menos de un segundo', async (t) => {
+  const raiz = crearRaiz(t);
+  const escenario = prepararMotor(t, raiz, [{ salida: salidaClaude(veredictoValido('continuar')) }]);
+  const n = 100000;
+  const sinDecirCual = { ok: false, motivo: 'configuracion: revisionPr.revisores[0] no dice que modelo de Claude es' };
+  const revisor = NO_RECONOCIDO('revisionPr.revisores[0]');
+  const casos = [
+    [`opus${'-5'.repeat(n)}!`, revisor, SUPERVISOR_NO_RECONOCIDO],
+    [`opus${'5.'.repeat(n)}!`, revisor, SUPERVISOR_NO_RECONOCIDO],
+    [`opus${'5'.repeat(n)}!`, revisor, SUPERVISOR_NO_RECONOCIDO],
+    [`${'claude-'.repeat(n)}!`, sinDecirCual, SUPERVISOR_SIN_FAMILIA],
+    [`${'claude-'.repeat(n)}opus!`, revisor, SUPERVISOR_NO_RECONOCIDO],
+    [`gemini-4-neon-high${'-'.repeat(n)}!`, revisor, SUPERVISOR_SIN_FAMILIA],
+  ];
+  const medir = async (fotoDir, modelo, esperado, caso) => {
+    const inicio = Date.now();
+    const res = await ejecutarSupervisor({ fotoDir, modelo });
+    assert.ok(Date.now() - inicio < 1000, `${caso}: debia resolver en menos de un segundo`);
+    assert.deepEqual(res, esperado, caso);
+  };
+  const buena = conRevisionPr(raiz, {}, 'buena');
+  for (const [i, [nombre, comoRevisor, comoSupervisor]] of casos.entries()) {
+    const fotoDir = conRevisionPr(raiz, { revisores: [nombre] }, `f${i}`);
+    await medir(fotoDir, 'sonnet', comoRevisor, `revisor ${i}`);
+    await medir(buena, nombre, comoSupervisor, `supervisor ${i}`);
   }
   sinMotor(escenario);
 });

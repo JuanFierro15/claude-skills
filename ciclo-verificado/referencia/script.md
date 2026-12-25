@@ -198,7 +198,9 @@ solo si algún rol del par elegido es `agy` y hay `permisosAgy`. En
     archivo normal (no un enlace) que se puede leer, en UTF-8, sin caracteres
     nulos y con algo más que blancos: `foto invalida: <nombre> debe ser un
     archivo con texto`. `>` de Windows PowerShell 5.1 guarda en UTF-16 y no
-    vale.
+    vale. En `revision-pr`, `foto.json` cumple lo mismo que esos cuatro, se mira
+    justo después de `evento` y su motivo es `foto invalida: foto.json debe ser
+    un archivo con texto`.
 - `validarFoto(fotoDir)` da `{ ok: true, foto }` o `{ ok: false, motivo }` con
   el campo que falló (`foto invalida: turno.ronda debe ser un entero >= 0`);
   nunca lanza.
@@ -275,6 +277,8 @@ que no es letra). `sonnet`, `claude-sonnet-5-6` y ` Sonnet ` son el mismo;
 
 - `configuracion: en revision-pr modelo debe nombrar opus, sonnet, haiku o
   fable`, si `modelo` no nombra exactamente una;
+- `configuracion: modelo no es un nombre de modelo reconocido`, si nombra una
+  pero no tiene la forma de Claude;
 - `configuracion: <campo> no dice que modelo de Claude es`, si
   `revisionPr.modeloPropuesta` o `revisionPr.revisores[<i>]` contiene `claude` y
   no nombra exactamente una;
@@ -287,8 +291,21 @@ que no es letra). `sonnet`, `claude-sonnet-5-6` y ` Sonnet ` son el mismo;
 
 Las formas aceptadas son tres: un modelo de Claude (`claude-sonnet-5-6`), uno de
 otra casa (`gemini-4-neon-medium`) y una persona (`una persona`). Es una lista
-cerrada: un alias como `opusplan` o `default` no dice qué modelo trabajó. Un
-modelo de otra casa que falte se agrega aquí y en el código.
+cerrada: un alias como `opusplan` o `default` no dice qué modelo trabajó. Cada
+nombre se compara entero, sin los blancos de los lados y en minúsculas:
+
+- Claude: `claude-` opcional; una familia (`opus`, `sonnet`, `haiku` o
+  `fable`); una versión opcional, pegada o con un guion, de números separados
+  por un solo punto o un solo guion (`5`, `-5-6`, `-4.5`, `-4-5-20250929`); y
+  `[1m]` opcional al final.
+- Gemini: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` o
+  `gemini-helium`, siempre con su nivel: `-low`, `-medium`, `-high` o `-xhigh`.
+- NaN: `deepseek-v4-flash` o `glm5.3-flash`, con `nan/` opcional antes y
+  `#high` opcional al final.
+- Una persona: el texto `una persona`.
+
+Un prefijo de otro proveedor (`anthropic/`, el de Bedrock) no vale. Un modelo
+que falte se agrega aquí y en el código.
 
 ### Vigía del tiempo (`tiempo` al 80 %)
 

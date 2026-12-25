@@ -34,20 +34,23 @@ export const ACCIONES_POR_EVENTO = {
   'revision-pr': ['continuar', 'consultar'],
 };
 
-// En revision-pr la foto trae estos archivos y el supervisor no puede ser del
-// mismo modelo que propuso el arreglo ni que reviso alguna ronda.
+// En revision-pr la foto trae estos archivos (`foto.json` se comprueba igual que
+// ellos) y el supervisor no puede ser del mismo modelo que propuso el arreglo ni
+// que reviso alguna ronda.
 const ARCHIVOS_REVISION_PR = ['ronda-1.md', 'ronda-2.md', 'propuesta.md', 'diff.patch'];
 const EVENTOS_SIN_TURNO = ['revision-previa', 'revision-pr'];
 const FAMILIAS_CLAUDE = ['opus', 'sonnet', 'haiku', 'fable'];
 
 // Lista cerrada de formas de un nombre de modelo en revision-pr (ya sin blancos
-// de los lados y en minusculas): Claude, otra casa o una persona.
+// de los lados y en minusculas): Claude, Gemini, NaN o una persona. No queda
+// ninguna parte libre salvo los numeros de version de Claude.
+const FORMA_CLAUDE = new RegExp(
+  String.raw`^(?:claude-)?(?:${FAMILIAS_CLAUDE.join('|')})(?:-?\d+(?:[.-]\d+)*)?(?:\[1m\])?$`,
+);
 const FORMAS_DE_MODELO = [
-  new RegExp(
-    String.raw`^(?:anthropic\/|(?:[a-z]{2,6}\.)?anthropic\.)?(?:claude-)?(?:\d+-)*(?:${FAMILIAS_CLAUDE.join('|')})` +
-      String.raw`(?:-?\d[\d.-]*(?:-v1(?::0)?)?)?(?:\[1m\])?$`,
-  ),
-  /^(?:gemini-\d[a-z\d.-]*|(?:nan\/)?(?:deepseek-v|glm)\d[a-z\d.-]*(?:#[a-z]+)?)$/,
+  FORMA_CLAUDE,
+  /^(?:gemini-4-(?:neon|carbon|hydrogen)|gemini-helium)-(?:low|medium|high|xhigh)$/,
+  /^(?:nan\/)?(?:deepseek-v4-flash|glm5\.3-flash)(?:#high)?$/,
   /^una persona$/,
 ];
 
@@ -189,6 +192,9 @@ export function validarFoto(fotoDir) {
   if (foto.version !== 1) return fotoInvalida('version', 'debe ser 1');
   if (!EVENTOS_SUPERVISOR.includes(foto.evento)) {
     return fotoInvalida('evento', `debe ser uno de ${EVENTOS_SUPERVISOR.join(', ')}`);
+  }
+  if (foto.evento === 'revision-pr' && !esArchivoConTexto(rutaFoto)) {
+    return fotoInvalida('foto.json', 'debe ser un archivo con texto');
   }
   if (!esTexto(foto.bloque)) return fotoInvalida('bloque', 'debe ser texto');
   if (!esTexto(foto.detalleEvento)) return fotoInvalida('detalleEvento', 'debe ser texto');
@@ -793,12 +799,16 @@ function familiasDeClaude(nombre) {
 }
 
 // En revision-pr el supervisor no puede ser el autor del arreglo ni un revisor.
-// Un nombre de Claude que no dice de que familia es se rechaza, y tambien el que
-// no tiene una de las formas aceptadas: no dice que modelo trabajo.
+// El supervisor tiene que tener la forma de Claude. Un nombre de Claude que no
+// dice de que familia es se rechaza, y tambien el que no tiene una de las formas
+// aceptadas: no dice que modelo trabajo.
 function validarModeloRevisionPr(modelo, { modeloPropuesta, revisores }) {
   const propias = familiasDeClaude(modelo);
   if (propias.length !== 1) {
     return configuracionInvalida('en revision-pr modelo debe nombrar opus, sonnet, haiku o fable');
+  }
+  if (!FORMA_CLAUDE.test(modelo.trim().toLowerCase())) {
+    return configuracionInvalida('modelo no es un nombre de modelo reconocido');
   }
   const [familia] = propias;
   const otros = [
