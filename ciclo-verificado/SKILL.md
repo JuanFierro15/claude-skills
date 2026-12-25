@@ -135,8 +135,8 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   en el plan con el motivo. `criterios.md` empieza con una línea que lo dice. En
   normal y ligero, copia debajo la regla de "Qué bloquea" de esa sección, para
   que el verificador sepa qué caso raro es un detalle:
-  `Nivel: normal, porque <motivo>. Si crees que es más alto, dilo en el resumen
-  y bloquea también los casos raros.`
+  `Nivel: normal, porque <motivo>. Si crees que es más alto, dilo en el
+  resumen; si es alto, bloquea también los casos raros.`
 - Uno por ítem, con id al inicio de la línea: `- C1: <qué debe pasar>`. Los
   ids no se repiten. Debajo, con sangría, `Cómo comprobarlo: <prueba, comando o
   revisión>` cuando no sea obvio, y `No debe: <efecto que no puede pasar>`
