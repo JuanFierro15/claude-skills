@@ -261,6 +261,7 @@ test('C8: la matriz completa de evento, accion y respuesta', () => {
     'veredicto-invalido': ['relanzar', 'avisar'],
     pregunta: ['responder', 'consultar'],
     permiso: ['permitir', 'negar'],
+    'revision-pr': ['continuar', 'consultar'],
   };
   assert.deepEqual(ACCIONES_POR_EVENTO, TABLA);
   const causa = { continuar: 'ninguna', extender: 'ninguna', permitir: 'ninguna', relanzar: 'infraestructura' };

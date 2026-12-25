@@ -63,6 +63,8 @@ corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
    - Opus en los PR de Juan, porque ya revisó el diff primero (en los del par
      sin NaN de Miguel sí puede: decisión de Juan, issue #53);
    - Sonnet en los PR de contratos o seguridad;
+   - en la tercera ronda, el modelo que decidió como supervisor (sección 5):
+     revisaría un arreglo que él mismo autorizó;
    - el que no tenga cuota (sección 2; la de Claude se da por disponible).
 3. **Revisa el primero que queda.** En un PR de contratos o seguridad, los dos
    primeros, por separado y con el mismo encargo: se juntan sus hallazgos, y
@@ -71,6 +73,9 @@ corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
      la de Gemini;
    - si no, revisa el que quede y la fusión espera a Juan;
    - si no queda ninguno, se le consulta a Juan.
+
+   En la tercera ronda de cualquier PR, si al tachar al supervisor no queda
+   nadie, el PR espera a que se renueve la cuota de Gemini.
 
 DeepSeek y GLM no están en la lista: escriben y verifican el código en el
 ciclo.
@@ -93,8 +98,10 @@ ciclo.
 | Par sin NaN, implementó Hydrogen | Neon | Neon y Carbon | Opus |
 | Par sin NaN, implementó Neon | Carbon | Carbon y Opus | Opus |
 
-Sin cuota de Gemini, los de contratos o seguridad siempre esperan. Si un PR
-mezcla bloques de varias filas, se aplica el procedimiento, no la tabla.
+Sin cuota de Gemini, los de contratos o seguridad siempre esperan, y también la
+tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
+Si un PR mezcla bloques de varias filas, se aplica el procedimiento, no la
+tabla.
 
 ## 2. Cuota de Gemini
 
@@ -218,7 +225,8 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 - **Se verifican en el código** antes de pasarlos. Los que no se reproducen se
   descartan, con el motivo.
 - **Con bloqueantes,** se corrigen y se pide una re-revisión. Si siguen tras
-  dos rondas, se para y se consulta a Juan.
+  dos rondas, se sigue "Antes de la tercera ronda". Antes de una cuarta, siempre
+  se para y se consulta a Juan.
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
   quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
   (aunque ahora haya cuota para uno que va antes en la lista), y se suman los
@@ -228,12 +236,67 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
   bloqueante con casos nuevos, no se parcha más. Opus busca un diseño que lo
   cierre por construcción (una propiedad que se pueda comprobar, no una lista
-  de casos) y se lo propone a Juan antes de la tercera ronda.
+  de casos) y lo lleva a la propuesta de la tercera ronda.
 - **Hallazgo aplazado a una issue:** el veredicto queda solo en el PC de quien
   lanzó la revisión. Además del motivo, la issue copia la parte que la sustenta
   (el hallazgo con sus casos concretos y dónde está hoy el código que cita),
   sin nombres de modelos ni herramientas. No basta con citar "detalle 2 de la
   revisión del PR #N": quien la tome puede no tener ese archivo.
+
+### Antes de la tercera ronda
+
+El supervisor decide si el arreglo que propone Opus se corrige y se revisa sin
+esperar a Juan. No fusiona ni reemplaza al revisor: la tercera ronda tiene que
+aprobar igual.
+
+1. **Se consulta a Juan sin llamar al supervisor** si el arreglo toca contratos o
+   seguridad (sección 1; se mira lo que cambia el arreglo, no el PR entero), si
+   deja un bloqueante sin corregir (una excepción, una issue, o uno que se
+   descartó porque no se reproduce), o si Sonnet propuso el arreglo o revisó
+   alguna de las dos rondas: el supervisor no puede ser el mismo modelo. Que
+   Sonnet haya implementado o verificado bloques del PR no lo impide.
+2. **La foto** va en `revision/supervisor/pr<n>-r3`, en la carpeta de la etapa
+   (en `planificacion/`, si el PR no es de una etapa):
+   - `ronda-1.md` y `ronda-2.md`: la respuesta entera de cada revisor;
+   - `diff.patch`: el diff del PR contra su base, en UTF-8;
+   - `propuesta.md`: por cada bloqueante de la ronda 2, la causa, el arreglo, por
+     qué lo cierra y sus pruebas. Al final, los archivos que cambian, si toca
+     contratos o seguridad, los bloqueantes que quedan sin corregir y los detalles
+     de los revisores que también se corrigen. No lleva cambios que nadie pidió;
+   - `foto.json`, con los modelos que revisaron cualquiera de las dos rondas. Cada
+     modelo se escribe con el nombre con que se lanzó, o `una persona`:
+
+     ```json
+     {
+       "version": 1,
+       "evento": "revision-pr",
+       "bloque": "PR #<n>",
+       "turno": null,
+       "llamadas": [],
+       "detalleEvento": "El PR #<n> sigue con bloqueantes tras dos rondas.",
+       "revisionPr": {
+         "pr": <n>,
+         "rondas": 2,
+         "modeloPropuesta": "opus",
+         "revisores": ["gemini-4-neon-medium"]
+       }
+     }
+     ```
+
+3. **Se lanza** (cerca de medio minuto):
+
+   ```bash
+   node ~/.claude/skills/ciclo-verificado/scripts/ciclo.mjs --supervisar <carpeta de la foto> --modelo sonnet --effort medium > <carpeta de la foto>.json
+   ```
+
+4. **Con `continuar`,** se corrige lo que dice la propuesta y se lanza la tercera
+   ronda, que no puede revisar el supervisor (sección 1). Con `consultar`, o si
+   `ok` es `false`, se consulta a Juan con la causa (o el `motivo`, si `ok` es
+   `false`) y la propuesta. No se retoca la foto para volver a preguntar.
+5. **Se anota** en `revision/avisos.md`, en la misma carpeta que la foto del paso
+   2 (la de la etapa o, sin etapa, `planificacion/`): la fecha, el PR, la
+   decisión, su causa y lo que se hizo. A Juan se le cuenta lo que se siguió sin
+   él.
 
 ## 6. Cuándo se fusiona
 
