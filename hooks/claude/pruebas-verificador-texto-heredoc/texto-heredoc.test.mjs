@@ -7,7 +7,7 @@ import { procesar } from '../suite-en-github.mjs';
 
 const MOTIVO_FUSION = 'Escribe la fusión sola y completa: gh pr merge <número> -R <dueño>/<repo> --merge. Si antes hay un push, va en otro comando.';
 const MOTIVO_API = 'No uses gh api para fusionar. Usa gh pr merge <número> -R <dueño>/<repo> --merge cuando el CI esté en verde.';
-const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió.';
+const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió. Si es el mensaje de un commit, pásalo con git commit -F <archivo>.';
 
 const carpeta = mkdtempSync(join(tmpdir(), 'verif-heredoc-'));
 mkdirSync(join(carpeta, '.git'));
