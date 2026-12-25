@@ -44,10 +44,13 @@ test('C3: el dato que no vale se bloquea sin llamar', () => {
   const malos = ['$PR', 'a/b', 'a/b#0', 'a/b#07', 'a/b#12x', '#12', 'a/b#1,', 'a/b#1,,a/b#2', '"a/b#1 a/b#2"', 'ninguno,a/b#1', 'relevo:ninguno', 'relevo:relevo:a/b#1', 'Ninguno', '', '" a/b#1"', '"a/b#1\n"', 'a/b#1,relevo:a/b#2', 'relevo:', ',', 'a/b#99999999', 'a/ñ#1'];
   const comandos = [...malos.map((v) => `REVISA_PR=${v} ${AGY}`), `REVISA_PR=a/b#1; ${AGY}`, `export REVISA_PR=a/b#1; ${AGY}`, `export REVISA_PR=a/b#1 && ${AGY}`, `f() { ${AGY}; }; REVISA_PR=a/b#1 f`,
     `${AGY} REVISA_PR=a/b#1`, `REVISA_PR=ninguno ${AGY} & ${AGY}`, `${AGY} & REVISA_PR=ninguno ${AGY}`, `REVISA_PR=ninguno ${AGY}; REVISA_PR=ninguno ${AGY}; ${AGY}`];
-  for (const c of comandos) {
+  for (const [i, c] of comandos.entries()) {
     const r = antes(c, RAIZ);
     assert.equal(r?.permissionDecision, 'deny', c);
     assert.match(r.permissionDecisionReason, /REVISA_PR=<dueño>\/<repo>#<n> agy -p.*REVISA_PR=ninguno/, c);
+    // Primero van los que traen un dato que no vale; en los demás, falta.
+    const motivo = i < malos.length ? 'el REVISA_PR de la orden que lanza a agy no vale' : 'falta REVISA_PR en la orden que lanza a agy';
+    assert.equal(r.permissionDecisionReason.split('. Va así:')[0], `No se corrió el comando: ${motivo}`, c);
   }
   assert.deepEqual([llamadas(), notas(), estado().prs[50]], [[], [], { enTablero: true }]);
   rmSync(CONFIG);

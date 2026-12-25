@@ -113,3 +113,64 @@ test('una entrada enorme responde en menos de un segundo', () => {
     assert.ok(Date.now() - inicio < 1000, `${c.slice(0, 40)}: ${Date.now() - inicio} ms`);
   }
 });
+
+test('el texto de bash -c se mira aunque lleve variables o sustituciones', () => {
+  for (const c of [`bash -c "agy -p 'Lee e.md' --mode plan > $SALIDA"`, `bash -c "agy -p '$(cat p.md)' --mode plan"`, 'bash -c "cd $HOME/r && agy -p x --mode plan"',
+    `bash -c "agy -p x --mode '$MODO'"`, 'bash -c "agy -p x --mode=$MODO"', `bash -c "${AGY} $X"`]) {
+    assert.deepEqual(programas(c), ['agy'], c);
+  }
+  assert.deepEqual(datos(`bash -c "REVISA_PR=a/b#1 ${AGY} > $S"`), [de('a/b', 1)]);
+  assert.deepEqual(datos(`bash -c "REVISA_PR=$PR ${AGY}"`), ['mal']);
+  assert.deepEqual(datos(`bash -c "REVISA_PR=a/b#1$N ${AGY}"`), ['mal']);
+  for (const c of ['bash -c "$AGY -p x --mode plan"', 'bash -c "$DIR/agy -p x --mode plan"', `bash -c "echo '${AGY}' > $S"`, 'bash -c "agy -p x --mode accept-edits > $S"']) {
+    assert.deepEqual(revisores(c), [], c);
+  }
+});
+
+test('las opciones que van junto a -c y después de él', () => {
+  for (const c of [`bash -ce '${AGY}'`, `bash -lce '${AGY}'`, `bash -c -e '${AGY}'`, `bash -c +e '${AGY}'`, `bash -co pipefail '${AGY}'`, `bash -oc pipefail '${AGY}'`,
+    `bash -coO pipefail extglob '${AGY}'`, `bash -c -o pipefail '${AGY}'`, `bash -c -O extglob '${AGY}'`, `bash -c +o posix '${AGY}'`, `bash -c -e -- '${AGY}'`, `bash -c -- '-x; ${AGY}'`]) {
+    assert.deepEqual(programas(c), ['agy'], c);
+  }
+  // La palabra que se lleva `-o` no es el texto.
+  for (const c of [`bash -co '${AGY}'`, `bash -c -o '${AGY}'`, 'bash -c -e', 'bash -c --', 'bash script.sh -c x']) assert.deepEqual(revisores(c), [], c);
+});
+
+test('eval se lee uniendo sus argumentos y usa el dato de fuera', () => {
+  for (const c of [`eval "${AGY}"`, `eval ${AGY}`, 'eval agy "-p x" "--mode plan"', `eval "agy -p '$(cat p.md)' --mode plan"`, 'eval agy -p x --mode "$MODO"',
+    `bash -c "eval '${AGY}'"`, `X=1 eval "${AGY}"`, `X+=1 Y[0]=2 eval "${AGY}"`]) {
+    assert.deepEqual(programas(c), ['agy'], c);
+  }
+  assert.deepEqual(programas(`eval "${AGY}; ${CLAUDE}"`), ['agy', 'claude']);
+  assert.deepEqual(datos(`REVISA_PR=a/b#1 eval "${AGY}"`), [de('a/b', 1)]);
+  assert.deepEqual(datos(`REVISA_PR=a/b#1 eval "REVISA_PR=c/d#2 ${AGY}"`), [de('c/d', 2)]);
+  assert.deepEqual(datos(`REVISA_PR=a/b#1 eval ${AGY}`), [de('a/b', 1)]);
+  for (const c of ['eval "$ORDEN"', 'eval', `echo eval "${AGY}"`, `git commit -m "eval ${AGY}"`, `$X eval "${AGY}"`]) assert.deepEqual(revisores(c), [], c);
+});
+
+test('eval se mira hasta 3 niveles', () => {
+  const envolver = (veces) => Array.from({ length: veces }).reduce((c) => `eval "${c.replace(/[\\"]/g, '\\$&')}"`, AGY);
+  assert.deepEqual(programas(envolver(3)), ['agy']);
+  assert.deepEqual(programas(envolver(4)), []);
+  // En el último nivel, lo que está a la vista sigue contando.
+  assert.deepEqual(programas(`eval eval eval eval ${AGY}`), ['agy']);
+});
+
+test('un guion o un más solos, y las opciones largas, no son el texto de -c', () => {
+  for (const c of [`bash -c - '${AGY}'`, `sh -c - '${AGY}'`, `bash -c - '-x; ${AGY}'`, `bash -c + '${AGY}'`, `zsh -c --no-rcs '${AGY}'`]) {
+    assert.deepEqual(programas(c), ['agy'], c);
+  }
+});
+
+test('solo un grupo de opciones con c es un -c', () => {
+  for (const c of [`bash -x '${AGY}'`, `bash -x.c '${AGY}'`]) assert.deepEqual(revisores(c), [], c);
+});
+
+test('el valor pegado a -p puede no leerse', () => {
+  for (const c of ['agy -p"$(cat p.md)" --mode plan', 'agy -p$X --mode plan']) assert.deepEqual(programas(c), ['agy'], c);
+});
+
+test('delante de eval solo cuentan asignaciones que Bash acepta', () => {
+  for (const c of [`x=1 eval "${AGY}"`, `_X=1 eval "${AGY}"`]) assert.deepEqual(programas(c), ['agy'], c);
+  for (const c of [`1X=2 eval "${AGY}"`, `Y[0]z[1]=2 eval "${AGY}"`]) assert.deepEqual(revisores(c), [], c);
+});

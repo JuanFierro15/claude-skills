@@ -47,7 +47,8 @@ export function leerConfig(env = process.env) {
   try { return validarConfig(JSON.parse(readFileSync(ruta, 'utf8').replace(/^\uFEFF/, ''))); }
   catch (error) { return { error: `no se pudo leer tablero.json (${error.message})` }; }
 }
-const sonTextos = (o) => o !== null && typeof o === 'object' && !Array.isArray(o) && Object.values(o).every((v) => typeof v === 'string' && v !== '');
+const esTexto = (v) => typeof v === 'string' && v !== '';
+const sonTextos = (o) => o !== null && typeof o === 'object' && !Array.isArray(o) && Object.values(o).every(esTexto);
 export function validarConfig(datos) {
   if (!Array.isArray(datos?.tableros) || !datos.tableros.length) throw new Error('falta la lista «tableros»');
   const tableros = datos.tableros.map((t) => {
@@ -55,6 +56,8 @@ export function validarConfig(datos) {
     if (!m) throw new Error('«url» debe ser https://github.com/users/<dueño>/projects/<n>, o con orgs');
     if (!Array.isArray(t.repos) || !t.repos.every((r) => REPO.test(r))) throw new Error('«repos» debe ser una lista de <dueño>/<repo>');
     if (t.personas !== undefined && !sonTextos(t.personas)) throw new Error('«personas» debe ser { "<usuario de GitHub>": "<nombre en «Revisa»>" }');
+    for (const clave of ['campoRevisa', 'campoEstadoRevision']) if (t[clave] !== undefined && !esTexto(t[clave])) throw new Error(`«${clave}» debe ser un texto no vacío`);
+    if (t.estadosRevision !== undefined && !sonTextos(t.estadosRevision)) throw new Error('«estadosRevision» debe ser { "<estado>": "<opción de «Estado revisión»>" }');
     return {
       dueno: m[1], numero: Number(m[2]), repos: t.repos, campo: t.campo ?? 'Status', columnas: { ...COLUMNAS, ...t.columnas },
       campoRevisa: t.campoRevisa ?? 'Revisa', campoEstadoRevision: t.campoEstadoRevision ?? 'Estado revisión',
@@ -272,10 +275,13 @@ function porTablero(prs, config) {
 // de un campo que de verdad no está en el tablero.
 const lecturasFalladas = (errores, sinCampo) => errores.filter((e) => !sinCampo.includes(e.path?.at(-1)) && !(e.type === 'NOT_FOUND' && e.path?.[0]?.startsWith('r')));
 const motivoDe = (error) => error && (enUnaLinea(error.message) || 'GitHub no dejó leerlo');
+// Un error es de otro alias solo si su ruta empieza por él; sin ruta, toca a todos.
+const tocaA = (error, alias) => (error.path?.[0] ?? alias) === alias;
 
 // Si un error de la consulta toca al PR `p` del repositorio `r`. Los de un
 // repositorio o su lista de tarjetas solo tocan a los suyos; el resto, a todos.
-function leAfecta([raiz, hijo, nieto] = [], r, p) {
+function leAfecta(ruta, r, p) {
+  const [raiz, hijo, nieto] = ruta ?? [];
   if (raiz?.startsWith('r')) return raiz === `r${r}` && (hijo === undefined || hijo === `p${p}`);
   return !nieto?.startsWith('t') || nieto === `t${r}`;
 }
@@ -292,19 +298,19 @@ function consultarRevision(consultar, tablero, prs) {
   });
   const tarjetas = repos.map((repo, r) => `t${r}:items(first:100,query:${JSON.stringify(`repo:${repo} is:pr is:open`)}){nodes{id content{... on PullRequest{id}} ${VALORES}}}`);
   const c = consultar(
-    `query($duenoTablero:String!,$numero:Int!,$revisa:String!,$estado:String!){viewer{login} ${repositorios.join(' ')} tablero:repositoryOwner(login:$duenoTablero){... on ProjectV2Owner{projectV2(number:$numero){id campos:fields(first:50){nodes{... on ProjectV2FieldCommon{name}}} revisa:field(name:$revisa){${CAMPO_UNICO}} estado:field(name:$estado){${CAMPO_UNICO}} ${tarjetas.join(' ')}}}}}`,
+    `query($duenoTablero:String!,$numero:Int!,$revisa:String!,$estado:String!){viewer{login} ${repositorios.join(' ')} tablero:repositoryOwner(login:$duenoTablero){... on ProjectV2Owner{projectV2(number:$numero){id campos:fields(first:100){nodes{... on ProjectV2FieldCommon{name}}} revisa:field(name:$revisa){${CAMPO_UNICO}} estado:field(name:$estado){${CAMPO_UNICO}} ${tarjetas.join(' ')}}}}}`,
     { duenoTablero: tablero.dueno, numero: tablero.numero, revisa: tablero.campoRevisa, estado: tablero.campoEstadoRevision },
   );
   // Sin el permiso de los tableros, GitHub rechaza la consulta entera.
   if (c.fallo) return { fallo: /required scopes/i.test(c.fallo) ? SIN_TABLERO : c.fallo };
-  if (!c.data.viewer) return { fallo: enUnaLinea(c.errores[0]?.message) || 'respuesta inesperada de GitHub' };
+  if (!c.data.viewer?.login) return { fallo: enUnaLinea(c.errores[0]?.message) || 'respuesta inesperada de GitHub' };
 
   const proyecto = c.data.tablero?.projectV2 ?? null;
   // Un campo que no existe llega en null con un error, como una lectura que
   // falló: se distinguen porque no está en la lista de campos.
   const hay = proyecto?.campos?.nodes;
   const sinCampo = Object.entries({ revisa: tablero.campoRevisa, estado: tablero.campoEstadoRevision })
-    .filter(([, nombre]) => hay && !hay.some((f) => igual(f?.name ?? '', nombre))).map(([alias]) => alias);
+    .filter(([alias, nombre]) => hay && !proyecto[alias] && !hay.some((f) => igual(f?.name ?? '', nombre))).map(([alias]) => alias);
   const fallos = lecturasFalladas(c.errores, sinCampo);
   const leidos = prs.map((pr, p) => {
     const r = repos.indexOf(pr.repo.toLowerCase()), datos = c.data[`r${r}`]?.[`p${p}`] ?? null;
@@ -409,7 +415,7 @@ function marcarRevision(lanzados, config, medio) {
     nuevos.forEach((pr, i) => {
       const tarjeta = r.data?.[`p${i}`]?.item;
       const fallo = tarjeta
-        ? motivoDe(fallos.find((e) => !e.path || e.path[0] === `p${i}`))
+        ? motivoDe(fallos.find((e) => tocaA(e, `p${i}`)))
         : motivoEn(r, `p${i}`) || 'GitHub no agregó su tarjeta';
       if (fallo) { sinAnotar([pr], fallo); return; }
       pr.tarjeta = tarjeta;
@@ -678,7 +684,7 @@ function reponerTarjetas(consultar, nuevas, esperar) {
   const r = consultar(`query{${nuevas.map((t, i) => `t${i}:node(id:${JSON.stringify(t.item)}){... on ProjectV2Item{fieldValueByName(name:${JSON.stringify(t.tablero.campo)}){... on ProjectV2ItemFieldSingleSelectValue{name}}}}`).join(' ')}}`);
   nuevas.forEach((t, i) => {
     const delPr = () => `del PR #${t.n}`, tarjeta = r.data?.[`t${i}`];
-    const error = r.errores?.find((e) => !e.path || e.path[0] === `t${i}`);
+    const error = r.errores?.find((e) => tocaA(e, `t${i}`));
     // Sin columna y sin error es que no tiene; con error es que no se pudo leer.
     if (!tarjeta || (tarjeta.fieldValueByName === null && error)) {
       fallas.push(`tarjeta ${delPr()} (segunda lectura): ${r.fallo ?? (enUnaLinea(error?.message) || 'GitHub no la devolvió')}`);
@@ -692,7 +698,7 @@ function reponerTarjetas(consultar, nuevas, esperar) {
 
 function despuesDePr(texto, config, consultar) {
   const lineas = [], fallas = [], nuevas = [], abiertos = enlaces(texto, 'pull');
-  if (!abiertos.size) return { lineas, fallas: ['tarjeta de la issue del PR: el comando no mostró el enlace del PR'] };
+  if (!abiertos.size) return { lineas, fallas: ['tarjeta del PR y de la issue que cierra: el comando no mostró el enlace del PR'] };
   for (const [repo, numeros] of abiertos) {
     const tablero = tableroDe(config, repo), [dueno, nombre] = repo.split('/');
     if (!tablero) continue;
@@ -727,7 +733,7 @@ function recordar(acciones, texto, config, fallido) {
   const lineas = [];
   const nombres = acciones.filter((a) => a.tipo === 'rama').map((a) => a.rama ?? 'la rama');
   if (nombres.length) lineas.push(`Si ${nombres.join(', ')} es de una issue del tablero, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
-  for (const [tipo, ruta, que] of [['issue', 'issues', 'la issue nueva'], ['pr', 'pull', 'la issue que cierra el PR']]) {
+  for (const [tipo, ruta, que] of [['issue', 'issues', 'la issue nueva'], ['pr', 'pull', 'la issue que cierra el PR y la del PR']]) {
     if (!acciones.some((a) => a.tipo === tipo)) continue;
     const repos = [...enlaces(texto, ruta).keys()];
     if (repos.length ? repos.some((r) => tableroDe(config, r)) : !fallido) lineas.push(`Pon a mano la tarjeta de ${que}.`);

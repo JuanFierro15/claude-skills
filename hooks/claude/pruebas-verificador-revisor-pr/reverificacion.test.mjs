@@ -21,19 +21,28 @@ const alterar = (trozo, cambiar) => (cuerpo) => {
 const lanzar = (dato, gh = ghFalso) => leer(procesar({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't', cwd: RAIZ, tool_input: { command: `REVISA_PR=${dato} ${AGY}` } }, ENV, gh));
 const queda = (n) => Object.fromEntries(Object.entries(estado().prs[n].valores ?? {}).map(([c, v]) => [c, v.name]));
 const PV = ['tablero', 'projectV2'];
+const sinEscribir = (revisa) => {
+  assert.deepEqual(llamadas().filter((q) => q.startsWith('mutation')), []);
+  assert.deepEqual(queda(50), { Revisa: revisa, 'Estado revisión': 'En curso' });
+};
 
 test('nodes de la lista en null con error: dice el motivo y no escribe', () => {
   const cambiar = (d) => { d.data.tablero.projectV2.t0.nodes = null; d.errors.push({ message: MAL, path: [...PV, 't0', 'nodes'] }); };
   preparar({ 50: tarjeta('Juan', 'En curso') });
   assert.match(lanzar('equipo/App#50', alterar('viewer{login}', cambiar))?.additionalContext ?? '', /equipo\/App#50: Something went wrong/);
+  sinEscribir('Juan');
   preparar({ 50: tarjeta('Miguel', 'En curso') });
-  assert.match(cerrarRevision(['aprobado', 'equipo/App#50'], ENV, alterar('viewer{login}', cambiar)).lineas.join(), /Something went wrong/);
+  const cierre = cerrarRevision(['aprobado', 'equipo/App#50'], ENV, alterar('viewer{login}', cambiar));
+  assert.match(cierre.lineas.join(), /Something went wrong/);
+  assert.equal(cierre.codigo, 1);
+  sinEscribir('Miguel');
 });
 
 test('nodes de los campos en null con error: dice el motivo y no escribe', () => {
   preparar({ 50: tarjeta('Juan', 'En curso') });
   const r = lanzar('equipo/App#50', alterar('viewer{login}', (d) => { d.data.tablero.projectV2.campos.nodes = null; d.errors.push({ message: MAL, path: [...PV, 'campos', 'nodes'] }); }));
   assert.match(r?.additionalContext ?? '', /Something went wrong/);
+  sinEscribir('Juan');
 });
 
 test('falta un campo de verdad y además falla otra lectura: gana la lectura', () => {
@@ -61,6 +70,8 @@ test('falla la lectura de otra tarjeta del mismo repositorio: no se pisa la revi
   preparar({ 50: tarjeta('Juan', 'En curso'), 51: tarjeta() });
   const r = lanzar('equipo/App#50', alterar('viewer{login}', (d) => { d.errors.push({ message: MAL, path: [...PV, 't0', 'nodes', 1, 'estado'] }); }));
   assert.equal(queda(50).Revisa, 'Juan');
+  assert.equal(r.permissionDecision, undefined);
+  assert.equal(r.additionalContext, `Tablero: no se anotó la revisión de equipo/App#50: ${MAL}. El comando sigue.`);
 });
 
 const abrir = (columna, gh) => {

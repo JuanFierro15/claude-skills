@@ -226,9 +226,12 @@ REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mj
 
 Va escrito tal cual, sin variables; si la orden está dentro de una función, el
 dato va ahí dentro. Un revisor es `agy` con `-p`, `--print` o `--prompt` en
-`--mode plan`, o `claude -p` con `sonnet` u `opus` y solo lectura (`--tools` con
-`Read`, `Grep` y `Glob`, o `--disallowedTools` con `Edit` y `Write`). También se
-ve detrás de un envoltorio y dentro de `bash -c "..."`.
+`--mode plan`, o `claude` con `-p` o `--print`, con `sonnet` u `opus` y solo
+lectura (`--tools` con `Read`, `Grep` y `Glob`, o `--disallowedTools` o
+`--disallowed-tools` con `Edit` y `Write`). Un `--mode` o un `--model` en una
+variable también cuentan. Se ve detrás de un envoltorio, dentro de
+`bash -c "..."` y de `eval` (con solo asignaciones delante), aunque el texto
+lleve variables.
 
 Al terminar, se anota cómo quedó:
 

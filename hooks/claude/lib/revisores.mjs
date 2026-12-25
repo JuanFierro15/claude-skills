@@ -21,12 +21,32 @@ function leerDato(valor) {
   return prs.includes(null) ? 'mal' : { relevo, prs };
 }
 
-// `inicio` es lo que se puede leer de una palabra hasta su primera variable, y
-// `texto` la palabra entera, o null si no se puede leer toda.
+// Ocupa el lugar de una parte que no se puede leer, para mirar igual el texto de
+// `bash -c` y de `eval`. No aparece en comandos de verdad.
+const MARCA = '\uE000';
+const ASIGNACION = /^[A-Za-z_]\w*(?:\+|\[[^\]]*\])?=/;
+
+// `entero` es la palabra con sus marcas, `inicio` lo que se puede leer hasta la
+// primera y `texto` la palabra entera, o null si no se puede leer toda.
 function leerPalabra(partes) {
-  const hasta = partes.findIndex((p) => p.texto === undefined);
-  const inicio = (hasta < 0 ? partes : partes.slice(0, hasta)).map((p) => p.texto).join('');
-  return { inicio, texto: hasta < 0 ? inicio : null };
+  const entero = partes.map((p) => p.texto ?? MARCA).join('');
+  const hasta = entero.indexOf(MARCA);
+  return { entero, inicio: hasta < 0 ? entero : entero.slice(0, hasta), texto: hasta < 0 ? entero : null };
+}
+
+// Lo que ejecuta el `-c` de un shell: la primera palabra que le sigue y no es otra
+// opción. Cada `o` u `O` de un grupo toma una palabra como valor.
+function textoDeC(args, shell) {
+  let i = args.findIndex((a, k) => k > shell && /^-[a-zA-Z]+$/.test(a.texto) && a.texto.includes('c'));
+  for (; i >= 0 && i < args.length; i++) {
+    const { inicio, entero } = args[i];
+    // Un `-` solo termina las opciones, como `--`.
+    if (inicio === '--' || inicio === '-') return args[i + 1]?.entero;
+    if (!/^[-+]/.test(inicio)) return entero;
+    // Las opciones largas (`--no-rcs`, de zsh) no son un grupo: sus `o` no llevan valor.
+    if (!inicio.startsWith('--')) i += inicio.split(/[oO]/).length - 1;
+  }
+  return null;
 }
 
 const programa = (texto) => texto?.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd)$/i, '').toLowerCase();
@@ -84,6 +104,12 @@ export function revisores(comando, { ps = false } = {}) {
     for (const { palabras } of separar(texto, esPs)) {
       if (!palabras) continue;
       const args = palabras.map(leerPalabra);
+      // `eval` une sus argumentos y los lee otra vez: se mira eso y no las palabras.
+      const orden = args.findIndex((a) => !ASIGNACION.test(a.inicio));
+      if (args[orden]?.texto === 'eval' && nivel < 3) {
+        leer(args.slice(orden + 1).map((a) => a.entero).join(' '), false, datoAntesDe(args, orden, heredado), nivel + 1);
+        continue;
+      }
       // Se mira la primera palabra de cada programa: lo que la sigue incluye lo demás.
       let primero = null;
       for (const [nombre, cumple] of Object.entries(REVISORES)) {
@@ -94,8 +120,7 @@ export function revisores(comando, { ps = false } = {}) {
 
       const shell = args.findIndex((a) => SHELLS.has(programa(a.texto)));
       if (shell < 0 || nivel >= 3) continue;
-      const c = args.findIndex((a, i) => i > shell && /^-[a-z]*c$/.test(a.texto));
-      const dentro = c < 0 ? null : args[args[c + 1]?.texto === '--' ? c + 2 : c + 1]?.texto;
+      const dentro = textoDeC(args, shell);
       if (typeof dentro === 'string') leer(dentro, false, datoAntesDe(args, shell, heredado), nivel + 1);
     }
   }

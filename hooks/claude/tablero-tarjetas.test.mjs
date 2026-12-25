@@ -228,3 +228,17 @@ test('si la segunda lectura o la segunda movida fallan, lo dice', () => {
   abrirPr({ 50: {} }, { fallaMover: true });
   assert.equal(esperadas().length, previas);
 });
+
+test('en la segunda lectura, un error sin ruta, con null o vacía se avisa', () => {
+  for (const ruta of [{}, { path: null }, { path: [] }]) {
+    const texto = abrirAlterado(':node(id:', (r) => { r.data.t0.fieldValueByName = null; r.errors.push({ message: MAL, ...ruta }); });
+    assert.equal(texto, 'Tablero: Quedó sin hacer: tarjeta del PR #50 (segunda lectura): Something went wrong. El trabajo sigue; hazlo a mano cuando se pueda.', JSON.stringify(ruta));
+  }
+});
+
+test('sin el enlace del PR, o en PowerShell, nombra la tarjeta del PR y la de la issue', () => {
+  assert.equal(abrirPr({ 50: {} }, {}, ''), 'Tablero: Quedó sin hacer: tarjeta del PR y de la issue que cierra: el comando no mostró el enlace del PR. El trabajo sigue; hazlo a mano cuando se pueda.');
+  const ps = { tool_name: 'PowerShell' };
+  antes('gh pr create --fill', RAIZ, ps);
+  assert.equal(despues('gh pr create --fill', RAIZ, enlace(50), ps).additionalContext, 'Tablero: en PowerShell no se actualiza solo. Pon a mano la tarjeta de la issue que cierra el PR y la del PR.');
+});

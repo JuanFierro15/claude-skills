@@ -350,6 +350,16 @@ test('el fallo de la lista o del repositorio de otro PR no frena el bloqueo ni l
   preparar({ 50: tarjeta(), 51: tarjeta() });
   assert.match(pasa(lanzarCon(alterado('viewer{login}', (r) => { r.errors.push({ message: 'Something went wrong', path: ['r0', 'p1'] }); }), `${PR},equipo/App#51`)), /equipo\/App#51: Something/);
   assert.deepEqual([queda(50), queda(51)], [MARCADO, {}]);
+  // Con el PR 50 tomado, el mismo fallo en el otro PR tampoco frena su bloqueo.
+  const otroRepo = { dos: DOS_REPOS, n: 60, repo: 'Equipo/web' }, mismoRepo = { dos: `${PR},equipo/App#51`, n: 51, repo: 'Equipo/app' };
+  for (const [path, { dos, n, repo }] of [[['tablero', 'projectV2', 't1', 'nodes', 0, 'estado'], otroRepo], [['r1', 'p1'], otroRepo], [['r1'], otroRepo], [['r0', 'p1'], mismoRepo]]) {
+    preparar({ 50: tarjeta('Juan', 'En curso'), [n]: { ...tarjeta(), repo } });
+    const previas = llamadas().length;
+    const r = lanzarCon(alterado('viewer{login}', (x) => { x.errors.push({ message: 'Something went wrong', path }); }), dos);
+    assert.equal(bloqueado(r), 'No se corrió el comando: Juan tiene la revisión de equipo/App#50 «En curso» hace 5 min. Díselo a la persona con la que trabajas. Si ya lo acordaron, se toma con REVISA_PR=relevo:equipo/App#50.', String(path));
+    assert.deepEqual(llamadas().slice(previas).filter((q) => q.startsWith('mutation')), [], String(path));
+    assert.deepEqual([queda(50), queda(n)], [{ Revisa: 'Juan', 'Estado revisión': 'En curso' }, {}], String(path));
+  }
 });
 
 test('si alguna tarjeta de la lista no se pudo leer, no se marca nada del repositorio y lo dice', () => {
@@ -590,4 +600,121 @@ test('los nombres de campos, opciones y personas se pueden cambiar', () => {
   assert.match(pasa(lanzar()), /ya tienes/);
   assert.equal(cerrarRevision(['aprobado', PR], ENV, ghFalso).codigo, 0);
   assert.equal(queda(50).Va, 'Aprobado');
+});
+
+const DE_JUAN = { Revisa: 'Juan', 'Estado revisión': 'En curso' };
+const MAL = 'Something went wrong';
+const SIN_ANOTAR = (motivo) => `Tablero: no se anotó la revisión de equipo/App#50: ${motivo}. El comando sigue.`;
+const SIN_RUTA = [{}, { path: null }, { path: [] }];
+const mutaciones = () => llamadas().filter((q) => q.startsWith('mutation'));
+
+test('al agregar la tarjeta, un error sin ruta, con null o vacía no deja pisar la de Juan', () => {
+  for (const ruta of SIN_RUTA) {
+    preparar({ 50: tarjeta('Juan', 'En curso') }, { relleno: 100 });
+    const gh = alterado('addProjectV2ItemById', (r) => { r.data.p0.item.estado = null; r.errors.push({ message: MAL, ...ruta }); });
+    const previas = mutaciones().length;
+    assert.equal(pasa(lanzarCon(gh)), SIN_ANOTAR(MAL), JSON.stringify(ruta));
+    assert.deepEqual([queda(50), mutaciones().length - previas, escrituras()], [DE_JUAN, 1, []], JSON.stringify(ruta));
+  }
+});
+
+test('un error con la ruta en null en la primera consulta: lo dice, al lanzar y con --revision', () => {
+  for (const type of [undefined, 'NOT_FOUND']) {
+    const gh = alterado('viewer{login}', (r) => { r.errors.push({ type, message: MAL, path: null }); });
+    preparar({ 50: tarjeta('Juan', 'En curso') });
+    assert.equal(pasa(lanzarCon(gh)), SIN_ANOTAR(MAL));
+    assert.deepEqual([queda(50), mutaciones()], [DE_JUAN, []]);
+    preparar({ 50: tarjeta('Miguel', 'En curso') });
+    assert.deepEqual(cerrarRevision(['aprobado', PR], ENV, gh), { codigo: 1, lineas: [`Tablero: no se anotó equipo/App#50: ${MAL}.`] });
+    assert.deepEqual([queda(50)['Estado revisión'], mutaciones()], ['En curso', []]);
+  }
+  // La nota de la rama que crea el mismo comando no se pierde.
+  preparar({ 50: tarjeta() });
+  const gh = alterado('viewer{login}', (r) => { r.errors.push({ message: MAL, path: null }); });
+  const r = leer(procesar({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repoNuevo(), tool_input: { command: RAMA } }, ENV, gh));
+  assert.equal(pasa(r), SIN_ANOTAR(MAL));
+  assert.deepEqual(notas(), ['toolu_1.json']);
+});
+
+test('un campo que llegó leído no falta aunque la lista de campos no lo traiga', () => {
+  for (const [campo, alias] of [['Estado revisión', 'estado'], ['Revisa', 'revisa']]) {
+    const gh = alterado('viewer{login}', (r) => {
+      const p = r.data.tablero.projectV2;
+      p.campos.nodes = p.campos.nodes.filter((f) => f.name !== campo);
+      p.t0.nodes[0][alias] = null;
+      r.errors.push({ message: MAL, path: ['tablero', 'projectV2', 't0', 'nodes', 0, alias] });
+    });
+    preparar({ 50: tarjeta('Juan', 'En curso') });
+    assert.equal(pasa(lanzarCon(gh)), SIN_ANOTAR(MAL), campo);
+    assert.deepEqual([queda(50), mutaciones()], [DE_JUAN, []], campo);
+  }
+  assert.ok(llamadas().some((q) => q.includes('campos:fields(first:100)')));
+});
+
+test('viewer en null o sin login: no anota, dice el motivo y no lanza', () => {
+  for (const viewer of [null, {}, { login: null }]) {
+    for (const [errores, motivo] of [[[], 'respuesta inesperada de GitHub'], [[{ message: MAL, path: ['viewer', 'login'] }], MAL]]) {
+      const gh = alterado('viewer{login}', (r) => { r.data.viewer = viewer; r.errors.push(...errores); });
+      preparar({ 50: tarjeta('Juan', 'En curso') });
+      assert.equal(pasa(lanzarCon(gh)), SIN_ANOTAR(motivo), JSON.stringify(viewer));
+      assert.deepEqual(cerrarRevision(['aprobado', PR], ENV, gh), { codigo: 1, lineas: [`Tablero: no se anotó equipo/App#50: ${motivo}.`] });
+      assert.deepEqual([queda(50), mutaciones()], [DE_JUAN, []]);
+    }
+  }
+});
+
+test('nombres de campos u opciones que no son textos: aviso de archivo dañado, sin bloquear', () => {
+  const noTextos = [5, null, '', ['Revisa'], { a: 'b' }];
+  const casos = [
+    ...['campoRevisa', 'campoEstadoRevision'].flatMap((clave) => noTextos.map((v) => [{ [clave]: v }, `«${clave}» debe ser un texto no vacío`])),
+    ...[5, null, 'En curso', [], ['En curso'], ...['enCurso', 'aprobado'].flatMap((k) => noTextos.map((v) => ({ [k]: v })))]
+      .map((v) => [{ estadosRevision: v }, '«estadosRevision» debe ser { "<estado>": "<opción de «Estado revisión»>" }']),
+  ];
+  for (const [tablero, motivo] of casos) {
+    preparar({ 50: tarjeta() }, {}, tablero);
+    assert.equal(pasa(antes(AGY, RAIZ)), `Tablero: no se pudo leer tablero.json (${motivo}). No se actualiza nada.`, JSON.stringify(tablero));
+  }
+  assert.deepEqual(llamadas(), []);
+});
+
+const OCULTOS = [
+  `bash -c "agy -p 'Lee e.md' --mode plan > $SALIDA"`, `bash -c "agy -p '$(cat p.md)' --mode plan"`, 'bash -c "cd $HOME/r && agy -p x --mode plan"',
+  `bash -ce '${AGY}'`, `bash -c -e '${AGY}'`, `bash -lce '${AGY}'`, `bash -co pipefail '${AGY}'`, `bash -c -o pipefail '${AGY}'`, `bash -c -e -- '${AGY}'`,
+  `bash -c "agy -p x --mode '$MODO'"`, `eval "${AGY}"`, `eval ${AGY}`, `bash -c "eval '${AGY}'"`, `X=1 eval "${AGY}"`,
+];
+
+test('bash -c con variables u otras opciones y eval: piden REVISA_PR', () => {
+  preparar({ 50: tarjeta('Juan', 'En curso') });
+  for (const c of OCULTOS) {
+    assert.equal(bloqueado(antes(c, RAIZ)).split('. Va así:')[0], 'No se corrió el comando: falta REVISA_PR en la orden que lanza a agy', c);
+    assert.equal(antes(`REVISA_PR=ninguno ${c}`, RAIZ), null, c);
+  }
+  assert.equal(antes(`bash -c "REVISA_PR=ninguno ${AGY} > $S"`, RAIZ), null);
+  assert.equal(bloqueado(antes(`bash -c "REVISA_PR=$PR ${AGY} > $S"`, RAIZ)).split('. Va así:')[0], 'No se corrió el comando: el REVISA_PR de la orden que lanza a agy no vale');
+  // Lo que casi lo es.
+  for (const c of ['bash -c "$ORDEN"', 'bash -c "$AGY -p x --mode plan"', `bash -c "echo '${AGY}' > $S"`, 'bash -c "agy -p x --mode accept-edits > $S"',
+    'eval "$ORDEN"', `echo eval "${AGY}"`, 'git commit -m "eval agy -p x --mode plan"', 'bash script.sh -c x']) {
+    assert.equal(antes(c, RAIZ), null, c);
+  }
+  assert.deepEqual([llamadas(), notas()], [[], []]);
+});
+
+test('entradas enormes con eval y bash -c, por el gancho entero, en menos de un segundo', () => {
+  preparar({ 50: tarjeta() });
+  const anidado = Array.from({ length: 12 }).reduce((c) => `eval ${JSON.stringify(c)}`, AGY);
+  const entradas = {
+    'eval en fila': `${'eval '.repeat(25000)}agy -p x`,
+    'eval anidado': `${anidado} ${'x'.repeat(100000)}`,
+    'miles de opciones': `bash -c ${'-e '.repeat(40000)}'agy -p x'`,
+    'miles de -o': `bash -c ${'-o a '.repeat(25000)}'agy -p x'`,
+    'un grupo enorme que no es opción': `bash -${'c'.repeat(150000)}1 agy -p`,
+    'miles de variables': `bash -c "${'echo $A; '.repeat(14000)}agy -p x --mode accept-edits"`,
+    'miles de variables en eval': `eval "${'$A '.repeat(40000)}agy -p x --mode accept-edits"`,
+  };
+  for (const [nombre, c] of Object.entries(entradas)) {
+    assert.ok(c.length > 100000, `${nombre} ${c.length}`);
+    const inicio = Date.now();
+    antes(c, RAIZ);
+    assert.ok(Date.now() - inicio < 1000, `${nombre}: ${Date.now() - inicio} ms`);
+  }
 });
