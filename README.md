@@ -196,7 +196,8 @@ proceso lo cerraron (`1`, sin señal) o si se cayó solo (un código grande, com
 `3221225477`). En GitHub, el `.tap` de una parte que falla queda como artefacto
 de la corrida.
 
-En Linux varias pruebas fallan, porque suponen Windows.
+En Linux varias pruebas fallan, porque suponen Windows. En GitHub corren ahí solo
+las que cierran un árbol de procesos.
 
 ## Estructura del repositorio
 
