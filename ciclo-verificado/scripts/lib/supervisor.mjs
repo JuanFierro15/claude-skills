@@ -40,6 +40,17 @@ const ARCHIVOS_REVISION_PR = ['ronda-1.md', 'ronda-2.md', 'propuesta.md', 'diff.
 const EVENTOS_SIN_TURNO = ['revision-previa', 'revision-pr'];
 const FAMILIAS_CLAUDE = ['opus', 'sonnet', 'haiku', 'fable'];
 
+// Lista cerrada de formas de un nombre de modelo en revision-pr (ya sin blancos
+// de los lados y en minusculas): Claude, otra casa o una persona.
+const FORMAS_DE_MODELO = [
+  new RegExp(
+    String.raw`^(?:anthropic\/|(?:[a-z]{2,6}\.)?anthropic\.)?(?:claude-)?(?:\d+-)*(?:${FAMILIAS_CLAUDE.join('|')})` +
+      String.raw`(?:-?\d[\d.-]*(?:-v1(?::0)?)?)?(?:\[1m\])?$`,
+  ),
+  /^(?:gemini-\d[a-z\d.-]*|(?:nan\/)?(?:deepseek-v|glm)\d[a-z\d.-]*(?:#[a-z]+)?)$/,
+  /^una persona$/,
+];
+
 export const HERRAMIENTAS_SUPERVISOR = 'Read,Glob,Grep';
 
 export const TEXTO_MODO_SUPERVISOR =
@@ -117,10 +128,13 @@ function tieneTexto(valor) {
   return esTexto(valor) && valor.trim().length > 0;
 }
 
-// `statSync` antes de leer: una carpeta o una tuberia no cuentan como archivo.
+// `lstatSync` antes de leer: un enlace, una carpeta o una tuberia no cuentan como
+// archivo. Solo vale texto en UTF-8 y sin caracteres nulos.
 function esArchivoConTexto(ruta) {
   try {
-    return fs.statSync(ruta).isFile() && tieneTexto(fs.readFileSync(ruta, 'utf8'));
+    if (!fs.lstatSync(ruta).isFile()) return false;
+    const texto = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(ruta));
+    return !texto.includes('\0') && tieneTexto(texto);
   } catch {
     return false;
   }
@@ -779,7 +793,8 @@ function familiasDeClaude(nombre) {
 }
 
 // En revision-pr el supervisor no puede ser el autor del arreglo ni un revisor.
-// Un nombre de Claude que no dice de que familia es se rechaza.
+// Un nombre de Claude que no dice de que familia es se rechaza, y tambien el que
+// no tiene una de las formas aceptadas: no dice que modelo trabajo.
 function validarModeloRevisionPr(modelo, { modeloPropuesta, revisores }) {
   const propias = familiasDeClaude(modelo);
   if (propias.length !== 1) {
@@ -797,6 +812,10 @@ function validarModeloRevisionPr(modelo, { modeloPropuesta, revisores }) {
     }
     if (familias.includes(familia)) {
       return configuracionInvalida(`el supervisor (${familia}) es el mismo modelo que ${hizo}`);
+    }
+    const limpio = nombre.trim().toLowerCase();
+    if (!FORMAS_DE_MODELO.some((forma) => forma.test(limpio))) {
+      return configuracionInvalida(`${campo} no es un nombre de modelo reconocido`);
     }
   }
   return null;

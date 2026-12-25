@@ -244,17 +244,20 @@ aprobar igual.
 
 1. **Se consulta a Juan sin llamar al supervisor** si el arreglo toca contratos o
    seguridad (sección 1; se mira lo que cambia el arreglo, no el PR entero), si
-   deja un bloqueante sin corregir (una excepción, una issue), o si Sonnet propuso
-   el arreglo o revisó alguna de las dos rondas: el supervisor no puede ser el
-   mismo modelo. Que Sonnet haya implementado bloques del PR no lo impide.
-2. **La foto** va en `revision/supervisor/pr<n>-r3/`, en la carpeta de la etapa:
+   deja un bloqueante sin corregir (una excepción, una issue, o uno que se
+   descartó porque no se reproduce), o si Sonnet propuso el arreglo o revisó
+   alguna de las dos rondas: el supervisor no puede ser el mismo modelo. Que
+   Sonnet haya implementado o verificado bloques del PR no lo impide.
+2. **La foto** va en `revision/supervisor/pr<n>-r3`, en la carpeta de la etapa
+   (en `planificacion/`, si el PR no es de una etapa):
    - `ronda-1.md` y `ronda-2.md`: la respuesta entera de cada revisor;
-   - `diff.patch`: el diff del PR contra su base;
+   - `diff.patch`: el diff del PR contra su base, en UTF-8;
    - `propuesta.md`: por cada bloqueante de la ronda 2, la causa, el arreglo, por
      qué lo cierra y sus pruebas. Al final, los archivos que cambian, si toca
      contratos o seguridad, los bloqueantes que quedan sin corregir y los detalles
      de los revisores que también se corrigen. No lleva cambios que nadie pidió;
-   - `foto.json`, con los modelos que revisaron cualquiera de las dos rondas:
+   - `foto.json`, con los modelos que revisaron cualquiera de las dos rondas. Cada
+     modelo se escribe con el nombre con que se lanzó, o `una persona`:
 
      ```json
      {
@@ -280,10 +283,13 @@ aprobar igual.
    ```
 
 4. **Con `continuar`,** se corrige lo que dice la propuesta y se lanza la tercera
-   ronda. Con `consultar`, o si `ok` es `false`, se consulta a Juan con la causa y
-   la propuesta. No se retoca la foto para volver a preguntar.
-5. **Se anota** en `revision/avisos.md` de la etapa: la fecha, el PR, la decisión,
-   su causa y lo que se hizo. A Juan se le cuenta lo que se siguió sin él.
+   ronda. Con `consultar`, o si `ok` es `false`, se consulta a Juan con la causa
+   (o el `motivo`, si `ok` es `false`) y la propuesta. No se retoca la foto para
+   volver a preguntar.
+5. **Se anota** en `revision/avisos.md`, en la misma carpeta que la foto del paso
+   2 (la de la etapa o, sin etapa, `planificacion/`): la fecha, el PR, la
+   decisión, su causa y lo que se hizo. A Juan se le cuenta lo que se siguió sin
+   él.
 
 ## 6. Cuándo se fusiona
 

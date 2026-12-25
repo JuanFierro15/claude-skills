@@ -195,8 +195,10 @@ solo si algún rol del par elegido es `agy` y hay `permisosAgy`. En
     revisionPr.revisores debe ser un arreglo con al menos un texto`, o `foto
     invalida: revisionPr.revisores[<i>] debe ser texto no vacio`;
   - `ronda-1.md`, `ronda-2.md`, `propuesta.md` y `diff.patch`, cada uno un
-    archivo normal que se puede leer y con algo más que blancos: `foto
-    invalida: <nombre> debe ser un archivo con texto`.
+    archivo normal (no un enlace) que se puede leer, en UTF-8, sin caracteres
+    nulos y con algo más que blancos: `foto invalida: <nombre> debe ser un
+    archivo con texto`. `>` de Windows PowerShell 5.1 guarda en UTF-16 y no
+    vale.
 - `validarFoto(fotoDir)` da `{ ok: true, foto }` o `{ ok: false, motivo }` con
   el campo que falló (`foto invalida: turno.ronda debe ser un entero >= 0`);
   nunca lanza.
@@ -279,9 +281,14 @@ que no es letra). `sonnet`, `claude-sonnet-5-6` y ` Sonnet ` son el mismo;
 - `configuracion: el supervisor (<familia>) es el mismo modelo que propuso el
   arreglo`;
 - `configuracion: el supervisor (<familia>) es el mismo modelo que reviso una de
-  las rondas`.
+  las rondas`;
+- `configuracion: <campo> no es un nombre de modelo reconocido`, si ese nombre,
+  que pasó los chequeos anteriores, no tiene una forma aceptada.
 
-Otro nombre (un modelo de otra casa, `una persona`) no choca con nadie.
+Las formas aceptadas son tres: un modelo de Claude (`claude-sonnet-5-6`), uno de
+otra casa (`gemini-4-neon-medium`) y una persona (`una persona`). Es una lista
+cerrada: un alias como `opusplan` o `default` no dice qué modelo trabajó. Un
+modelo de otra casa que falte se agrega aquí y en el código.
 
 ### Vigía del tiempo (`tiempo` al 80 %)
 

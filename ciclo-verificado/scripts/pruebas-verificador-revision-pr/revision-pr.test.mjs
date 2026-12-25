@@ -76,10 +76,15 @@ test('C1: revision-pr rechaza las otras siete acciones por no ser del evento', (
     const res = validarVeredictoSupervisor(v, 'revision-pr');
     assert.equal(res.valido, false, accion);
     assert.ok(res.motivo.includes(accion) && res.motivo.includes('revision-pr'), res.motivo);
+    assert.equal(res.motivo, `veredicto invalido: la accion ${accion} no esta permitida en el evento revision-pr`);
   }
   assert.equal(validarVeredictoSupervisor(VEREDICTO, 'revision-pr').valido, true);
   assert.equal(validarVeredictoSupervisor({ ...VEREDICTO, accion: 'consultar', tipoCausa: 'contenido' }, 'revision-pr').valido, true);
   assert.equal(validarVeredictoSupervisor({ ...VEREDICTO, accion: 'consultar' }, 'revision-pr').valido, false);
+  assert.equal(
+    validarVeredictoSupervisor({ ...VEREDICTO, accion: 'consultar' }, 'revision-pr').motivo,
+    'veredicto invalido: consultar exige un tipoCausa distinto de ninguna',
+  );
 });
 
 test('C2: el turno es opcional en revision-pr, pero si viene se valida entero', (t) => {
@@ -136,7 +141,7 @@ test('C6 y C8: tabla de modelos escrita a mano, sin lanzar el motor en los recha
   const casos = [
     ['sonnet', { modeloPropuesta: 'claude-sonnet-5-6[1m]' }, autor],
     ['sonnet', { modeloPropuesta: 'SONNET' }, autor],
-    ['sonnet', { revisores: ['a', 'b', 'claude/sonnet'] }, revisor],
+    ['sonnet', { revisores: ['una persona', 'una persona', 'claude/sonnet'] }, revisor],
     ['sonnet', { revisores: ['opus y sonnet'] }, revisor],
     ['sonnet', { revisores: ['claude5sonnet'] }, revisor],
     ['sonnet', { modeloPropuesta: 'x-sonnet-5' }, autor],
@@ -149,7 +154,7 @@ test('C6 y C8: tabla de modelos escrita a mano, sin lanzar el motor en los recha
     ['sonnets', {}, supervisor],
     ['gemini-4-neon-medium', {}, supervisor],
     ['sonnet', { modeloPropuesta: 'claude' }, 'configuracion: revisionPr.modeloPropuesta no dice que modelo de Claude es'],
-    ['sonnet', { revisores: ['a', 'b', 'claude-x'] }, 'configuracion: revisionPr.revisores[2] no dice que modelo de Claude es'],
+    ['sonnet', { revisores: ['una persona', 'una persona', 'claude-x'] }, 'configuracion: revisionPr.revisores[2] no dice que modelo de Claude es'],
   ];
   for (const [modelo, cambios, motivo] of casos) {
     const res = await ejecutarSupervisor({ fotoDir: guardar(raiz, fotoPr(cambios)), modelo });
@@ -191,7 +196,7 @@ test('C10: --supervisar repetido da lo mismo y no toca la foto', (t) => {
   const casos = [
     [fotoPr(), 0, undefined],
     [fotoPr({ rondas: 3 }), 1, 'foto invalida: revisionPr.rondas es 3: desde la cuarta ronda decide una persona'],
-    [fotoPr({ revisores: ['x', 'sonnet'] }), 1, 'configuracion: el supervisor (sonnet) es el mismo modelo que reviso una de las rondas'],
+    [fotoPr({ revisores: ['una persona', 'sonnet'] }), 1, 'configuracion: el supervisor (sonnet) es el mismo modelo que reviso una de las rondas'],
   ];
   for (const [foto, codigo, motivo] of casos) {
     const dir = guardar(raiz, foto);

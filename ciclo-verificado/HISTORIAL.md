@@ -351,11 +351,14 @@ reglas de delegación y de cuotas está en
   propuesta esperó 20 horas una respuesta que fue "de acuerdo". Los límites miran
   lo que cambia el arreglo y no el PR entero, porque casi todos los PR de esta
   skill son de contratos. Decide Sonnet: importa que no sea el mismo modelo que
-  propuso o revisó, no la familia. Medido con nueve casos (cinco de rondas reales
-  y cuatro variantes) por tres repeticiones: la primera plantilla no pasó, porque
-  prohibía corregir de paso un detalle anotado por el revisor; con la segunda,
-  27 de 27. En las dos, ninguna aprobación indebida, tampoco cuando la propuesta
-  decía que no tocaba seguridad y sí la tocaba.
+  propuso o revisó, no la casa (Claude, Gemini). Medido con nueve casos (cinco de
+  rondas reales y cuatro variantes) por tres repeticiones: la primera plantilla no
+  pasó, porque prohibía corregir de paso un detalle anotado por el revisor; con la
+  segunda, 27 de 27. En las dos, ninguna aprobación indebida, tampoco cuando la
+  propuesta decía que no tocaba seguridad y sí la tocaba. Los nombres de modelo
+  van en una lista cerrada: la primera versión tomaba por ajeno todo nombre que no
+  conocía, y `opusplan` o `default` dejaban que un modelo juzgara su propio
+  arreglo.
 
 - **El tablero lo mueve un gancho** (issue #94, 23-12-2026): etiquetar, asignar
   y mover la tarjeta al tomar una issue era una regla escrita y se olvidaba.
