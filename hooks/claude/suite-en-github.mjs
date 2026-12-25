@@ -21,7 +21,7 @@ const AVISO_LISTA = 'No se pudieron leer los chequeos del PR. El comando sigue.'
 const AVISO_BUCKET = 'gh devolvió un estado de chequeo desconocido. El comando sigue.';
 const AVISO_SIN_ACCIONES = 'El PR abierto no tiene chequeos de GitHub Actions. El comando sigue.';
 const AVISO_OMITIDOS = 'Los chequeos de GitHub Actions están omitidos. El comando sigue.';
-const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió.';
+const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió. Si es el mensaje de un commit, pásalo con git commit -F <archivo>.';
 const SIN_DECISION = { tipo: 'none' };
 const ORDEN_PRUEBA = /^(?:npm[ \t]+(?:test|t)\b|npm[ \t]+run[ \t]+test[\w:.-]*|(?:npx[ \t]+)?(?:playwright[ \t]+test|vitest|jest)\b|pytest\b|node[ \t]+--test\b)/;
 const PRE_ORDEN = /^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&]*)[ \t]*)*/;
@@ -46,7 +46,7 @@ const CABECERA_DE_TEXTO = new RegExp(String.raw`^(?:${TRAMO}(?:&&|;))?[ \t]*cat[
 
 // Con la marca entre comillas la terminal no ejecuta nada del cuerpo, y `cat`
 // solo lo guarda: no se revisa. Desde lo que no se entiende, se revisa todo.
-function sinTextoDeHeredoc(comando) {
+function sinTextoDeHeredoc(comando, conMarca = true) {
   // El bash de Git para Windows descarta todo `\r`: con uno, `E\rOF` cierra el
   // heredoc y lo que sigue se ejecuta. Se revisa entero.
   if (comando.includes('\r')) return comando;
@@ -61,30 +61,169 @@ function sinTextoDeHeredoc(comando) {
     }
     const cierre = lineas.indexOf(cabecera.slice(1).find(Boolean), i + 1);
     if (cierre < 0) break;
-    revisadas.push(lineas[i]);
+    // Sin su cuerpo, el recorrido leería como suyo lo que sigue.
+    revisadas.push(conMarca ? lineas[i] : lineas[i].replace(/<</g, '  '));
     i = cierre + 1;
   }
   return [...revisadas, ...lineas.slice(i)].join('\n');
 }
 
-function inicios(comando) {
-  const rangos = [];
+const PROFUNDIDAD_MAXIMA = 20;
+const ESCAPABLES = '$`"\\';
+const SIN_COMILLA = '$`\\';
+const MARCA_HEREDOC = /<<(-?)[ \t]*\\?(['"]?)([A-Za-z_][\w.-]*)\2/y;
+const HERE_STRING = /@(['"])[ \t]*\r?\n/y;
+
+// Desde `ini` hasta la comilla que cierra, o null. En `cortes` van las parejas que valen
+// por una sola letra (`\"`, o `''` en PowerShell).
+function entrecomillado(t, ini, cierre, { escape, escapables, doblada }) {
+  const cortes = [];
+  for (let i = ini; i < t.length; i++) {
+    if (t[i] === escape) {
+      if (escapables.includes(t[i + 1])) cortes.push({ de: i, a: i + 2, letra: t[i + 1] });
+      i++;
+    } else if (t[i] === cierre) {
+      if (!doblada || t[i + 1] !== cierre) return { ini, fin: i, cortes };
+      cortes.push({ de: i, a: i + 2, letra: cierre });
+      i++;
+    }
+  }
+  return null;
+}
+
+// `-c`, `-lc` o `-Command` justo antes de la comilla que abre en `q`.
+function opcionAntes(t, q) {
+  let j = q;
+  while (t[j - 1] === ' ' || t[j - 1] === '\t') j--;
+  return j < q ? ['-c', '-lc', '-Command'].find((o) => t.endsWith(o, j)) : undefined;
+}
+
+// Dónde empieza la línea que cierra un heredoc. Sin cierre, el cuerpo llega al final.
+function finDeHeredoc(t, i, { tabs, marca }) {
+  while (i < t.length) {
+    const salto = t.indexOf('\n', i), linea = t.slice(i, salto < 0 ? t.length : salto);
+    if ((tabs ? linea.replace(/^\t+/, '') : linea) === marca) return i;
+    i += linea.length + 1;
+  }
+  return t.length;
+}
+
+// Lee `t` desde `i` como un comando y deja en `zonas` lo que se lee aparte: textos entre
+// comillas y cuerpos de heredoc. Devuelve dónde sigue si unas comillas dobles no cierran,
+// o -1.
+function leerNivel(t, i, ps, zonas) {
+  while (zonas.at(-1)?.ini >= i) zonas.pop();
+  // En `pila` va lo abierto: comillas dobles (con `cortes`) o un paréntesis.
+  const escape = ps ? '`' : '\\', heredocs = [], pila = [];
+  const zona = (z, opcion) => { zonas.push({ ...z, opcion }); i = z.fin + 1; };
+  while (i < t.length) {
+    const c = t[i], tope = pila.at(-1), cortes = tope?.cortes;
+    let z;
+    if (c === '$' && t[i + 1] === '(') {
+      pila.push({ de: i });
+      i += 2;
+    } else if (!ps && c === '`' && (z = entrecomillado(t, i + 1, c, { escape, escapables: cortes ? ESCAPABLES : SIN_COMILLA }))) {
+      cortes?.push({ de: i, a: z.fin + 1, letra: 'x' });
+      zona(z);
+    } else if (cortes) {
+      if (c === escape || (ps && c === '"' && t[i + 1] === c)) {
+        if (ESCAPABLES.includes(t[i + 1])) cortes.push({ de: i, a: i + 2, letra: t[i + 1] });
+        i += 2;
+      } else if (c === '"') {
+        pila.pop();
+        zona({ ini: tope.de + 1, fin: i, cortes }, opcionAntes(t, tope.de));
+      } else i++;
+    } else if (c === escape) i += 2;
+    else if (c === "'" && (z = entrecomillado(t, i + 1, c, { doblada: ps }))) zona(z, opcionAntes(t, i));
+    else if (c === '"') pila.push({ de: i++, cortes: [] });
+    else if (c === '#' && (i === 0 || /[\s;&|()]/.test(t[i - 1]))) {
+      while (i < t.length && t[i] !== '\n') i++;
+    } else if (ps && c === '@' && (HERE_STRING.lastIndex = i, z = HERE_STRING.exec(t))) {
+      const ini = HERE_STRING.lastIndex, cierre = t.indexOf(`\n${z[1]}@`, ini - 1), fin = cierre < 0 ? t.length : cierre;
+      zona({ ini, fin, cortes: [] });
+      i = fin + 3;
+    } else if (!ps && c === '<' && (MARCA_HEREDOC.lastIndex = i, z = MARCA_HEREDOC.exec(t))) {
+      heredocs.push({ tabs: z[1] === '-', marca: z[3] });
+      i = MARCA_HEREDOC.lastIndex;
+    } else {
+      i++;
+      if (c === '\n') {
+        for (const h of heredocs.splice(0)) {
+          zona({ ini: i, fin: finDeHeredoc(t, i, h), cortes: [] });
+          while (i < t.length && t[i - 1] !== '\n') i++;
+        }
+      } else if (c === '(') pila.push({ de: i - 1 });
+      else if (c === ')') {
+        pila.pop();
+        pila.at(-1)?.cortes?.push({ de: tope.de, a: i, letra: 'x' });
+      }
+    }
+  }
+  return (pila.find((p) => p.cortes)?.de ?? -2) + 1;
+}
+
+// Los rangos de los envoltorios de `t`. `en[i]` es la posición en el comando de la letra
+// `i` de `t`.
+function envoltorios(t, en, ps, rangos, nivel = 0) {
+  const zonas = [];
+  // Una comilla sin pareja es texto: se sigue después de ella, con un tope de veces.
+  for (let i = 0, veces = 0; i >= 0 && veces < PROFUNDIDAD_MAXIMA; veces++) i = leerNivel(t, i, ps, zonas);
+  for (const { ini, fin, cortes, opcion } of zonas) {
+    if (opcion) rangos.push({ ini: en[ini], fin: en[fin] });
+    if (nivel === PROFUNDIDAD_MAXIMA) continue;
+    let texto = '', desde = ini;
+    const donde = new Int32Array(cortes.reduce((n, { de, a }) => n - (a - de) + 1, fin - ini + 1));
+    for (const { de, a, letra } of [...cortes, { de: fin, a: fin, letra: '' }]) {
+      donde.set(en.subarray(desde, de + 1), texto.length);
+      texto += t.slice(desde, de) + letra;
+      desde = a;
+    }
+    envoltorios(texto, donde, ps || opcion === '-Command', rangos, nivel + 1);
+  }
+}
+
+function dondeEmpiezan(comando) {
+  const posiciones = [0];
+  const reSep = /[;&|({\`\r\n]|[ \t]--[ \t]|(?:-c|-lc|-Command)[ \t]+["']/g;
+  let m;
+  while ((m = reSep.exec(comando))) posiciones.push(m.index + m[0].length);
+  return posiciones;
+}
+
+// Para cada posición, dónde termina el rango más corto que la contiene, o null. Los rangos
+// no se cruzan: en orden, el último abierto es el más corto.
+function limitesDe(posiciones, rangos) {
+  const abiertos = [];
+  let k = 0;
+  rangos.sort((a, b) => a.ini - b.ini);
+  return posiciones.map((pos) => {
+    while (rangos[k]?.ini <= pos) abiertos.push(rangos[k++]);
+    while (abiertos.at(-1)?.fin <= pos) abiertos.pop();
+    return abiertos.at(-1)?.fin ?? null;
+  });
+}
+
+// Cada posición, con sus límites según dos lecturas. El recorrido no conoce todas las
+// formas de la terminal: lo que no entienda no puede quitar un rechazo de la otra.
+function inicios(comando, { recorrido = comando, ps = false } = {}) {
+  const rangos = [], recorridos = [];
   const reEnvoltorio = /(?:-c|-lc|-Command)[ \t]+(["'])([\s\S]*?)\1/g;
   let e;
   while ((e = reEnvoltorio.exec(comando))) {
     const largo = e[2].length, ini = e.index + e[0].length - largo - 1;
     rangos.push({ ini, fin: ini + largo });
   }
-  const posiciones = [0];
-  const reSep = /[;&|({\`\r\n]|[ \t]--[ \t]|(?:-c|-lc|-Command)[ \t]+["']/g;
-  let m;
-  while ((m = reSep.exec(comando))) posiciones.push(m.index + m[0].length);
-  return posiciones.map((pos) => ({ pos, limite: (rangos.filter((r) => pos >= r.ini && pos < r.fin).sort((a, b) => a.fin - a.ini - (b.fin - b.ini))[0] ?? {}).fin ?? null }));
+  envoltorios(recorrido, Int32Array.from({ length: recorrido.length + 1 }, (_, i) => i), ps, recorridos);
+  // Con las comillas escapadas, dónde empieza un envoltorio solo lo sabe el recorrido.
+  const posiciones = [...new Set([...dondeEmpiezan(comando), ...recorridos.map(({ ini }) => ini)])].sort((a, b) => a - b);
+  const viejos = limitesDe(posiciones, rangos), nuevos = limitesDe(posiciones, recorridos);
+  return posiciones.map((pos, i) => ({ pos, limites: new Set([viejos[i], nuevos[i]]) }));
 }
 
 // `gh pr merge` con o sin opciones en medio (`gh -R x pr merge`). Va por palabras
 // y no con una expresión regular, para que un comando largo no la demore.
 function esFusion(orden) {
+  if (!/^[^\S\r\n]*gh/.test(orden)) return false;
   const palabras = orden.split(/[;&|<>\r\n]/, 1)[0].trim().split(/[ \t]+/);
   if (!/^gh(?:\.exe)?$/.test(palabras[0])) return false;
   const propias = [];
@@ -96,7 +235,7 @@ function esFusion(orden) {
 }
 function ordenesFusion(comando) {
   const halladas = [];
-  for (const { pos } of inicios(comando)) {
+  for (const pos of dondeEmpiezan(comando)) {
     const resto = comando.slice(pos), pre = PRE_ORDEN.exec(resto);
     const orden = resto.slice(pre[0].length);
     if (!esFusion(orden) || /^gh(?:\.exe)?[ \t]+pr[ \t]+merge[ \t]+(?:--help|-h)[ \t]*(?:$|[;&|\r\n])/.test(orden)) continue;
@@ -106,7 +245,7 @@ function ordenesFusion(comando) {
 }
 
 function hayApiFusion(comando) {
-  for (const { pos } of inicios(comando)) {
+  for (const pos of dondeEmpiezan(comando)) {
     const resto = comando.slice(pos), desde = resto.slice(PRE_ORDEN.exec(resto)[0].length);
     if (/^gh(?:\.exe)?[ \t]+api\b/.test(desde) && /\bpulls\/\d+\/merge\b|mergePullRequest/.test(resto)) return true;
   }
@@ -208,14 +347,16 @@ function suitesDeFlujos(flujos, scriptTest) {
   }
   return suites;
 }
-function ordenesSuite(comando) {
+function ordenesSuite(comando, comoLeer) {
   const resultado = [];
-  for (const { pos, limite } of inicios(comando)) {
-    const tramo = comando.slice(pos, limite ?? comando.length);
-    const desde = tramo.slice(PRE_ORDEN.exec(tramo)[0].length);
-    if (!ORDEN_PRUEBA.test(desde)) continue;
-    const corte = desde.search(TERMINADOR);
-    resultado.push((corte < 0 ? desde : desde.slice(0, corte)).trim());
+  for (const { pos, limites } of inicios(comando, comoLeer)) {
+    for (const limite of limites) {
+      const tramo = comando.slice(pos, limite ?? comando.length);
+      const desde = tramo.slice(PRE_ORDEN.exec(tramo)[0].length);
+      if (!ORDEN_PRUEBA.test(desde)) continue;
+      const corte = desde.search(TERMINADOR);
+      resultado.push((corte < 0 ? desde : desde.slice(0, corte)).trim());
+    }
   }
   return resultado;
 }
@@ -302,11 +443,11 @@ function correEnPr(carpeta) {
   if (flujos.some((e) => typeof e.object?.text !== 'string')) return null;
   return flujos.some((e) => mencionaPullRequest(e.object.text));
 }
-function revisarSuite(comando, cwdSesion, correr) {
+function revisarSuite(comando, comoLeer, cwdSesion, correr) {
   const cwd = carpetaDeSuite(comando, cwdSesion);
   const raiz = encontrarRaiz(cwd);
   if (!raiz) return SIN_DECISION;
-  const ordenes = ordenesSuite(comando);
+  const ordenes = ordenesSuite(comando, comoLeer);
   if (!ordenes.length) return SIN_DECISION;
   const paquete = leerScriptTest(raiz), locales = flujosLocales(raiz);
   const suites = suitesDeFlujos(locales.flujos, paquete.scriptTest);
@@ -358,7 +499,10 @@ export function procesar(entrada, opciones = {}) {
     if (fusion.tipo === 'deny') return salida([fusion]);
     decisiones.push(fusion);
   }
-  if (env.CICLO_TURNO !== '1') decisiones.push(revisarSuite(comando, entrada.cwd, correr));
+  if (env.CICLO_TURNO !== '1') {
+    const ps = entrada.tool_name === 'PowerShell', comoLeer = { ps, recorrido: ps ? comando : sinTextoDeHeredoc(datos.command, false) };
+    decisiones.push(revisarSuite(comando, comoLeer, entrada.cwd, correr));
+  }
   return salida(decisiones);
 }
 function esPrincipal() {
