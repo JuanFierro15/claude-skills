@@ -6898,12 +6898,13 @@ describe('Procesos que quedan vivos', () => {
       'utf8',
     );
 
-    // Holder que espera la muerte de su padre, escribe la hora de la foto y
+    // Holder que espera la muerte de la raiz (recibe su PID: en Linux, si ya
+    // murio, process.ppid es el PID 1), escribe la hora de la foto y
     // se queda con la salida heredada abierta: `close` llega mucho despues.
-    const codigoHolder = (ruta, origen) =>
+    const codigoHolder = (ruta) =>
       [
         "const fs = require('node:fs');",
-        `const raiz = ${origen};`,
+        'const raiz = Number(process.argv[1]);',
         'const dormir = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);',
         'const vivo = () => {',
         '  try {',
@@ -6926,9 +6927,9 @@ describe('Procesos que quedan vivos', () => {
       rutaMotor,
       [
         "import { spawn } from 'node:child_process';",
-        `const holder = ${JSON.stringify(codigoHolder(rutaAgente, 'process.ppid'))};`,
+        `const holder = ${JSON.stringify(codigoHolder(rutaAgente))};`,
         "if (process.argv[2] !== 'usage') {",
-        "  spawn(process.execPath, ['-e', holder], {",
+        "  spawn(process.execPath, ['-e', holder, String(process.pid)], {",
         '    detached: true,',
         "    stdio: ['ignore', 'inherit', 'inherit'],",
         '    windowsHide: true,',
@@ -6944,7 +6945,7 @@ describe('Procesos que quedan vivos', () => {
       path.join(env.repo, 'prueba-lenta.mjs'),
       [
         "import { spawn } from 'node:child_process';",
-        `const holder = ${JSON.stringify(codigoHolder(rutaPrueba, 'Number(process.argv[1])'))};`,
+        `const holder = ${JSON.stringify(codigoHolder(rutaPrueba))};`,
         "spawn(process.execPath, ['-e', holder, String(process.ppid)], {",
         '  detached: true,',
         "  stdio: ['ignore', 'inherit', 'inherit'],",
