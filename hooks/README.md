@@ -182,8 +182,8 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
 
 # Gancho de Claude Code: el tablero al día
 
-`hooks/claude/tablero.mjs` mantiene al día las issues y su tablero de GitHub
-Projects, para que se vea quién trabaja en qué:
+`hooks/claude/tablero.mjs` mantiene al día las issues, los PR y su tablero de
+GitHub Projects, para que se vea quién trabaja en qué y quién revisa qué:
 
 | Cuando Claude… | El gancho… |
 |---|---|
@@ -191,7 +191,8 @@ Projects, para que se vea quién trabaja en qué:
 | va a crear la rama de una issue que tiene otra persona | no deja correr el comando y dice quién la tiene |
 | crea una rama sin número | lo recuerda en una línea |
 | crea una issue | la agrega al tablero en «Planteado» |
-| abre un PR que cierra issues (`Closes #39`) | pasa sus tarjetas a «En revisión» |
+| lanza un revisor (`agy` o `claude` de solo lectura) sobre un PR | pone «Revisa» y «Estado revisión» en «En curso» antes de que corra; si otra persona ya la tiene en curso, no deja correrlo |
+| abre un PR | pasa su tarjeta a «En revisión», o a «En proceso» si es borrador, y las de las issues que cierra (`Closes #39`) a «En revisión» |
 
 Pasar a «Hecho» lo hace la automatización del tablero al cerrar la issue.
 
@@ -199,8 +200,47 @@ Una issue abierta la tiene otra persona si está asignada a alguien y no a ti, o
 si nadie está asignado y la etiqueta la puso otro. El gancho nunca le quita la
 asignación a nadie, y no aprueba comandos ni cambia permisos.
 
+La tarjeta del PR solo sale de sin columna, «Planteado» o «En proceso» (en
+borrador, de sin columna o «Planteado»). Si no tenía columna, el gancho espera
+10 segundos y, si una automatización del tablero la devolvió a «Planteado», la
+mueve otra vez.
+
 Si GitHub falla o no responde, el comando sigue y el gancho dice qué quedó sin
-hacer. Antes del comando espera 4 segundos como máximo.
+hacer. Antes del comando espera como máximo 4 segundos por las ramas y 10 por
+la revisión.
+
+## Quién revisa un PR
+
+Lanzar un revisor gasta un cupo que se comparte, así que cada vez se dice qué PR
+revisa, con `REVISA_PR` pegado a la orden que lo lanza:
+
+```sh
+REVISA_PR=<dueño>/<repo>#<n> agy -p "$(cat pedido.md)" --mode plan
+REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log revision.log -- agy -p "$(cat pedido.md)" --mode plan
+```
+
+- `<dueño>/<repo>#<n>`, o varios separados por comas sin espacios.
+- `relevo:<dueño>/<repo>#<n>`: toma una revisión que otra persona tiene en
+  curso, cuando ya lo acordaron.
+- `ninguno`: el comando no es la revisión de un PR.
+
+Va escrito tal cual, sin variables; si la orden está dentro de una función, el
+dato va ahí dentro. Un revisor es `agy` con `-p`, `--print` o `--prompt` en
+`--mode plan`, o `claude -p` con `sonnet` u `opus` y solo lectura (`--tools` con
+`Read`, `Grep` y `Glob`, o `--disallowedTools` con `Edit` y `Write`). También se
+ve detrás de un envoltorio y dentro de `bash -c "..."`.
+
+Al terminar, se anota cómo quedó:
+
+```sh
+node ~/.claude/skills/hooks/claude/tablero.mjs --revision <estado> <dueño>/<repo>#<n>
+```
+
+`<estado>` es `falta-otro` (falta otro revisor), `correcciones` o `aprobado`, y
+admite varios PR. Con dos revisores a la vez, se corre cuando acaban los dos.
+Solo escribe si «Revisa» es quien lo corre. Sale con 0 si anotó todo, con 1 si
+algo no se anotó (y dice cuál y por qué) y con 2 si los argumentos no tienen esa
+forma.
 
 ## El nombre de la rama
 
@@ -242,6 +282,20 @@ los que no van justo después del tipo (`fix/v2-39`, `main2`).
 
    Si el campo de las columnas no se llama `Status`, se agrega `"campo"`.
 
+   Para la revisión, cada tablero admite además, todos opcionales:
+
+   ```json
+   "campoRevisa": "Revisa",
+   "campoEstadoRevision": "Estado revisión",
+   "estadosRevision": { "enCurso": "En curso", "faltaOtro": "Falta otro revisor", "correcciones": "Correcciones", "aprobado": "Aprobado" },
+   "personas": { "<usuario de GitHub>": "<nombre en «Revisa»>" }
+   ```
+
+   Son los valores por defecto, menos `personas`, que no tiene: sin ella se avisa
+   que falta y no se escribe «Revisa». De `estadosRevision` se puede cambiar uno
+   solo. En el tablero, «Revisa» y «Estado revisión» son campos de selección
+   única; «Estado revisión» se crea con esas cuatro opciones.
+
 2. En `~/.claude/settings.json`, dentro de `hooks`, agregar un bloque a cada uno
    de los tres eventos. En `PreToolUse`:
 
@@ -266,10 +320,12 @@ los que no van justo después del tipo (`fix/v2-39`, `main2`).
    ```
 
 Necesita Node y `gh` con la sesión iniciada y el permiso `project`
-(`gh auth refresh -s project`; sin él, solo pone la etiqueta y la asignación). Sin `tablero.json`, o en un repositorio que no
-está en su lista, no hace nada. La excepción es un repositorio que falta en la
+(`gh auth refresh -s project`; sin él, solo pone la etiqueta y la asignación).
+Sin `tablero.json` no hace nada. Con él, en las ramas, issues y PR de un
+repositorio que no está en su lista tampoco; la excepción es uno que falta en la
 lista pero es de un dueño que sí aparece: al crear la rama de una issue, avisa
-en una línea que no la tocó.
+en una línea que no la tocó. Un revisor, en cambio, pide `REVISA_PR` se lance
+desde donde se lance.
 
 ## Límites
 
@@ -281,6 +337,17 @@ en una línea que no la tocó.
   no la detiene: la revisa después de creada, y solo con `git switch` y `git
   checkout`.
 - **En PowerShell solo recuerda** hacerlo a mano: no frena nada ni toca GitHub.
+- No ve un revisor lanzado desde un script guardado en un archivo, ni con el
+  nombre del programa en una variable.
+- Frena algún ensayo que no es una revisión (un `agy -p ... --mode plan`
+  cualquiera): se pasa con `REVISA_PR=ninguno`.
+- Si el comando no llega a correr o la revisión se corta, el PR queda «En
+  curso» hasta que se corrija.
+- Dos personas que lanzan la revisión en el mismo segundo pueden pasar las dos.
+- `--revision` solo encuentra la tarjeta entre las primeras 100 de PR abiertos
+  de su repositorio.
+- Si el nombre no está en `personas`, o falta el campo «Revisa», no puede saber
+  si una revisión «En curso» es propia: deja pasar el comando y lo avisa.
 - Si no sabe con certeza en qué carpeta se crea la rama, tampoco frena ni toca
   nada, y lo avisa en una línea. Le pasa con una carpeta que no existe todavía
   (`git clone` en el mismo comando) o que no es un repositorio, con `pushd`,
@@ -306,8 +373,8 @@ en una línea que no la tocó.
   comando: puede no encontrar todavía la rama, la issue o el PR.
 - Al crear una issue o un PR busca el enlace que imprime `gh`. Si el comando lo
   guarda en una variable o lo manda a un archivo, avisa que no movió la tarjeta.
-- Un `Closes` agregado después de abrir el PR no mueve la tarjeta, y solo cuentan
-  las issues del mismo repositorio que el PR.
+- Un `Closes` agregado después de abrir el PR no mueve la tarjeta de la issue, y
+  solo cuentan las issues del mismo repositorio que el PR.
 - Los agentes del ciclo verificado (`CICLO_TURNO=1`) y las sesiones de
-  issues-automáticas (`ISSUES_AUTOMATICAS=1`) no lo usan: de las issues se
-  encarga quien los lanza.
+  issues-automáticas (`ISSUES_AUTOMATICAS=1`) no lo usan: de las issues y las
+  revisiones se encarga quien los lanza.
