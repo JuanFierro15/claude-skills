@@ -343,21 +343,26 @@ export function procesosDePs(salida) {
   return procesos;
 }
 
-function procesosDeProc(raizProc) {
+// Vacia si no hay `/proc` y null si no se pudo leer completa: en
+// `matarArbolUnix`, un proceso que falta en la lista se da por terminado.
+function procesosDeProc(raizProc, limiteMs) {
+  const limite = performance.now() + limiteMs;
   let nombres;
   try {
     nombres = fs.readdirSync(raizProc);
-  } catch {
-    return [];
+  } catch (err) {
+    return err.code === 'ENOENT' ? [] : null;
   }
   const procesos = [];
   for (const nombre of nombres) {
     if (!/^[1-9]\d*$/.test(nombre)) continue;
+    if (performance.now() > limite) return null;
     try {
       const proceso = procesoDeStat(Number(nombre), fs.readFileSync(`${raizProc}/${nombre}/stat`, 'utf8'));
       if (proceso) procesos.push(proceso);
-    } catch {
-      // Termino mientras se leia la lista
+    } catch (err) {
+      // Termino mientras se leia la lista, o es de otro usuario
+      if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(err.code)) return null;
     }
   }
   return procesos;
@@ -365,10 +370,11 @@ function procesosDeProc(raizProc) {
 
 /**
  * Lista los procesos del equipo con `/proc` o, si no hay (macOS), con `ps`.
- * Devuelve null si no se puede leer. `ps` no tarda mas de `limiteMs`.
+ * Devuelve null si no se puede leer completa en `limiteMs`.
  */
 export function listarProcesosUnix(limiteMs = TIMEOUT_PS_MS, { raizProc = '/proc', ps = ['ps'] } = {}) {
-  const deProc = procesosDeProc(raizProc);
+  const deProc = procesosDeProc(raizProc, limiteMs);
+  if (deProc === null) return null;
   if (deProc.length > 0) return deProc;
   const [cmd, ...previos] = ps;
   const res = spawnSync(cmd, [...previos, '-axo', 'pid=,ppid=,state=,lstart='], {
@@ -420,9 +426,8 @@ function descendientesUnix(lista, pids, excluidos) {
   return encontrados;
 }
 
-// Un proceso que ya no esta en la lista tampoco puede lanzar hijos.
 function estaQuieto(proceso) {
-  return !proceso || /^[TZ]/.test(proceso.estado);
+  return /^[TZ]/.test(proceso.estado);
 }
 
 /**
@@ -431,6 +436,14 @@ function estaQuieto(proceso) {
  * uno muerto pasarian al PID 1 y se perderia el rastro. Un huerfano aparece con
  * el `ppid` ya actualizado, asi que, a diferencia de Windows, los enlaces de una
  * misma lista valen sin comparar horas. No lanza y no deja nada congelado.
+ *
+ * Un PID es del arbol solo mientras cada lista lo trae con el mismo `inicio`. La
+ * primera vez que falta, cambia o da ESRCH se descarta para siempre, porque
+ * puede volver con otro proceso. Limites: un PID reutilizado con el mismo
+ * `inicio` (un tick en Linux, un segundo en macOS), durante la lectura de una
+ * lista o entre la ultima y el SIGKILL no se distingue, y la raiz se reconoce
+ * desde la primera lista. Queda vivo lo que no se comprobo antes del tope (si no
+ * hubo ninguna lista, todo menos la raiz) y lo que la lista no puede leer.
  */
 export function matarArbolUnix(raizPid, sistema = {}) {
   const { listar, senal, ahora, pausa, pidPropio } = { ...SISTEMA_UNIX, ...sistema };
@@ -446,35 +459,41 @@ export function matarArbolUnix(raizPid, sistema = {}) {
   };
   if (enviar(raizPid, 'SIGSTOP') === 'ESRCH') return;
 
-  // La raiz va primero y su `inicio` sale de la primera lista que la trae.
+  // Lo que sigue siendo del arbol, con la raiz primero. `comprobado`: salio en una
+  // lista posterior a su SIGSTOP.
   const congelados = new Map([[raizPid, { inicio: undefined, comprobado: false }]]);
   const excluidos = new Set([pidPropio]);
   try {
     const limite = ahora() + TOPE_CIERRE_UNIX_MS - MARGEN_CIERRE_UNIX_MS;
+    const descansar = () => pausa(Math.max(0, Math.min(PAUSA_CIERRE_UNIX_MS, limite - ahora())));
     let quietoAntes = false;
     for (let restante = limite - ahora(); restante > 0; restante = limite - ahora()) {
       const lista = listar(restante);
-      if (lista === null) break;
+      if (lista === null) {
+        descansar();
+        continue;
+      }
       const porPid = new Map(lista.map((proceso) => [proceso.pid, proceso]));
       let quieto = true;
       for (const [pid, congelado] of congelados) {
         const actual = porPid.get(pid);
+        // Solo la raiz llega sin `inicio`: es el de la primera lista.
         congelado.inicio ??= actual?.inicio;
-        congelado.comprobado = actual !== undefined && actual.inicio === congelado.inicio;
-        if (actual && !congelado.comprobado) {
-          // El PID ya es de otro proceso: se suelta y no se vuelve a tocar.
-          enviar(pid, 'SIGCONT');
-          congelados.delete(pid);
-          excluidos.add(pid);
-        } else if (!estaQuieto(actual)) {
-          quieto = false;
+        if (actual && actual.inicio === congelado.inicio) {
+          congelado.comprobado = true;
+          if (!estaQuieto(actual)) quieto = false;
+          continue;
         }
+        congelados.delete(pid);
+        excluidos.add(pid);
+        // Es la ultima senal que recibe: el SIGSTOP pudo alcanzar a quien tomo el PID.
+        enviar(pid, 'SIGCONT');
       }
       // Se busca tambien desde los congelados: si su padre termino antes de
       // recibir la senal, ya no cuelgan de la raiz.
       for (const { pid, inicio } of descendientesUnix(lista, [...congelados.keys()], excluidos)) {
-        congelados.set(pid, { inicio, comprobado: false });
-        enviar(pid, 'SIGSTOP');
+        if (enviar(pid, 'SIGSTOP') === 'ESRCH') excluidos.add(pid);
+        else congelados.set(pid, { inicio, comprobado: false });
         quieto = false;
       }
       // La lista no es instantanea: un padre pudo lanzar un hijo que no salio en
@@ -482,17 +501,18 @@ export function matarArbolUnix(raizPid, sistema = {}) {
       // que empezo con todos ya detenidos.
       if (quieto && quietoAntes) break;
       quietoAntes = quieto;
-      pausa(Math.max(0, Math.min(PAUSA_CIERRE_UNIX_MS, limite - ahora())));
+      descansar();
     }
   } catch {
     // Con lo comprobado hasta aqui se cierra igual
   }
 
   // De los hijos a la raiz: al morir un padre, el sistema puede despertar a los
-  // hijos detenidos que queden en un grupo huerfano.
+  // hijos detenidos que queden en un grupo huerfano. Sin ninguna lista, solo
+  // esta la raiz y se cierra sin comprobar.
   const sinComprobar = [];
-  for (const [pid, { comprobado }] of [...congelados].reverse()) {
-    if (comprobado || pid === raizPid) enviar(pid, 'SIGKILL');
+  for (const [pid, { inicio, comprobado }] of [...congelados].reverse()) {
+    if (comprobado || inicio === undefined) enviar(pid, 'SIGKILL');
     else sinComprobar.push(pid);
   }
   for (const pid of sinComprobar) enviar(pid, 'SIGCONT');

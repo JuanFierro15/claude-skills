@@ -34,12 +34,19 @@ function crearEquipo(procesos, { alListar = () => undefined, alSenal = () => {},
   const equipo = {
     vivos: new Map(),
     senales: [],
+    // Los que recibieron un SIGSTOP; a uno que ya no existe no le llega.
+    detenidos: new Set(),
     listas: 0,
     reloj: 5000,
     pausas: [],
     limites: [],
     poner(pid, ppid, cambios = {}) {
       equipo.vivos.set(pid, { pid, ppid, estado: 'S', inicio: `inicio-${pid}`, ...cambios });
+    },
+    // Sus hijos pasan al PID 1.
+    terminar(pid) {
+      equipo.vivos.delete(pid);
+      for (const proceso of equipo.vivos.values()) if (proceso.ppid === pid) proceso.ppid = 1;
     },
     de: (pid) => equipo.senales.filter(([otro]) => otro === pid).map(([, nombre]) => nombre),
   };
@@ -59,6 +66,7 @@ function crearEquipo(procesos, { alListar = () => undefined, alSenal = () => {},
       alSenal(pid, nombre, equipo);
       const proceso = equipo.vivos.get(pid);
       if (!proceso) throw errorDeSenal('ESRCH');
+      if (nombre === 'SIGSTOP') equipo.detenidos.add(pid);
       if (nombre === 'SIGSTOP' && !proceso.noSeDetiene) proceso.estado = 'T';
       if (nombre === 'SIGCONT') proceso.estado = 'S';
       if (nombre === 'SIGKILL') equipo.vivos.delete(pid);
@@ -74,8 +82,7 @@ function crearEquipo(procesos, { alListar = () => undefined, alSenal = () => {},
 
 // Nada congelado, la raiz siempre con SIGKILL y el propio script sin senales.
 function comprobarCierre(equipo, detalle = '') {
-  const congelados = new Set(equipo.senales.filter(([, n]) => n === 'SIGSTOP').map(([pid]) => pid));
-  for (const pid of congelados) {
+  for (const pid of equipo.detenidos) {
     assert.notEqual(equipo.de(pid).at(-1), 'SIGSTOP', `${detalle}: el pid ${pid} queda congelado`);
   }
   assert.equal(equipo.de(RAIZ).at(-1), 'SIGKILL', `${detalle}: la raiz no recibio SIGKILL`);
@@ -309,28 +316,61 @@ describe('matarArbolUnix con un sistema simulado', () => {
     assert.deepEqual(equipo.de(300), []);
   });
 
-  test('C5: si la raiz falta en una lista, no se toma por un PID reutilizado y el arbol se cierra igual', () => {
-    const casos = {
-      'en todas': () => true,
-      'en la primera': (n) => n === 1,
-      'en la segunda': (n) => n === 2,
-    };
-    for (const [detalle, falta] of Object.entries(casos)) {
-      const equipo = crearEquipo([[RAIZ, 90], [101, RAIZ]], {
-        // No se pudo leer su `stat`, pero sigue viva.
-        alListar: (n, e) => (falta(n) ? [...e.vivos.values()].filter(({ pid }) => pid !== RAIZ) : undefined),
+  test('C3: un PID que falto en una lista se descarta para siempre, aunque vuelva con el mismo inicio', () => {
+    for (const perdido of [RAIZ, 101, 102, 103]) {
+      for (const inicio of [`inicio-${perdido}`, 'otro']) {
+        // Vuelve en la lista siguiente, o cuando ya no se puede leer ninguna.
+        for (const falla of [false, true]) {
+          const equipo = crearEquipo([[RAIZ, 90], [101, RAIZ], [102, RAIZ], [103, RAIZ]], {
+            alListar: (n, e) => {
+              if (n === 2) e.terminar(perdido);
+              if (n === 3) {
+                // Bajo la raiz, la busqueda de descendientes lo encontraria otra vez.
+                e.poner(perdido, perdido === RAIZ ? 1 : RAIZ, { inicio });
+                e.poner(300, perdido);
+              }
+              return falla && n >= 3 ? null : undefined;
+            },
+          });
+          matarArbolUnix(RAIZ, equipo.sistema);
+          const detalle = `${perdido}, ${inicio}, ${falla ? 'sin lista' : 'con lista'}`;
+          assert.deepEqual(equipo.de(perdido), ['SIGSTOP', 'SIGCONT'], detalle);
+          assert.deepEqual(equipo.de(300), [], detalle);
+          assert.deepEqual([...equipo.vivos.keys()].sort(), [perdido, 300], detalle);
+        }
+      }
+    }
+  });
+
+  test('C3: si la raiz falta en la primera lista, su PID no se cierra aunque vuelva', () => {
+    const equipo = crearEquipo([[RAIZ, 90]], {
+      alListar: (n, e) => {
+        if (n === 1) e.terminar(RAIZ);
+        if (n !== 2) return;
+        e.poner(RAIZ, 1, { inicio: 'otro' });
+        e.poner(300, RAIZ);
+      },
+    });
+    matarArbolUnix(RAIZ, equipo.sistema);
+    assert.deepEqual(equipo.senales, [[RAIZ, 'SIGSTOP'], [RAIZ, 'SIGCONT']]);
+  });
+
+  test('C3: un descendiente que da ESRCH al congelarlo se descarta, y su PID no recibe mas senales', () => {
+    for (const perdido of [101, 102, 103]) {
+      const equipo = crearEquipo([[RAIZ, 90], [101, RAIZ], [102, RAIZ], [103, RAIZ]], {
+        alSenal: (pid, _nombre, e) => {
+          if (pid === perdido) e.terminar(perdido);
+        },
+        // El mismo segundo en macOS: el `inicio` no lo distingue.
+        alListar: (n, e) => {
+          if (n !== 2) return;
+          e.poner(perdido, RAIZ, { inicio: `inicio-${perdido}` });
+          e.poner(300, perdido);
+        },
       });
       matarArbolUnix(RAIZ, equipo.sistema);
-      assert.deepEqual(
-        equipo.senales,
-        [
-          [RAIZ, 'SIGSTOP'],
-          [101, 'SIGSTOP'],
-          [101, 'SIGKILL'],
-          [RAIZ, 'SIGKILL'],
-        ],
-        detalle,
-      );
+      assert.deepEqual(equipo.de(perdido), ['SIGSTOP'], `${perdido}`);
+      assert.deepEqual([...equipo.vivos.keys()].sort(), [perdido, 300], `${perdido}`);
     }
   });
 
@@ -357,9 +397,32 @@ describe('matarArbolUnix con un sistema simulado', () => {
     assert.deepEqual(propio.senales, []);
   });
 
-  test('C5: si la primera lista no se puede leer, la raiz se cierra enseguida', () => {
+  test('C5: si una lista no se puede leer, se intenta otra vez y cae el arbol completo', () => {
+    for (const fallan of [[1], [2], [3], [1, 2, 3]]) {
+      const equipo = crearEquipo([[RAIZ, 90], [101, RAIZ], [102, 101]], {
+        alListar: (n) => (fallan.includes(n) ? null : undefined),
+      });
+      matarArbolUnix(RAIZ, equipo.sistema);
+      comprobarCierre(equipo, `${fallan}`);
+      assert.equal(equipo.vivos.size, 0, `${fallan}`);
+      // Las tres de siempre y las que fallaron, con una pausa despues de cada una.
+      assert.equal(equipo.listas, 3 + fallan.length, `${fallan}`);
+      assert.equal(equipo.pausas.length, equipo.listas - 1, `${fallan}`);
+      assert.ok(equipo.pausas.every((ms) => ms > 0), `${equipo.pausas}`);
+    }
+  });
+
+  test('C5: si ninguna lista se puede leer hasta el tope, solo se cierra la raiz', () => {
+    const equipo = crearEquipo([[RAIZ, 90], [101, RAIZ]], { alListar: () => null });
+    const inicio = equipo.reloj;
+    matarArbolUnix(RAIZ, equipo.sistema);
+    assert.deepEqual(equipo.senales, [[RAIZ, 'SIGSTOP'], [RAIZ, 'SIGKILL']]);
+    const gastado = equipo.reloj - inicio;
+    assert.ok(gastado >= 1500 && gastado <= TOPE_MS, `gastado=${gastado}`);
+  });
+
+  test('C5: si la lista lanza un error o no es una lista, la raiz se cierra enseguida', () => {
     const fallos = {
-      null: () => null,
       'otro valor': () => 'sin lista',
       error: () => {
         throw new Error('sin ps');
@@ -373,11 +436,11 @@ describe('matarArbolUnix con un sistema simulado', () => {
     }
   });
 
-  test('C5: si falla una lista posterior, se cierra lo comprobado y se suelta el resto', () => {
+  test('C5: si las listas dejan de leerse, se cierra lo comprobado y se suelta el resto', () => {
     const equipo = crearEquipo([[RAIZ, 90], [101, RAIZ], [102, RAIZ]], {
       alListar: (n, e) => {
         if (n === 2) e.poner(103, 102);
-        return n === 3 ? null : undefined;
+        return n >= 3 ? null : undefined;
       },
     });
     matarArbolUnix(RAIZ, equipo.sistema);
@@ -387,7 +450,7 @@ describe('matarArbolUnix con un sistema simulado', () => {
     assert.deepEqual(equipo.de(103), ['SIGSTOP', 'SIGCONT']);
 
     const segunda = crearEquipo([[RAIZ, 90], [101, RAIZ], [102, RAIZ]], {
-      alListar: (n) => (n === 2 ? null : undefined),
+      alListar: (n) => (n >= 2 ? null : undefined),
     });
     matarArbolUnix(RAIZ, segunda.sistema);
     comprobarCierre(segunda);
@@ -576,6 +639,54 @@ describe('lista de procesos en Linux y macOS', () => {
     );
   });
 
+  test('C8: con /proc, una lectura incompleta da null y no una lista a medias', (t) => {
+    const raizProc = carpeta(t);
+    for (const pid of [11, 12, 13]) {
+      fs.mkdirSync(path.join(raizProc, `${pid}`));
+      fs.writeFileSync(path.join(raizProc, `${pid}`, 'stat'), stat(pid, 'x', 'S', 1, 500), 'utf8');
+    }
+    // `ps` si responde: una lectura incompleta tampoco se cambia por la suya.
+    const opciones = { ...psFalso(t, "console.log('7 1 S Mon Jan 12 17:45:00 2026');"), raizProc };
+    const pids = (limiteMs) => listarProcesosUnix(limiteMs, opciones)?.map(({ pid }) => pid).sort() ?? null;
+    assert.deepEqual(pids(1000), [11, 12, 13]);
+    // El tiempo se acaba despues de abrir la carpeta
+    let llamadas = 0;
+    const reloj = t.mock.method(performance, 'now', () => (llamadas++ ? 5000 : 0));
+    assert.equal(pids(1000), null);
+    reloj.mock.restore();
+
+    const { readFileSync, readdirSync } = fs;
+    const fallar = (nombre, original, malo, code) =>
+      t.mock.method(fs, nombre, (ruta, ...resto) => {
+        if (ruta === malo) throw Object.assign(new Error(code), { code });
+        return original(ruta, ...resto);
+      });
+    for (const pid of [11, 12, 13]) {
+      const otros = [11, 12, 13].filter((otro) => otro !== pid);
+      for (const [code, esperado] of [
+        // Termino, o es de otro usuario
+        ['ENOENT', otros],
+        ['ESRCH', otros],
+        ['EACCES', otros],
+        ['EPERM', otros],
+        // Puede seguir vivo
+        ['EMFILE', null],
+        ['ENFILE', null],
+        ['ENOMEM', null],
+        ['EIO', null],
+      ]) {
+        const doble = fallar('readFileSync', readFileSync, `${raizProc}/${pid}/stat`, code);
+        assert.deepEqual(pids(1000), esperado, `${code} en ${pid}`);
+        doble.mock.restore();
+      }
+    }
+    for (const code of ['ENFILE', 'EMFILE', 'EACCES']) {
+      const doble = fallar('readdirSync', readdirSync, raizProc, code);
+      assert.equal(pids(1000), null, code);
+      doble.mock.restore();
+    }
+  });
+
   test('C8: la forma de ps acepta solo lineas completas', () => {
     const salida = [
       '    1     0 Ss   Thu Dec  4 07:05:09 2025',
@@ -654,7 +765,8 @@ describe('lista de procesos en Linux y macOS', () => {
         listar: (ms) => listarProcesosUnix(ms, opciones),
         senal: (pid, nombre) => senales.push([pid, nombre]),
       });
-      assert.ok(performance.now() - inicio < TOPE_MS);
+      // El tope exacto se comprueba con el reloj simulado; aqui, con holgura por la carga del equipo.
+      assert.ok(performance.now() - inicio < TOPE_MS + 250);
       assert.deepEqual(senales, [[RAIZ, 'SIGSTOP'], [RAIZ, 'SIGKILL']]);
     }
   });
