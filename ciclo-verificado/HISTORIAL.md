@@ -329,6 +329,12 @@ reglas de delegación y de cuotas está en
 
 ## Revisión del PR (`referencia/revision-pr.md`)
 
+- **El comando dice qué PR se revisa** (24-12-2026, decisión de Miguel, issue #109):
+  todos los PR decían «Revisa: Miguel» y Juan ya revisaba varios. Ese campo lo llena
+  solo la sincronización del tablero, así que no distingue a quien le toca de quien ya
+  empezó. El número no se saca del encargo: en 41 de 82 revisiones reales no se podía
+  leer antes de lanzar (la ruta iba en una variable o el archivo se creaba en el mismo
+  comando).
 - **Repos de planificación sin revisor** (decisión de Juan, 21-12-2026): los
   PR de `<proyecto>-planificacion` son planes y reportes, y cada
   actualización habría costado una revisión de minutos con cuota de Gemini.

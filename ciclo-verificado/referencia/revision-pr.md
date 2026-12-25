@@ -181,10 +181,22 @@ Desde el checkout de la rama del PR. El texto de `-p` va sin tildes ni
 comillas internas y solo apunta al archivo del encargo: PowerShell 5.1 parte
 el argumento en las comillas y daña las tildes.
 
+**Qué PR se revisa** va delante de la orden, con `REVISA_PR`. Con el gancho del
+tablero activo ([../../hooks/README.md](../../hooks/README.md), "Quién revisa un
+PR"), eso pone la revisión a nombre de quien la lanza, y si otra persona ya la tiene
+en curso el comando no corre: así no se gasta cupo dos veces en el mismo PR. Sin ese
+dato, el gancho tampoco lo deja correr.
+
+- Se escribe tal cual, sin variables, pegado a la orden que lanza al revisor
+  (delante de `node`, si va con `con-limite`; dentro de la función, si va en una).
+- Varios PR van separados por comas. Una rama que todavía no tiene PR lleva
+  `REVISA_PR=ninguno`.
+- Se lanza desde Bash: en PowerShell esa forma no existe.
+
 **Neon o Carbon:**
 
 ```bash
-agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model gemini-4-neon-medium --mode plan --output-format json > <salida.json>
+REVISA_PR=<dueño>/<repo>#<n> agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model gemini-4-neon-medium --mode plan --output-format json > <salida.json>
 ```
 
 - Para Carbon cambia el modelo: `--model gemini-4-carbon-high`.
@@ -196,12 +208,23 @@ agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cum
 **Sonnet u Opus**, con el encargo dentro del checkout:
 
 ```bash
-claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model <sonnet|opus> --effort high --strict-mcp-config --permission-mode default --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" --disallowedTools "Edit" "Write" "NotebookEdit" --output-format json > <salida.json>
+REVISA_PR=<dueño>/<repo>#<n> claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model <sonnet|opus> --effort high --strict-mcp-config --permission-mode default --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" --disallowedTools "Edit" "Write" "NotebookEdit" --output-format json > <salida.json>
 ```
 
 - No corren pruebas: el encargo les pasa el resultado de las pruebas, el lint
   y el build que ya haya, de Opus o del CI, y dice cuáles faltan.
 - El veredicto está en `result` y el costo en `total_cost_usd`, que se anota.
+
+**Al terminar,** con el veredicto ya leído (y el de los dos, si había dos revisores a
+la vez), se anota cómo quedó:
+
+```bash
+node ~/.claude/skills/hooks/claude/tablero.mjs --revision <falta-otro|correcciones|aprobado> <dueño>/<repo>#<n>
+```
+
+Si la revisión se cortó y no se va a repetir enseguida, se anota `falta-otro`: si no,
+el tablero la sigue mostrando en curso. Sin `~/.claude/tablero.json` este paso no se
+hace.
 
 Si está instalado el repo `procesos`
 (<https://github.com/JuanFierro15/procesos>), los dos comandos se lanzan con
@@ -210,7 +233,7 @@ caso `--log` reemplaza a `> <salida.json>`, y al archivo se le suma una línea
 final de `con-limite` que no es parte del JSON:
 
 ```bash
-node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.json> -- <comando>
+REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.json> -- <comando>
 ```
 
 ## 5. Los hallazgos y las rondas
