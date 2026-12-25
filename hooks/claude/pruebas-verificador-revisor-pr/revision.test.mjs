@@ -42,7 +42,7 @@ test('C7: cerrar dos veces y volver a lanzar', () => {
   assert.equal(lanzar('equipo/App#50'), null);
   assert.equal(queda(50)['Estado revisión'], 'En curso');
   tocar((e) => { e.yo = 'ana'; });
-  assert.equal(cerrarRevision(['aprobado', 'equipo/App#50'], ENV, ghFalso).codigo, 1);
+  assert.deepEqual(cerrarRevision(['aprobado', 'equipo/App#50'], ENV, ghFalso), { codigo: 1, lineas: ['Tablero: no se anotó equipo/App#50: la revisión no es tuya: «Revisa» dice Miguel.'] });
   assert.equal(queda(50)['Estado revisión'], 'En curso');
 });
 
@@ -52,7 +52,9 @@ test('fallo a medias: el valor del estado llega null con un error; no afirma que
     d.data.tablero.projectV2.t0.nodes[0].estado = null;
     d.errors.push({ type: 'SERVICE_UNAVAILABLE', message: 'Something went wrong', path: ['tablero', 'projectV2', 't0', 'nodes', 0, 'estado'] });
   }));
-  assert.ok(r?.permissionDecision === 'deny' || /Something went wrong/.test(r?.additionalContext ?? ''), 'calla el fallo');
+  assert.equal(r.permissionDecision, undefined);
+  assert.match(r.additionalContext, /no se anotó la revisión de equipo\/App#50: Something went wrong/);
+  assert.deepEqual(queda(50), { Revisa: 'Juan', 'Estado revisión': 'En curso' });
 });
 
 test('fallo a medias: el PR no se pudo leer (no es que no exista)', () => {
@@ -72,18 +74,22 @@ test('un nodo null en la lista no tumba el gancho', () => {
   preparar({ 50: tarjeta('Juan', 'En curso') });
   const r = lanzar('equipo/App#50', alterar((d) => { d.data.tablero.projectV2.t0.nodes.unshift(null); }));
   assert.equal(r?.permissionDecision, 'deny');
+  assert.match(r.permissionDecisionReason, /Juan tiene la revisión de equipo\/App#50 «En curso»/);
 });
 
 test('C6: la tarjeta 101 tomada se bloquea con PR libres delante', () => {
   preparar({ 50: tarjeta(), 51: tarjeta('Juan', 'En curso') }, { relleno: 99 });
   const r = lanzar('equipo/App#50,equipo/App#51');
   assert.equal(r?.permissionDecision, 'deny');
+  assert.match(r.permissionDecisionReason, /: Juan tiene la revisión de equipo\/App#51 «En curso»/);
   assert.equal(escrituras(), 0);
 });
 
 test('C17: estadosRevision con un solo nombre conserva los demás y se usa en el bloqueo', () => {
   preparar({ 50: tarjeta('Juan', 'Revisando') }, { campos: { Revisa: ['Miguel', 'Juan'], 'Estado revisión': ['Revisando', 'Falta otro revisor', 'Correcciones', 'Aprobado'] } }, { estadosRevision: { enCurso: 'Revisando' } });
-  assert.equal(lanzar('equipo/App#50').permissionDecision, 'deny');
+  const r = lanzar('equipo/App#50');
+  assert.equal(r.permissionDecision, 'deny');
+  assert.match(r.permissionDecisionReason, /Juan tiene la revisión de equipo\/App#50 «Revisando»/);
   tocar((e) => { e.yo = 'ana'; });
   assert.equal(cerrarRevision(['falta-otro', 'equipo/App#50'], ENV, ghFalso).codigo, 0);
   assert.equal(queda(50)['Estado revisión'], 'Falta otro revisor');

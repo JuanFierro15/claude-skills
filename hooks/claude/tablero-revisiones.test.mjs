@@ -402,6 +402,23 @@ test('un campo que no existe no es una lectura que falló, tenga o no tarjeta el
   assert.deepEqual(queda(50), {});
 });
 
+test('con varios fallos en una mutación, cada uno dice su motivo', () => {
+  const dosFallos = (clave) => (x) => { for (const [i, message] of [[1, 'motivo dos'], [0, 'motivo uno']]) { x.data[clave + i] = null; x.errors.push({ message, path: [clave + i] }); } };
+  preparar({ 50: tarjeta() });
+  const alEscribir = pasa(lanzarCon(alterado('updateProjectV2ItemFieldValue', dosFallos('w'))));
+  assert.match(alEscribir, /«Revisa» de equipo\/App#50: motivo uno\.[\s\S]*«Estado revisión» de equipo\/App#50: motivo dos\./);
+  preparar({ 50: {}, 51: {} });
+  const alAgregar = pasa(lanzarCon(alterado('addProjectV2ItemById', dosFallos('p')), `${PR},equipo/App#51`));
+  assert.match(alAgregar, /App#50: motivo uno\.[\s\S]*App#51: motivo dos\./);
+});
+
+test('un error con la ruta vacía no tumba el gancho: no marca y lo dice', () => {
+  preparar({ 50: tarjeta('Juan', 'En curso') });
+  const texto = pasa(lanzarCon(alterado('viewer{login}', (x) => { x.errors.push({ type: 'NOT_FOUND', message: 'Something went wrong', path: [] }); })));
+  assert.match(texto, /no se anotó la revisión de equipo\/App#50: Something went wrong/);
+  assert.equal(queda(50).Revisa, 'Juan');
+});
+
 test('respuestas a medias sin motivo: no se dan por buenas y el aviso dice algo', () => {
   const conTarjeta = tarjeta('Miguel', 'En curso');
   preparar({ 50: conTarjeta });

@@ -82,7 +82,9 @@ test('la segunda lectura de la tarjeta del PR falla a medias: lo dice', () => {
 test('miles de asignaciones, por el gancho entero, en menos de un segundo', () => {
   preparar({ 50: tarjeta() });
   const t = performance.now();
-  assert.equal(antes(`${Array.from({ length: 9000 }, (_, i) => `ASIGNADA${i}=1; `).join('')}${AGY}`, RAIZ).permissionDecision, 'deny');
+  const r = antes(`${Array.from({ length: 9000 }, (_, i) => `ASIGNADA${i}=1; `).join('')}${AGY}`, RAIZ);
   assert.ok(performance.now() - t < 1000);
+  assert.equal(r.permissionDecision, 'deny');
+  assert.match(r.permissionDecisionReason, /falta REVISA_PR en la orden que lanza a agy/);
   assert.deepEqual(llamadas(), []);
 });

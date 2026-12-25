@@ -95,7 +95,7 @@ export function revisores(comando, { ps = false } = {}) {
       const shell = args.findIndex((a) => SHELLS.has(programa(a.texto)));
       if (shell < 0 || nivel >= 3) continue;
       const c = args.findIndex((a, i) => i > shell && /^-[a-z]*c$/.test(a.texto));
-      const dentro = c < 0 ? null : args[c + 1]?.texto;
+      const dentro = c < 0 ? null : args[args[c + 1]?.texto === '--' ? c + 2 : c + 1]?.texto;
       if (typeof dentro === 'string') leer(dentro, false, datoAntesDe(args, shell, heredado), nivel + 1);
     }
   }

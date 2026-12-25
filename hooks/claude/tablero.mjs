@@ -270,7 +270,7 @@ function porTablero(prs, config) {
 
 // Los errores que son una lectura que falló. No lo son el PR que no existe ni el
 // de un campo que de verdad no está en el tablero.
-const lecturasFalladas = (errores, sinCampo) => errores.filter((e) => !sinCampo.includes(e.path?.at(-1)) && !(e.type === 'NOT_FOUND' && e.path?.[0].startsWith('r')));
+const lecturasFalladas = (errores, sinCampo) => errores.filter((e) => !sinCampo.includes(e.path?.at(-1)) && !(e.type === 'NOT_FOUND' && e.path?.[0]?.startsWith('r')));
 const motivoDe = (error) => error && (enUnaLinea(error.message) || 'GitHub no dejó leerlo');
 
 // Si un error de la consulta toca al PR `p` del repositorio `r`. Los de un
@@ -338,6 +338,9 @@ function planear(campo, nombre, valor, item) {
   return opcion ? { nombre, campo: campo.id, opcion: opcion.id, item } : { nombre, fallo: `«${nombre}» no tiene la opción «${valor}»` };
 }
 
+// El motivo de lo que falló en `alias`: su propio error o, si no trae ruta, el primero.
+const motivoEn = (r, alias) => r.fallo ?? enUnaLinea((r.errores.find((e) => e.path?.[0] === alias) ?? r.errores[0])?.message);
+
 // Una mutación con un alias por escritura; a cada una le deja su `fallo` o null.
 function escribir(consultar, proyecto, escrituras) {
   const pendientes = escrituras.filter((w) => !w.fallo);
@@ -347,7 +350,7 @@ function escribir(consultar, proyecto, escrituras) {
     { p: proyecto.id },
   );
   pendientes.forEach((w, i) => {
-    w.fallo = !r.fallo && r.data[`w${i}`] ? null : r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no lo anotó');
+    w.fallo = !r.fallo && r.data[`w${i}`] ? null : motivoEn(r, `w${i}`) || 'GitHub no lo anotó';
   });
 }
 
@@ -407,7 +410,7 @@ function marcarRevision(lanzados, config, medio) {
       const tarjeta = r.data?.[`p${i}`]?.item;
       const fallo = tarjeta
         ? motivoDe(fallos.find((e) => !e.path || e.path[0] === `p${i}`))
-        : r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no agregó su tarjeta');
+        : motivoEn(r, `p${i}`) || 'GitHub no agregó su tarjeta';
       if (fallo) { sinAnotar([pr], fallo); return; }
       pr.tarjeta = tarjeta;
       juzgarCon(tablero, c, pr);
