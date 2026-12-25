@@ -159,5 +159,7 @@ Responde con el formato JSON pedido:
   arriba declara bloqueante y todo lo que incumple un criterio, rompe algo o
   es un riesgo; de lo demás, es un detalle lo que no cambia el
   comportamiento. Si los criterios dicen que el nivel es normal o ligero, un
-  caso raro, como lo definen ahí, también es un detalle.
-- `resumen`: una o dos frases.
+  caso raro, como lo definen ahí, también es un detalle; pero si crees que el
+  nivel es alto, bloquea como todo lo demás.
+- `resumen`: una o dos frases. Si crees que el nivel es más alto que el de los
+  criterios, empieza por ahí: `Nivel: alto, porque <motivo>`.

@@ -31,6 +31,7 @@ planificacion/
 │       │       ├── tarea.md                 parte propia del bloque
 │       │       ├── instruccion.md           base.md + tarea.md (o base + retoma + tarea)
 │       │       ├── criterios.md             criterios de aceptación (ciclo verificado)
+│       │       ├── ataque.md                qué encontró el ataque al diseño y qué cambió (si se hizo)
 │       │       ├── ciclo.json               configuración del ciclo
 │       │       ├── verificacion.md          la genera el script del ciclo
 │       │       ├── hallazgos-r<n>.md        los genera el script en cada corrección

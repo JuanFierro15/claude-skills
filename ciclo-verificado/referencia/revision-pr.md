@@ -72,7 +72,8 @@ va en el encargo del revisor.
 - **Seguridad:** RLS y políticas, autenticación, permisos, claves y lo que
   decide qué datos ve cada usuario.
 - En la duda, el nivel más alto. El verificador y el revisor lo pueden subir;
-  nadie lo baja. Si un revisor lo sube a alto, antes de fusionar revisan los que
+  nadie lo baja. El que lo sube a alto aplica la regla de alto en esa misma
+  revisión: bloquea también el caso raro. Y antes de fusionar revisan los que
   pide alto, aunque él ya haya aprobado.
 
 ### Qué bloquea
@@ -90,6 +91,7 @@ uso previsto **y** no es nada de esto:
 - secretos o datos personales;
 - perder o dañar datos;
 - un error que no avisa;
+- un cuelgue o una caída del programa;
 - algo que alguien logra con mala intención.
 
 En la duda, bloquea. Lo clasifica quien revisa, no Opus: si Opus no está de
@@ -135,7 +137,7 @@ implementan ni verifican bloques, tampoco con Miguel (decisión de Juan).
 Sin cuota de Gemini, los de nivel alto siempre esperan, y también la
 tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
 Si un PR mezcla bloques de varias filas, se aplica el procedimiento, no la
-tabla.
+tabla. Tampoco revisa Sonnet si propuso el diseño que se usó.
 
 ## 2. Cuota de Gemini
 
@@ -176,7 +178,8 @@ del proyecto.
 Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 
 Nivel: <alto, normal o ligero>, porque <motivo>. Si crees que es más alto, dilo:
-lo puedes subir.
+lo puedes subir. Si lo subes a alto, bloquea todo hallazgo que se reproduce,
+aunque sea raro.
 
 ## Qué cambia
 

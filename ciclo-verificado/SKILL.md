@@ -135,7 +135,8 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   en el plan con el motivo. `criterios.md` empieza con una línea que lo dice. En
   normal y ligero, copia debajo la regla de "Qué bloquea" de esa sección, para
   que el verificador sepa qué caso raro es un detalle:
-  `Nivel: normal, porque <motivo>. Si crees que es más alto, dilo en el resumen.`
+  `Nivel: normal, porque <motivo>. Si crees que es más alto, dilo en el resumen
+  y bloquea también los casos raros.`
 - Uno por ítem, con id al inicio de la línea: `- C1: <qué debe pasar>`. Los
   ids no se repiten. Debajo, con sangría, `Cómo comprobarlo: <prueba, comando o
   revisión>` cuando no sea obvio, y `No debe: <efecto que no puede pasar>`
@@ -365,6 +366,7 @@ No hace falta en los arreglos baratos de una revisión.
    Cada hallazgo trae un caso concreto y el cambio más corto que lo cierra.
 2. **Opus comprueba cada hallazgo** en el código, corrige el plan y los criterios,
    y anota en `ataque.md`, en la carpeta del bloque, qué entró, qué no y por qué.
+   Si no hay bloque, va en el texto del PR.
 3. **Si la corrección cambió el diseño,** se ataca otra vez solo lo que cambió.
    Máximo dos pasadas. Si la segunda encuentra algo que obliga a otro diseño, se
    consulta a Juan.
@@ -590,7 +592,9 @@ Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
 las líneas `AVISO supervisor:` con `Monitor`):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones).
-  Los `detalles` baratos se arreglan en la misma entrega.
+  Los `detalles` baratos se arreglan en la misma entrega. Si el `resumen` sube
+  el nivel a alto, el PR sube también, y un caso raro que haya quedado en
+  `detalles` se arregla antes de seguir.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
     equivocado, corregirlo y relanzar. Si falló una prueba vieja que el
