@@ -63,6 +63,8 @@ corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
    - Opus en los PR de Juan, porque ya revisó el diff primero (en los del par
      sin NaN de Miguel sí puede: decisión de Juan, issue #53);
    - Sonnet en los PR de contratos o seguridad;
+   - en la tercera ronda, el modelo que decidió como supervisor (sección 5):
+     revisaría un arreglo que él mismo autorizó;
    - el que no tenga cuota (sección 2; la de Claude se da por disponible).
 3. **Revisa el primero que queda.** En un PR de contratos o seguridad, los dos
    primeros, por separado y con el mismo encargo: se juntan sus hallazgos, y
@@ -71,6 +73,9 @@ corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
      la de Gemini;
    - si no, revisa el que quede y la fusión espera a Juan;
    - si no queda ninguno, se le consulta a Juan.
+
+   En la tercera ronda de cualquier PR, si al tachar al supervisor no queda
+   nadie, el PR espera a que se renueve la cuota de Gemini.
 
 DeepSeek y GLM no están en la lista: escriben y verifican el código en el
 ciclo.
@@ -93,8 +98,10 @@ ciclo.
 | Par sin NaN, implementó Hydrogen | Neon | Neon y Carbon | Opus |
 | Par sin NaN, implementó Neon | Carbon | Carbon y Opus | Opus |
 
-Sin cuota de Gemini, los de contratos o seguridad siempre esperan. Si un PR
-mezcla bloques de varias filas, se aplica el procedimiento, no la tabla.
+Sin cuota de Gemini, los de contratos o seguridad siempre esperan, y también la
+tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
+Si un PR mezcla bloques de varias filas, se aplica el procedimiento, no la
+tabla.
 
 ## 2. Cuota de Gemini
 
@@ -283,9 +290,9 @@ aprobar igual.
    ```
 
 4. **Con `continuar`,** se corrige lo que dice la propuesta y se lanza la tercera
-   ronda. Con `consultar`, o si `ok` es `false`, se consulta a Juan con la causa
-   (o el `motivo`, si `ok` es `false`) y la propuesta. No se retoca la foto para
-   volver a preguntar.
+   ronda, que no puede revisar el supervisor (sección 1). Con `consultar`, o si
+   `ok` es `false`, se consulta a Juan con la causa (o el `motivo`, si `ok` es
+   `false`) y la propuesta. No se retoca la foto para volver a preguntar.
 5. **Se anota** en `revision/avisos.md`, en la misma carpeta que la foto del paso
    2 (la de la etapa o, sin etapa, `planificacion/`): la fecha, el PR, la
    decisión, su causa y lo que se hizo. A Juan se le cuenta lo que se siguió sin

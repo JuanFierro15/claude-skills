@@ -358,7 +358,9 @@ reglas de delegación y de cuotas está en
   propuesta decía que no tocaba seguridad y sí la tocaba. Los nombres de modelo
   van en una lista cerrada: la primera versión tomaba por ajeno todo nombre que no
   conocía, y `opusplan` o `default` dejaban que un modelo juzgara su propio
-  arreglo.
+  arreglo. Quien decide como supervisor tampoco revisa la tercera ronda (decisión de
+  Miguel, 24-12-2026): sin cuota de Gemini, la lista de revisores podía elegir al
+  mismo Sonnet que había autorizado el arreglo.
 
 - **El tablero lo mueve un gancho** (issue #94, 23-12-2026): etiquetar, asignar
   y mover la tarjeta al tomar una issue era una regla escrita y se olvidaba.
