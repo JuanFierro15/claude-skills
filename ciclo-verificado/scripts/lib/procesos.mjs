@@ -305,16 +305,205 @@ export function resolverAvisoTiempoMs(timeoutMinutos, valor = process.env.CICLO_
   return Math.min(msAvisoTiempo(timeoutMinutos), 2147483647);
 }
 
+// Tope del cierre completo y tiempo que se guarda, dentro de el, para mandar
+// las ultimas senales.
+const TOPE_CIERRE_UNIX_MS = 2000;
+
+const MARGEN_CIERRE_UNIX_MS = 100;
+
+const PAUSA_CIERRE_UNIX_MS = 10;
+
+const TIMEOUT_PS_MS = 1000;
+
+/**
+ * Proceso `{ pid, ppid, estado, inicio }` a partir del contenido de
+ * `/proc/<pid>/stat`, o null si no se entiende. `inicio` va en ticks.
+ */
+export function procesoDeStat(pid, texto) {
+  const inicio = starttimeDeStat(texto);
+  if (inicio === null) return null;
+  const [estado, ppid] = texto.slice(texto.lastIndexOf(')') + 1).trim().split(/\s+/);
+  if (!/^\d+$/.test(ppid)) return null;
+  return { pid, ppid: Number(ppid), estado, inicio };
+}
+
+/**
+ * Procesos de la salida de `ps -axo pid=,ppid=,state=,lstart=` con LC_ALL=C.
+ * Una linea incompleta se ignora: una fecha cortada pareceria otro proceso.
+ */
+export function procesosDePs(salida) {
+  const procesos = [];
+  for (const linea of salida.split(/\r?\n/)) {
+    const m =
+      /^\s*([1-9]\d*)\s+(\d+)\s+(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s*$/.exec(
+        linea,
+      );
+    if (m) procesos.push({ pid: Number(m[1]), ppid: Number(m[2]), estado: m[3], inicio: m[4] });
+  }
+  return procesos;
+}
+
+function procesosDeProc(raizProc) {
+  let nombres;
+  try {
+    nombres = fs.readdirSync(raizProc);
+  } catch {
+    return [];
+  }
+  const procesos = [];
+  for (const nombre of nombres) {
+    if (!/^[1-9]\d*$/.test(nombre)) continue;
+    try {
+      const proceso = procesoDeStat(Number(nombre), fs.readFileSync(`${raizProc}/${nombre}/stat`, 'utf8'));
+      if (proceso) procesos.push(proceso);
+    } catch {
+      // Termino mientras se leia la lista
+    }
+  }
+  return procesos;
+}
+
+/**
+ * Lista los procesos del equipo con `/proc` o, si no hay (macOS), con `ps`.
+ * Devuelve null si no se puede leer. `ps` no tarda mas de `limiteMs`.
+ */
+export function listarProcesosUnix(limiteMs = TIMEOUT_PS_MS, { raizProc = '/proc', ps = ['ps'] } = {}) {
+  const deProc = procesosDeProc(raizProc);
+  if (deProc.length > 0) return deProc;
+  const [cmd, ...previos] = ps;
+  const res = spawnSync(cmd, [...previos, '-axo', 'pid=,ppid=,state=,lstart='], {
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C' },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 10 * 1024 * 1024,
+    // Entero y mayor que 0: para spawnSync, 0 es sin limite.
+    timeout: Math.max(1, Math.ceil(Math.min(limiteMs, TIMEOUT_PS_MS))),
+    // Un `ps` que ignore SIGTERM retendria el cierre para siempre.
+    killSignal: 'SIGKILL',
+  });
+  if (res.error || res.status !== 0) return null;
+  const procesos = procesosDePs(res.stdout);
+  return procesos.length > 0 ? procesos : null;
+}
+
+const SISTEMA_UNIX = {
+  listar: listarProcesosUnix,
+  senal: (pid, nombre) => process.kill(pid, nombre),
+  // Monotono: un cambio de hora del equipo no alarga ni corta el tope.
+  ahora: () => performance.now(),
+  pausa: (ms) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  },
+  pidPropio: process.pid,
+};
+
+// Descendientes de `pids` en una misma lista, sin pasar por los `excluidos`.
+function descendientesUnix(lista, pids, excluidos) {
+  const hijos = new Map();
+  for (const proceso of lista) {
+    const hermanos = hijos.get(proceso.ppid);
+    if (hermanos) hermanos.push(proceso);
+    else hijos.set(proceso.ppid, [proceso]);
+  }
+  const vistos = new Set([...pids, ...excluidos]);
+  const cola = [...pids];
+  const encontrados = [];
+  for (const pid of cola) {
+    for (const hijo of hijos.get(pid) ?? []) {
+      if (vistos.has(hijo.pid)) continue;
+      vistos.add(hijo.pid);
+      cola.push(hijo.pid);
+      encontrados.push(hijo);
+    }
+  }
+  return encontrados;
+}
+
+// Un proceso que ya no esta en la lista tampoco puede lanzar hijos.
+function estaQuieto(proceso) {
+  return !proceso || /^[TZ]/.test(proceso.estado);
+}
+
+/**
+ * Cierra `raizPid` y sus descendientes en Linux y macOS. Primero congela el
+ * arbol y despues lo cierra: si se cerrara proceso por proceso, los hijos de
+ * uno muerto pasarian al PID 1 y se perderia el rastro. Un huerfano aparece con
+ * el `ppid` ya actualizado, asi que, a diferencia de Windows, los enlaces de una
+ * misma lista valen sin comparar horas. No lanza y no deja nada congelado.
+ */
+export function matarArbolUnix(raizPid, sistema = {}) {
+  const { listar, senal, ahora, pausa, pidPropio } = { ...SISTEMA_UNIX, ...sistema };
+  if (!Number.isInteger(raizPid) || raizPid <= 0 || raizPid === pidPropio) return;
+  // Una senal que falla (ya termino, es de otro usuario) no frena a las demas.
+  const enviar = (pid, nombre) => {
+    try {
+      senal(pid, nombre);
+      return undefined;
+    } catch (err) {
+      return err?.code;
+    }
+  };
+  if (enviar(raizPid, 'SIGSTOP') === 'ESRCH') return;
+
+  // La raiz va primero y su `inicio` sale de la primera lista que la trae.
+  const congelados = new Map([[raizPid, { inicio: undefined, comprobado: false }]]);
+  const excluidos = new Set([pidPropio]);
+  try {
+    const limite = ahora() + TOPE_CIERRE_UNIX_MS - MARGEN_CIERRE_UNIX_MS;
+    let quietoAntes = false;
+    for (let restante = limite - ahora(); restante > 0; restante = limite - ahora()) {
+      const lista = listar(restante);
+      if (lista === null) break;
+      const porPid = new Map(lista.map((proceso) => [proceso.pid, proceso]));
+      let quieto = true;
+      for (const [pid, congelado] of congelados) {
+        const actual = porPid.get(pid);
+        congelado.inicio ??= actual?.inicio;
+        congelado.comprobado = actual !== undefined && actual.inicio === congelado.inicio;
+        if (actual && !congelado.comprobado) {
+          // El PID ya es de otro proceso: se suelta y no se vuelve a tocar.
+          enviar(pid, 'SIGCONT');
+          congelados.delete(pid);
+          excluidos.add(pid);
+        } else if (!estaQuieto(actual)) {
+          quieto = false;
+        }
+      }
+      // Se busca tambien desde los congelados: si su padre termino antes de
+      // recibir la senal, ya no cuelgan de la raiz.
+      for (const { pid, inicio } of descendientesUnix(lista, [...congelados.keys()], excluidos)) {
+        congelados.set(pid, { inicio, comprobado: false });
+        enviar(pid, 'SIGSTOP');
+        quieto = false;
+      }
+      // La lista no es instantanea: un padre pudo lanzar un hijo que no salio en
+      // ella y detenerse antes de que se leyera su estado. Solo vale una lista
+      // que empezo con todos ya detenidos.
+      if (quieto && quietoAntes) break;
+      quietoAntes = quieto;
+      pausa(Math.max(0, Math.min(PAUSA_CIERRE_UNIX_MS, limite - ahora())));
+    }
+  } catch {
+    // Con lo comprobado hasta aqui se cierra igual
+  }
+
+  // De los hijos a la raiz: al morir un padre, el sistema puede despertar a los
+  // hijos detenidos que queden en un grupo huerfano.
+  const sinComprobar = [];
+  for (const [pid, { comprobado }] of [...congelados].reverse()) {
+    if (comprobado || pid === raizPid) enviar(pid, 'SIGKILL');
+    else sinComprobar.push(pid);
+  }
+  for (const pid of sinComprobar) enviar(pid, 'SIGCONT');
+}
+
 export function matarArbolPid(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
   } else {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Ignorar si ya termino
-    }
+    matarArbolUnix(pid);
   }
 }
 
