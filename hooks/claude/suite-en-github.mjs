@@ -21,7 +21,7 @@ const AVISO_LISTA = 'No se pudieron leer los chequeos del PR. El comando sigue.'
 const AVISO_BUCKET = 'gh devolvió un estado de chequeo desconocido. El comando sigue.';
 const AVISO_SIN_ACCIONES = 'El PR abierto no tiene chequeos de GitHub Actions. El comando sigue.';
 const AVISO_OMITIDOS = 'Los chequeos de GitHub Actions están omitidos. El comando sigue.';
-const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió.';
+const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió. Si es el mensaje de un commit, pásalo con git commit -F <archivo>.';
 const SIN_DECISION = { tipo: 'none' };
 const ORDEN_PRUEBA = /^(?:npm[ \t]+(?:test|t)\b|npm[ \t]+run[ \t]+test[\w:.-]*|(?:npx[ \t]+)?(?:playwright[ \t]+test|vitest|jest)\b|pytest\b|node[ \t]+--test\b)/;
 const PRE_ORDEN = /^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&]*)[ \t]*)*/;
@@ -70,16 +70,17 @@ function sinTextoDeHeredoc(comando, conMarca = true) {
 
 const PROFUNDIDAD_MAXIMA = 20;
 const ESCAPABLES = '$`"\\';
+const SIN_COMILLA = '$`\\';
 const MARCA_HEREDOC = /<<(-?)[ \t]*\\?(['"]?)([A-Za-z_][\w.-]*)\2/y;
 const HERE_STRING = /@(['"])[ \t]*\r?\n/y;
 
 // Desde `ini` hasta la comilla que cierra, o null. En `cortes` van las parejas que valen
 // por una sola letra (`\"`, o `''` en PowerShell).
-function entrecomillado(t, ini, cierre, escape, doblada) {
+function entrecomillado(t, ini, cierre, { escape, escapables, doblada }) {
   const cortes = [];
   for (let i = ini; i < t.length; i++) {
     if (t[i] === escape) {
-      if (ESCAPABLES.includes(t[i + 1])) cortes.push({ de: i, a: i + 2, letra: t[i + 1] });
+      if (escapables.includes(t[i + 1])) cortes.push({ de: i, a: i + 2, letra: t[i + 1] });
       i++;
     } else if (t[i] === cierre) {
       if (!doblada || t[i + 1] !== cierre) return { ini, fin: i, cortes };
@@ -121,7 +122,7 @@ function leerNivel(t, i, ps, zonas) {
     if (c === '$' && t[i + 1] === '(') {
       pila.push({ de: i });
       i += 2;
-    } else if (!ps && c === '`' && (z = entrecomillado(t, i + 1, c, escape))) {
+    } else if (!ps && c === '`' && (z = entrecomillado(t, i + 1, c, { escape, escapables: cortes ? ESCAPABLES : SIN_COMILLA }))) {
       cortes?.push({ de: i, a: z.fin + 1, letra: 'x' });
       zona(z);
     } else if (cortes) {
@@ -133,7 +134,7 @@ function leerNivel(t, i, ps, zonas) {
         zona({ ini: tope.de + 1, fin: i, cortes }, opcionAntes(t, tope.de));
       } else i++;
     } else if (c === escape) i += 2;
-    else if (c === "'" && (z = entrecomillado(t, i + 1, c, null, ps))) zona(z, opcionAntes(t, i));
+    else if (c === "'" && (z = entrecomillado(t, i + 1, c, { doblada: ps }))) zona(z, opcionAntes(t, i));
     else if (c === '"') pila.push({ de: i++, cortes: [] });
     else if (c === '#' && (i === 0 || /[\s;&|()]/.test(t[i - 1]))) {
       while (i < t.length && t[i] !== '\n') i++;
@@ -213,7 +214,9 @@ function inicios(comando, { recorrido = comando, ps = false } = {}) {
     rangos.push({ ini, fin: ini + largo });
   }
   envoltorios(recorrido, Int32Array.from({ length: recorrido.length + 1 }, (_, i) => i), ps, recorridos);
-  const posiciones = dondeEmpiezan(comando), viejos = limitesDe(posiciones, rangos), nuevos = limitesDe(posiciones, recorridos);
+  // Con las comillas escapadas, dónde empieza un envoltorio solo lo sabe el recorrido.
+  const posiciones = [...new Set([...dondeEmpiezan(comando), ...recorridos.map(({ ini }) => ini)])].sort((a, b) => a - b);
+  const viejos = limitesDe(posiciones, rangos), nuevos = limitesDe(posiciones, recorridos);
   return posiciones.map((pos, i) => ({ pos, limites: new Set([viejos[i], nuevos[i]]) }));
 }
 

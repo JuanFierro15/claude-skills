@@ -24,7 +24,7 @@ const AVISO_LISTA = 'No se pudieron leer los chequeos del PR. El comando sigue.'
 const AVISO_BUCKET = 'gh devolvió un estado de chequeo desconocido. El comando sigue.';
 const AVISO_SIN_ACCIONES = 'El PR abierto no tiene chequeos de GitHub Actions. El comando sigue.';
 const AVISO_OMITIDOS = 'Los chequeos de GitHub Actions están omitidos. El comando sigue.';
-const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió.';
+const DENY_SUITE = 'GitHub Actions ya corre la suite completa en este PR. En el PC corre solo las pruebas de lo que cambió. Si es el mensaje de un commit, pásalo con git commit -F <archivo>.';
 const DENY_FLUJOS = 'Las corridas de GitHub Actions aún no han empezado. Espera a que aparezcan en gh pr checks antes de fusionar.';
 
 const GH_FALSO = `import { readFileSync, appendFileSync } from 'node:fs';
@@ -1582,7 +1582,9 @@ test('cada paso del recorrido cambia lo que se encuentra', (t) => {
     'bash -c "ls"; npm test',
     // Un escape dentro de los acentos graves no los cierra, y vale por una letra
     "x=`echo a \\` it's`; echo ' -c \"'; bash -c \"npm test\"",
-    "x=`echo \\\"-c '\\\"; bash -c 'npm test'`",
+    // `\"` solo vale por `"` si los acentos graves están dentro de comillas dobles
+    "x=`echo \\\" \" -c '\"; bash -c 'npm test'`",
+    "x=\"`echo \\\" -c '\\\"; bash -c 'npm test'`\"",
     // Un acento grave sin pareja no se lleva lo que sigue
     "echo \" -c '\"; echo \"a`b\"; bash -c \"cd '.'; npm test\"",
     // En Bash no hay here-strings de PowerShell
@@ -1596,6 +1598,52 @@ test('cada paso del recorrido cambia lo que se encuentra', (t) => {
     // En PowerShell no hay heredocs
     "echo ' -c \"'; x <<E\n'\nE\n'; pwsh -Command \"cd '.'; npm test\"",
   ], 'PowerShell');
+});
+
+test('los acentos graves de un $(...) entre comillas dobles se leen como fuera de ellas', (t) => {
+  const esc = escenarioSuite(t);
+  seRechaza(esc, ["x=\"$(echo `echo \\\" \" -c '\"; bash -c 'npm test'`)\""]);
+  // Los otros escapes se quitan en los dos sitios
+  seRechaza(esc, [
+    "x=`echo \\\\'; echo ' -c \"'; bash -c \"npm test\"`",
+    "x=\"`echo \\\\'; echo ' -c \\\"'; bash -c \\\"npm test\\\"`\"",
+    "x=`echo \"\\$(echo \"it's\")\"; echo ' -c \"'; bash -c \"npm test\"`",
+    "x=\"`echo \\\"\\$(echo \\\"it's\\\")\\\"; echo ' -c \\\"'; bash -c \\\"npm test\\\"`\"",
+  ]);
+});
+
+test('la suite que va de primera en un envoltorio con las comillas escapadas se rechaza', (t) => {
+  const esc = escenarioSuite(t);
+  seRechaza(esc, [
+    'bash -c "bash -c \\"npm test\\""',
+    'ssh h "bash -lc \\"npm test\\""',
+    'bash -c "bash -c \\"bash -c \\\\\\"npm test\\\\\\"\\""',
+    'bash -c "bash -c \\"npm test\\"; ls"',
+    'bash -c "ls; bash -c \\"npm test\\""',
+    // El comienzo nuevo no va al final: el límite de lo que sigue es el suyo
+    'bash -c "bash -c \\"ls\\"; npm test"; bash -c "npm test"',
+  ]);
+  seRechaza(esc, [
+    'pwsh -Command "pwsh -Command ""npm test"""',
+    "pwsh -Command 'pwsh -Command ''npm test'''",
+  ], 'PowerShell');
+  pasa(esc, ['bash -c "bash -c \\"npm test -- tests/a.spec.ts\\""', 'bash -c "bash -c \\"ls\\""']);
+  pasa(esc, ['pwsh -Command "pwsh -Command ""npm test -- tests/a.spec.ts"""'], 'PowerShell');
+});
+
+test('una fusión dentro de un envoltorio con las comillas escapadas se decide como antes', (t) => {
+  const esc = crearEscenario(t, CFG_FUSION_OK);
+  pasa(esc, ['bash -c "bash -c \\"gh pr merge 22\\""', 'bash -c "bash -c \\"gh api repos/a/b/pulls/22/merge\\""']);
+});
+
+test('el tope de anidamiento es de 20 niveles', (t) => {
+  const esc = escenarioSuite(t);
+  const anidada = (niveles) => {
+    const marcas = Array.from({ length: niveles }, (_, i) => `E${i + 1}`);
+    return [...marcas.map((marca) => `bash <<'${marca}'`), suiteEscondida('"'), ...marcas.reverse()].join('\n');
+  };
+  seRechaza(esc, [anidada(20)]);
+  pasa(esc, [anidada(21)]);
 });
 
 test('la herramienta PowerShell se lee con sus reglas', (t) => {
@@ -1637,11 +1685,14 @@ test('lo que no es la suite sigue pasando con un texto que parece un envoltorio'
   pasa(esc, [`bash -c 'npm test -- "a b"'`]);
   pasa(esc, sueltas.map((comando) => `echo ' -c "'; ${comando}`));
   seRechaza(esc, ['grep -c "npm test" a.md']);
+  // Un envoltorio escrito en un mensaje se rechaza de más: el motivo dice cómo evitarlo
+  seRechaza(esc, ['git commit -m "Ejemplo: bash -c \\"cd x && npm test\\""']);
+  pasa(esc, ['git commit -F mensaje.txt']);
 });
 
 test('una entrada muy larga con comillas o sustituciones no demora el gancho', (t) => {
   const esc = escenarioSuite(t);
-  const repetidas = ['"', "'", `"'`, '$(', '"$(', '`', ' -c "', ' -c "x"', '<<E', '<<E\n', '\\"', '(', '()', '"${', '"$(\'"`', "$'", '#', "<<E\n'", '<<E\n$(', '"a$(b)"', ';', '$(<<E\n'];
+  const repetidas = ['"', "'", `"'`, '$(', '"$(', '`', ' -c "', ' -c "x"', '<<E', '<<E\n', '\\"', '(', '()', '"${', '"$(\'"`', "$'", '#', "<<E\n'", '<<E\n$(', '"a$(b)"', ';', '$(<<E\n', 'bash -c \\"', 'bash -c "\\"'];
   const entradas = repetidas.map((s) => [s, s.repeat(Math.ceil(110000 / s.length))]);
   entradas.push(['anidadas', '"$('.repeat(22000) + ')"'.repeat(22000)]);
   entradas.push(['envoltorios anidados', 'bash -c "$('.repeat(9000) + ')"'.repeat(9000)]);
