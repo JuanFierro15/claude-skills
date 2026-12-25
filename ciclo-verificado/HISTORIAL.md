@@ -376,6 +376,22 @@ reglas de delegación y de cuotas está en
   Ese día varios PR quedaron esperando con el 9,9 % disponible, porque se leyó
   el 10 % del límite de 5 h como si fuera el semanal.
 
+- **Tres niveles de rigor y atacar el diseño** (25-12-2026, decisión de Juan,
+  issues #113 y #114): 20 de los 40 escapes anotados hasta ese día nacieron, al
+  menos en parte, en el criterio, la instrucción o el diseño, y un caso rarísimo
+  frenaba un PR igual que uno grave. Ese día, atacar el diseño antes de programar
+  encontró 6 fallas en un plan y 11 en otro. La primera versión de estas reglas
+  aligeraba también las rondas y las mutaciones: el ataque encontró 14 fallas,
+  entre ellas que dejaba de bloquear una prueba que no puede fallar y que Opus
+  podía dar por bueno su propio arreglo. Por eso solo cambian cuándo se ataca el
+  plan, cuántos revisan y qué se hace con el caso raro, que se define por lo que
+  no es. Para el supervisor de la tercera ronda siguen contando solo contratos y
+  seguridad: con todo el nivel alto, no decidiría nunca en esta skill.
+- **Los modelos de agy solo revisan PR, también con Miguel** (25-12-2026, decisión
+  de Juan): el par sin NaN pasa de agy y Sonnet a Sonnet y Opus, el mismo del
+  respaldo. Opus sale de la lista de revisores (antes podía revisar los PR de ese
+  par, issue #53), porque ahora verifica sus bloques.
+
 ## Poda del 10-12-2026
 
 El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos

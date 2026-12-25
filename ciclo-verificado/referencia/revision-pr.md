@@ -31,7 +31,7 @@ a la vez que la revisión la duplica: cualquier arreglo obliga a repetirla.
   sola suite completa sobre el último commit, antes de fusionar.
 - **La suite va antes de la revisión** solo cuando es probable que algo esté
   roto y la revisión se desperdicie: se unieron varios bloques o ramas, el PR
-  es de contratos o seguridad, o cambia código que usan muchas partes. Con CI,
+  es de nivel alto, o cambia código que usan muchas partes. Con CI,
   eso es esperar su verde antes de lanzar al revisor.
 
 **Excepción: los repos de planificación** (`<proyecto>-planificacion`, los
@@ -52,21 +52,67 @@ cambios siguen yendo en rama y PR:
 Si el PR trae algo que no sea de planificación (un script nuevo que otros
 corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
 
-## 1. Quién revisa
+## 1. El nivel del PR y quién lo revisa
 
-1. **Candidatos, en este orden:** Neon `medium`, Carbon `high`, Sonnet `high`
-   y Opus `high`.
+### El nivel
+
+Opus lo pone en el plan de cada bloque, con una línea que dice por qué. El PR
+toma el más alto de todo lo que cambia, también de lo que se hizo sin ciclo, y
+va en el encargo del revisor.
+
+| Nivel | Cuándo |
+|---|---|
+| **Alto** | Es de contratos o seguridad (abajo); toca datos personales, dinero, datos guardados o su forma, concurrencia, despliegue, configuración del servidor o dependencias; borra, mueve, cierra o publica algo; es código de las herramientas de trabajo (skills, ganchos, `procesos`, CI); o es un texto legal o una guía con comandos que alguien va a correr |
+| **Normal** | El resto del código, y las reglas, plantillas y encargos que sigue un modelo |
+| **Ligero** | Solo textos, estilos o documentos que no están arriba |
+
+- **Contrato:** el esquema de la base, las migraciones, las funciones RPC, una
+  API, o la firma o el comportamiento de un servicio, una función, un script o
+  una configuración que usan otros módulos o los compañeros.
+- **Seguridad:** RLS y políticas, autenticación, permisos, claves y lo que
+  decide qué datos ve cada usuario.
+- En la duda, el nivel más alto. El verificador y el revisor lo pueden subir;
+  nadie lo baja. El que lo sube a alto aplica la regla de alto en esa misma
+  revisión: bloquea también el caso raro. Y antes de fusionar revisan los que
+  pide alto, aunque él ya haya aprobado.
+
+### Qué bloquea
+
+Todo hallazgo que se reproduce bloquea, en los tres niveles, con una sola
+excepción: **en normal y en ligero, un caso raro es un detalle**. Se arregla si es
+barato; si no, va a una issue.
+
+Un caso es raro solo si pide a la vez dos o más condiciones que no se dan en el
+uso previsto **y** no es nada de esto:
+
+- un criterio que no se cumple, o el de frontera;
+- una falla de las pruebas (punto 4 de las reglas de `verificador.md`) o una rama
+  sin prueba;
+- secretos o datos personales;
+- perder o dañar datos;
+- un error que no avisa;
+- un cuelgue o una caída del programa;
+- algo que alguien logra con mala intención.
+
+En la duda, bloquea. Lo clasifica quien revisa, no Opus: si Opus no está de
+acuerdo, se lo pregunta a ese mismo revisor con el caso concreto, y no lo cambia
+por su cuenta.
+
+Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
+
+### Quién revisa
+
+1. **Candidatos, en este orden:** Neon `medium`, Carbon `high` y Sonnet `high`.
+   Opus no está: es quien orquesta y ya revisó el diff primero.
 2. **Se tacha:**
    - todo modelo que implementó o verificó algún bloque del PR (lo que cuenta
-     es el modelo, no la familia: Neon puede revisar lo que implementó
-     Hydrogen);
-   - Opus en los PR de Juan, porque ya revisó el diff primero (en los del par
-     sin NaN de Miguel sí puede: decisión de Juan, issue #53);
-   - Sonnet en los PR de contratos o seguridad;
+     es el modelo, no la familia), o que propuso el diseño que se
+     usó (señalar fallas del plan no cuenta);
+   - Sonnet en los PR de nivel alto;
    - en la tercera ronda, el modelo que decidió como supervisor (sección 5):
      revisaría un arreglo que él mismo autorizó;
    - el que no tenga cuota (sección 2; la de Claude se da por disponible).
-3. **Revisa el primero que queda.** En un PR de contratos o seguridad, los dos
+3. **Revisa el primero que queda.** En un PR de nivel alto, los dos
    primeros, por separado y con el mismo encargo: se juntan sus hallazgos, y
    el PR se aprueba solo si los dos aprueban. Si faltan revisores:
    - cuando alguno se tachó solo por la cuota, el PR espera a que se renueve
@@ -78,30 +124,20 @@ corren, un cambio en `.gitignore` o `.gitattributes`), sí se revisa.
    nadie, el PR espera a que se renueve la cuota de Gemini.
 
 DeepSeek y GLM no están en la lista: escriben y verifican el código en el
-ciclo.
-
-**Contratos o seguridad:**
-
-- Seguridad: RLS y políticas, autenticación, permisos, claves y lo que decide
-  qué datos ve cada usuario.
-- Contratos: el esquema de la base, las migraciones, las funciones RPC, una
-  API, o la firma o el comportamiento de un servicio, una función, un script o
-  una configuración que usan otros módulos o los compañeros. Un PR solo de
-  documentos o reglas no es de contratos. Si hay duda, cuenta como contrato.
+ciclo. Y al revés: los modelos de Gemini, con agy, solo revisan PR, nunca
+implementan ni verifican bloques, tampoco con Miguel (decisión de Juan).
 
 **Lo que da en los casos comunes:**
 
-| PR | Normal | De contratos o seguridad | Normal, sin cuota de Gemini |
+| PR | Normal o ligero | Alto | Normal o ligero, sin cuota de Gemini |
 |---|---|---|---|
-| De Juan (DeepSeek y GLM) | Neon | Neon y Carbon | Sonnet |
-| Con bloques del respaldo (Sonnet y Opus) o verificados por Sonnet (DeepSeek y Sonnet) | Neon | Neon y Carbon | Espera |
-| Par sin NaN, implementó Hydrogen | Neon | Neon y Carbon | Opus |
-| Par sin NaN, implementó Neon | Carbon | Carbon y Opus | Opus |
+| Con bloques de DeepSeek y GLM | Neon | Neon y Carbon | Sonnet |
+| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) o verificados por Sonnet | Neon | Neon y Carbon | Espera |
 
-Sin cuota de Gemini, los de contratos o seguridad siempre esperan, y también la
+Sin cuota de Gemini, los de nivel alto siempre esperan, y también la
 tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
 Si un PR mezcla bloques de varias filas, se aplica el procedimiento, no la
-tabla.
+tabla. Tampoco revisa Sonnet si propuso el diseño que se usó.
 
 ## 2. Cuota de Gemini
 
@@ -141,6 +177,10 @@ del proyecto.
 
 Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 
+Nivel: <alto, normal o ligero>, porque <motivo>. Si crees que es más alto, dilo:
+lo puedes subir. Si lo subes a alto, bloquea todo hallazgo que se reproduce,
+aunque sea raro.
+
 ## Qué cambia
 
 <qué hace el PR y por qué, en pocas líneas>
@@ -164,7 +204,8 @@ Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 
 `APROBADO` o `CAMBIOS NECESARIOS` en la primera línea. Después, los hallazgos
 con `archivo:línea` y un caso concreto cada uno, separando bloqueantes de
-detalles.
+detalles. <en normal y ligero, copiar "Qué bloquea"; en alto: "Bloquea todo
+hallazgo que se reproduce, aunque sea raro">
 ```
 
 El punto 4 sale de
@@ -200,10 +241,10 @@ agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cum
   `--dangerously-skip-permissions`.
 - El veredicto está en el campo `response` del JSON, y los tokens en `usage`.
 
-**Sonnet u Opus**, con el encargo dentro del checkout:
+**Sonnet**, con el encargo dentro del checkout:
 
 ```bash
-claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model <sonnet|opus> --effort high --strict-mcp-config --permission-mode default --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" --disallowedTools "Edit" "Write" "NotebookEdit" --output-format json > <salida.json>
+claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model sonnet --effort high --strict-mcp-config --permission-mode default --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" --disallowedTools "Edit" "Write" "NotebookEdit" --output-format json > <salida.json>
 ```
 
 - No corren pruebas: el encargo les pasa el resultado de las pruebas, el lint
@@ -230,7 +271,7 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
   quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
   (aunque ahora haya cuota para uno que va antes en la lista), y se suman los
-  que falten si el PR pasó a ser de contratos o seguridad. Un revisor nuevo
+  que falten si el PR pasó a nivel alto. Un revisor nuevo
   recibe los puntos de la ronda anterior y, si es de Claude, el resultado de
   las pruebas.
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
@@ -250,7 +291,8 @@ esperar a Juan. No fusiona ni reemplaza al revisor: la tercera ronda tiene que
 aprobar igual.
 
 1. **Se consulta a Juan sin llamar al supervisor** si el arreglo toca contratos o
-   seguridad (sección 1; se mira lo que cambia el arreglo, no el PR entero), si
+   seguridad (las dos definiciones de la sección 1, no todo el nivel alto; se mira
+   lo que cambia el arreglo, no el PR entero), si
    deja un bloqueante sin corregir (una excepción, una issue, o uno que se
    descartó porque no se reproduce), o si Sonnet propuso el arreglo o revisó
    alguna de las dos rondas: el supervisor no puede ser el mismo modelo. Que
@@ -308,5 +350,5 @@ comando), según quién revisó:
 - **Todos los revisores de Gemini** y sin que falte ninguno: la fusión depende
   de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y
   le cuenta lo que se fusionó.
-- **Algún revisor de Claude** (Sonnet u Opus), o faltó un revisor: la fusión
+- **Algún revisor de Claude** (Sonnet), o faltó un revisor: la fusión
   espera a que Juan la pida.
