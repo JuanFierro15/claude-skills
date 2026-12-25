@@ -34,25 +34,6 @@ function leerPalabra(partes) {
   return { entero, inicio: hasta < 0 ? entero : entero.slice(0, hasta), texto: hasta < 0 ? entero : null };
 }
 
-// Lo que ejecuta el `-c` de un shell. Lee sus opciones en orden, como él: acaban
-// en `--`, en `-` o en la primera palabra que no es una opción, que es el texto si
-// antes hubo una `c` y, si no, un script con sus propios argumentos. Cada `o` u `O`
-// de un grupo toma una palabra como valor.
-function textoDeC(args, shell) {
-  let hayC = false;
-  for (let i = shell + 1; i < args.length; i++) {
-    const { inicio, entero } = args[i];
-    if (inicio === '--' || inicio === '-') return hayC ? args[i + 1]?.entero : null;
-    if (!/^[-+]/.test(inicio)) return hayC ? entero : null;
-    if (inicio === '--rcfile' || inicio === '--init-file') i++;
-    if (inicio.startsWith('--')) continue;
-    if (!/^[-+][a-zA-Z]*$/.test(entero)) return null;
-    hayC ||= inicio.startsWith('-') && inicio.includes('c');
-    i += inicio.split(/[oO]/).length - 1;
-  }
-  return null;
-}
-
 const programa = (texto) => texto?.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd)$/i, '').toLowerCase();
 
 // Cada opción con los valores de cada vez que aparece. Con `=` el valor es ese;
@@ -92,11 +73,13 @@ const REVISORES = {
   },
 };
 
+const esDato = (a) => a.inicio.startsWith(DATO);
+const datoDe = (a) => (a.texto === null ? 'mal' : leerDato(a.texto.slice(DATO.length)));
+
 // Lo que dice el último REVISA_PR antes de la palabra `hasta`, o `heredado`.
 function datoAntesDe(args, hasta, heredado) {
-  const propio = args.slice(0, hasta).findLast((a) => a.inicio.startsWith(DATO));
-  if (!propio) return heredado;
-  return propio.texto === null ? 'mal' : leerDato(propio.texto.slice(DATO.length));
+  const propio = args.slice(0, hasta).findLast(esDato);
+  return propio ? datoDe(propio) : heredado;
 }
 
 // { programa, dato } por cada revisor que lanza el comando. `dato` es lo que dice
@@ -122,10 +105,17 @@ export function revisores(comando, { ps = false } = {}) {
       }
       if (primero) lanzados.push({ programa: primero.nombre, dato: datoAntesDe(args, primero.i, heredado) });
 
+      // Cada terminal lee sus opciones a su manera, así que no se interpretan:
+      // cuenta toda palabra posterior que, leída sola, lance un revisor. De más
+      // se pide el dato; de menos, nunca.
       const shell = args.findIndex((a) => SHELLS.has(programa(a.texto)));
       if (shell < 0 || nivel >= 3) continue;
-      const dentro = textoDeC(args, shell);
-      if (typeof dentro === 'string') leer(dentro, false, datoAntesDe(args, shell, heredado), nivel + 1);
+      let dato = datoAntesDe(args, shell, heredado);
+      for (const a of args.slice(shell + 1)) {
+        leer(a.entero, false, dato, nivel + 1);
+        // Con espacios es un texto, con su propio dato dentro: no es el de lo que sigue.
+        if (esDato(a) && !/\s/.test(a.entero)) dato = datoDe(a);
+      }
     }
   }
   leer(comando, ps, null, 0);

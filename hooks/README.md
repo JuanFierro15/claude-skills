@@ -232,9 +232,9 @@ dato va ahí dentro. Un revisor es `agy` con `-p`, `--print` o `--prompt` en
 `--mode plan`, o `claude` con `-p` o `--print`, con `sonnet` u `opus` y solo
 lectura (`--tools` con `Read`, `Grep` y `Glob`, o `--disallowedTools` o
 `--disallowed-tools` con `Edit` y `Write`). Un `--mode` o un `--model` en una
-variable también cuentan. Se ve detrás de un envoltorio, dentro de
-`bash -c "..."` y de `eval` (con solo asignaciones delante), aunque el texto
-lleve variables.
+variable también cuentan. Se ve detrás de un envoltorio, en cualquier texto que
+vaya después de `bash`, `sh`, `zsh` o `dash` (tenga `-c` o no) y dentro de
+`eval` (con solo asignaciones delante), aunque el texto lleve variables.
 
 Al terminar, se anota cómo quedó:
 
@@ -344,9 +344,13 @@ desde donde se lance.
   checkout`.
 - **En PowerShell solo recuerda** hacerlo a mano: no frena nada ni toca GitHub.
 - No ve un revisor lanzado desde un script guardado en un archivo, ni con el
-  nombre del programa en una variable.
+  nombre del programa en una variable. Tampoco lo que una terminal recibe por la
+  entrada (`bash <<< "..."`, un heredoc, `| bash`), ni lee los escapes de
+  `$'...'`: en `bash -c $'cd x\nagy ...'` toma `\n` por una `n` y no ve el
+  revisor.
 - Frena algún ensayo que no es una revisión (un `agy -p ... --mode plan`
-  cualquiera): se pasa con `REVISA_PR=ninguno`.
+  cualquiera) y un texto así que solo se le pasa a un script
+  (`bash script.sh "agy -p ... --mode plan"`): se pasa con `REVISA_PR=ninguno`.
 - Si el comando no llega a correr o la revisión se corta, el PR queda «En
   curso» hasta que se corrija.
 - Dos personas que lanzan la revisión en el mismo segundo pueden pasar las dos.

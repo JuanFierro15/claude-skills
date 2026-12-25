@@ -21,6 +21,7 @@ const FORMAS = [
   // Otras del mismo tipo.
   `sh -c "${AGY} | tee $S"`, `bash -c "agy -p \\"\\$(cat p.md)\\" --mode plan"`, 'bash -c "agy -p `cat p.md` --mode plan"', `bash -euo pipefail -c '${AGY}'`,
   `X=$Y eval "${AGY}"`, `eval "cd $D && ${AGY}"`, `bash -c "bash -c '${AGY} > $S'"`, `ls; eval '${AGY}'`,
+  `bash script.sh -c '${AGY}'`, `bash -- -c '${AGY}'`,
 ];
 
 test('C7: cada forma se bloquea sin dato y pasa con ninguno', () => {
@@ -47,7 +48,7 @@ test('C7: con el PR dentro del texto o delante, se marca', () => {
 test('C8: lo que casi lo es no da salida ni llama', () => {
   preparar();
   for (const c of ['bash -c "$ORDEN"', 'bash -c "$AGY -p x --mode plan"', `bash -c "echo '${AGY}' > $S"`, 'bash -c "agy -p x --mode accept-edits > $S"', 'eval "$ORDEN"',
-    `echo eval "${AGY}"`, 'git commit -m "eval agy -p x --mode plan"', `bash script.sh -c '${AGY}'`, `bash -- -c '${AGY}'`, 'eval "$AGY -p x --mode plan"', `eval "echo '${AGY}'"`]) {
+    `echo eval "${AGY}"`, 'git commit -m "eval agy -p x --mode plan"', 'eval "$AGY -p x --mode plan"', `eval "echo '${AGY}'"`]) {
     assert.equal(antes(c, RAIZ), null, c);
   }
   assert.deepEqual([llamadas(), notas()], [[], []]);

@@ -54,7 +54,7 @@ test('lo que casi es un revisor, no lo es', () => {
     'node ciclo.mjs -p x --mode plan', 'magy -p x --mode plan', 'agy-x -p x --mode plan', 'agy.exe.bak -p x --mode plan', 'a.exegy -p x --mode plan', 'claude -p x --model sonnet --tools Read "$T"','agy_exe -p x --mode plan', '$AGY -p x --mode plan', '"$HOME/bin/agy" -p x --mode plan',
     'agy "$X-p" --mode plan', `"${AGY}" bash`, 'node limite.mjs -p 3 -- agy --mode plan',
     `echo "${AGY}"`, `git commit -m 'usar ${AGY}'`, `# ${AGY}`, `cat > a.md <<'EOF'\n${AGY}\nEOF`, `grep "${AGY}" notas.md`, `grep -c "${AGY}" bash`,
-    `echo -c "${AGY}"`, `bash --norc "${AGY}"`, `bash -col "${AGY}"`, `bash guion.sh "${AGY}"`, 'bash -c "$ORDEN"', 'bash -c']) {
+    `echo -c "${AGY}"`, 'bash -c "$ORDEN"', 'bash -c']) {
     assert.deepEqual(revisores(c), [], c);
   }
 });
@@ -129,11 +129,11 @@ test('el texto de bash -c se mira aunque lleve variables o sustituciones', () =>
 
 test('las opciones que van junto a -c y después de él', () => {
   for (const c of [`bash -ce '${AGY}'`, `bash -lce '${AGY}'`, `bash -c -e '${AGY}'`, `bash -c +e '${AGY}'`, `bash -co pipefail '${AGY}'`, `bash -oc pipefail '${AGY}'`,
-    `bash -coO pipefail extglob '${AGY}'`, `bash -c -o pipefail '${AGY}'`, `bash -c -O extglob '${AGY}'`, `bash -c +o posix '${AGY}'`, `bash -c -e -- '${AGY}'`, `bash -c -- '-x; ${AGY}'`]) {
+    `bash -coO pipefail extglob '${AGY}'`, `bash -c -o pipefail '${AGY}'`, `bash -c -O extglob '${AGY}'`, `bash -c +o posix '${AGY}'`, `bash -c -e -- '${AGY}'`, `bash -c -- '-x; ${AGY}'`,
+    `bash -co '${AGY}'`, `bash -c -o '${AGY}'`, `bash script.sh -c '${AGY}'`, `bash -x script.sh -c '${AGY}'`, `bash -- -c '${AGY}'`, `bash -- '${AGY}'`, `bash -c.x '${AGY}'`, `bash -c=x '${AGY}'`, `bash - -c '${AGY}'`, `bash -o -c '${AGY}'`, `bash --rcfile -c '${AGY}'`, `bash --init-file -c '${AGY}'`, `bash +c '${AGY}'`]) {
     assert.deepEqual(programas(c), ['agy'], c);
   }
-  // La palabra que se lleva `-o` no es el texto.
-  for (const c of [`bash -co '${AGY}'`, `bash -c -o '${AGY}'`, 'bash -c -e', 'bash -c --', `bash script.sh -c '${AGY}'`, `bash -x script.sh -c '${AGY}'`, `bash -- -c '${AGY}'`, `bash -- '${AGY}'`, `bash -c.x '${AGY}'`, `bash -c=x '${AGY}'`, `bash - -c '${AGY}'`, `bash -o -c '${AGY}'`, `bash --rcfile -c '${AGY}'`, `bash --init-file -c '${AGY}'`, `bash +c '${AGY}'`]) assert.deepEqual(revisores(c), [], c);
+  for (const c of ['bash -c -e', 'bash -c --']) assert.deepEqual(revisores(c), [], c);
 });
 
 test('eval se lee uniendo sus argumentos y usa el dato de fuera', () => {
@@ -162,8 +162,8 @@ test('un guion o un más solos, y las opciones largas, no son el texto de -c', (
   }
 });
 
-test('solo un grupo de opciones con c es un -c', () => {
-  for (const c of [`bash -x '${AGY}'`, `bash -x.c '${AGY}'`]) assert.deepEqual(revisores(c), [], c);
+test('el texto que sigue a una terminal se mira aunque no haya un -c', () => {
+  for (const c of [`bash -x '${AGY}'`, `bash -x.c '${AGY}'`, `bash --norc "${AGY}"`, `bash -col "${AGY}"`, `bash guion.sh "${AGY}"`]) assert.deepEqual(programas(c), ['agy'], c);
 });
 
 test('el valor pegado a -p puede no leerse', () => {
@@ -173,4 +173,41 @@ test('el valor pegado a -p puede no leerse', () => {
 test('delante de eval solo cuentan asignaciones que Bash acepta', () => {
   for (const c of [`x=1 eval "${AGY}"`, `_X=1 eval "${AGY}"`]) assert.deepEqual(programas(c), ['agy'], c);
   for (const c of [`1X=2 eval "${AGY}"`, `Y[0]z[1]=2 eval "${AGY}"`]) assert.deepEqual(revisores(c), [], c);
+});
+
+test('una terminal se ve con cualquier opción o palabra antes del texto', () => {
+  for (const c of [`SHELL=/bin/bash bash -c "${AGY}"`, `env SHELL=/bin/bash bash -c '${AGY}'`, `bash --$OPCION -c "${AGY}"`, `bash -c -"$OPCION" '${AGY}'`, `zsh -3 -c "${AGY}"`,
+    `zsh -opipefail -c '${AGY}'`, `zsh -ono_rcs -c '${AGY}'`, `sh -oerrexit -c '${AGY}'`, `zsh -orcs script.sh '${AGY}'`, `sh -oxtrace script.sh '${AGY}'`,
+    `bash --rcfile ~/.bashrc -c '${AGY}'`, `bash --init-file ~/.bashrc -c '${AGY}'`]) {
+    assert.deepEqual(programas(c), ['agy'], c);
+  }
+});
+
+test('el dato de cada texto es el último REVISA_PR que tiene delante', () => {
+  for (const c of [`REVISA_PR=a/b#1 SHELL=/bin/bash bash -c "${AGY}"`, `SHELL=/bin/bash REVISA_PR=a/b#1 bash -c "${AGY}"`, `env REVISA_PR=a/b#1 SHELL=/bin/sh bash -c "${AGY}"`,
+    `env SHELL=/bin/sh REVISA_PR=a/b#1 bash -c "${AGY}"`, `REVISA_PR=a/b#1 SHELL=/bin/bash bash -c "${AGY}" REVISA_PR=c/d#2`]) {
+    assert.deepEqual(datos(c), [de('a/b', 1)], c);
+  }
+  assert.deepEqual(datos(`REVISA_PR=a/b#1 SHELL=/bin/bash REVISA_PR=c/d#2 bash -c "${AGY}"`), [de('c/d', 2)]);
+  assert.deepEqual(datos(`REVISA_PR=a/b#1 SHELL=/bin/bash bash -c "REVISA_PR=c/d#2 ${AGY}"`), [de('c/d', 2)]);
+  assert.deepEqual(datos(`SHELL=/bin/bash bash -c "${AGY}" REVISA_PR=a/b#1`), [null]);
+  assert.deepEqual(datos(`SHELL=/bin/bash REVISA_PR=$PR bash -c "${AGY}"`), ['mal']);
+  assert.deepEqual(datos(`bash -c "${AGY}" REVISA_PR=a/b#1 "${AGY}"`), [null, de('a/b', 1)]);
+  // Lo que un texto trae dentro no es el dato de ese texto visto desde fuera.
+  assert.deepEqual(datos(`bash -c "REVISA_PR=a/b#1 true; ${AGY}"`), [null]);
+  // Un texto que empieza por su REVISA_PR no tapa el dato de delante a los demás.
+  assert.deepEqual(datos(`REVISA_PR=ninguno bash dos.sh "REVISA_PR=ninguno ${AGY}" "${AGY}"`), [{ relevo: false, prs: [] }, { relevo: false, prs: [] }]);
+  assert.deepEqual(datos(`REVISA_PR=a/b#1 bash -c "REVISA_PR=c/d#2 ${AGY}" "${CLAUDE}"`), [de('c/d', 2), de('a/b', 1)]);
+});
+
+test('una terminal cuyas palabras no lanzan un revisor no cuenta', () => {
+  for (const c of ['bash script.sh "hola mundo"', `bash -c "echo '${AGY}'"`, 'bash script.sh "agy -p x --mode accept-edits"']) assert.deepEqual(revisores(c), [], c);
+});
+
+test('muchas palabras detrás de una terminal responden en menos de un segundo', () => {
+  for (const [c, esperados] of [[`bash ${'"a b" '.repeat(40000)}"${AGY}"`, ['agy']], [`bash ${'REVISA_PR=a/b#1 "a b" '.repeat(10000)}`, []]]) {
+    const inicio = Date.now();
+    assert.deepEqual(programas(c), esperados);
+    assert.ok(Date.now() - inicio < 1000, `${c.slice(0, 40)}: ${Date.now() - inicio} ms`);
+  }
 });

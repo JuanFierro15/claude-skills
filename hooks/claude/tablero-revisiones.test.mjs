@@ -681,6 +681,7 @@ const OCULTOS = [
   `bash -c "agy -p 'Lee e.md' --mode plan > $SALIDA"`, `bash -c "agy -p '$(cat p.md)' --mode plan"`, 'bash -c "cd $HOME/r && agy -p x --mode plan"',
   `bash -ce '${AGY}'`, `bash -c -e '${AGY}'`, `bash -lce '${AGY}'`, `bash -co pipefail '${AGY}'`, `bash -c -o pipefail '${AGY}'`, `bash -c -e -- '${AGY}'`,
   `bash -c "agy -p x --mode '$MODO'"`, `eval "${AGY}"`, `eval ${AGY}`, `bash -c "eval '${AGY}'"`, `X=1 eval "${AGY}"`,
+  `bash script.sh -c '${AGY}'`,
 ];
 
 test('bash -c con variables u otras opciones y eval: piden REVISA_PR', () => {
@@ -693,7 +694,7 @@ test('bash -c con variables u otras opciones y eval: piden REVISA_PR', () => {
   assert.equal(bloqueado(antes(`bash -c "REVISA_PR=$PR ${AGY} > $S"`, RAIZ)).split('. Va así:')[0], 'No se corrió el comando: el REVISA_PR de la orden que lanza a agy no vale');
   // Lo que casi lo es.
   for (const c of ['bash -c "$ORDEN"', 'bash -c "$AGY -p x --mode plan"', `bash -c "echo '${AGY}' > $S"`, 'bash -c "agy -p x --mode accept-edits > $S"',
-    'eval "$ORDEN"', `echo eval "${AGY}"`, 'git commit -m "eval agy -p x --mode plan"', `bash script.sh -c '${AGY}'`]) {
+    'eval "$ORDEN"', `echo eval "${AGY}"`, 'git commit -m "eval agy -p x --mode plan"']) {
     assert.equal(antes(c, RAIZ), null, c);
   }
   assert.deepEqual([llamadas(), notas()], [[], []]);
