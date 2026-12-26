@@ -128,11 +128,11 @@ Neon, y no cuenta como que falte un revisor, si:
 
 - **solo cambia pruebas:** ningún archivo que use el producto, el CI o una
   herramienta, tampoco una guía;
-- **es gemelo** de un PR que Carbon revisa o ya revisó: el mismo cambio llevado a
-  otro repositorio, donde solo cambian nombres y rutas. Carbon revisa uno, y al
-  encargo de Neon para el otro se le suma la diferencia entre los dos. Lo que
-  Carbon encuentre se corrige en ambos, con otro PR si el gemelo ya se fusionó. Si
-  el gemelo trae algo propio de nivel alto, no es gemelo;
+- **es gemelo** de un PR que revisa Carbon: el mismo cambio llevado a otro
+  repositorio, donde solo cambian nombres y rutas. Al encargo de Neon para el gemelo
+  se le suma la diferencia entre los dos. Lo que Carbon encuentre en el original se
+  corrige en ambos, y el gemelo no se fusiona hasta que el original esté aprobado.
+  Si trae algo propio de nivel alto, no es gemelo;
 - **es una re-revisión:** Carbon ya revisó el PR una vez y se corrigió lo que
   pidió. Neon recibe el informe de Carbon y comprueba cada punto. Carbon vuelve
   solo si lo que cambió desde el último commit que revisó:
@@ -197,7 +197,8 @@ del proyecto.
 
 Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 
-Nivel: <alto, normal o ligero>, porque <motivo>. Si crees que es más alto, dilo:
+Nivel: <alto, normal o ligero>, porque <motivo>. <en alto sin Carbon, cuál de los
+tres casos de la sección 1 es> Si crees que es más alto, dilo:
 lo puedes subir. Si lo subes a alto, bloquea todo hallazgo que se reproduce,
 aunque sea raro.
 
@@ -289,10 +290,11 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
   dos rondas, se sigue "Antes de la tercera ronda". Antes de una cuarta, siempre
   se para y se consulta a Juan.
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
-  quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos,
-  salvo Carbon, que vuelve solo en los casos de "Cuándo no hace falta Carbon"
-  (aunque ahora haya cuota para uno que va antes en la lista), y se suman los
-  que falten si el PR pasó a nivel alto. Un revisor nuevo
+  quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
+  (aunque ahora haya cuota para uno que va antes en la lista). Carbon solo vuelve
+  si se da una de las tres excepciones de la re-revisión (sección 1), y se suma si
+  no había revisado y ahora hace falta: el PR pasó a nivel alto o dejó de cambiar
+  solo pruebas, por ejemplo. Un revisor nuevo
   recibe los puntos de la ronda anterior y, si es de Claude, el resultado de
   las pruebas.
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo

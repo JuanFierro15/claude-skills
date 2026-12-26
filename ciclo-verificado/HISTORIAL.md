@@ -401,8 +401,8 @@ reglas de delegación y de cuotas está en
 
   Cuatro de esos cinco eran huecos en pruebas (`plantilla-sitios` #29 y
   `claude-skills` #108). El quinto era quién puede ver datos (`plantilla-sitios`
-  #28), y por eso es una excepción. En las re-revisiones de código del producto no
-  encontró nada nuevo. La regla ahorra cerca del 40 % de su gasto y deja pasar
+  #28), y por eso es una excepción. Fuera de ella, en las re-revisiones de código del
+  producto no encontró nada nuevo. La regla ahorra cerca del 40 % de su gasto y deja pasar
   huecos como esos cuatro. Revisarla si se escapa algo que Carbon habría visto
   (`escapes-del-ciclo.md`).
 
