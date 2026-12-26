@@ -72,6 +72,11 @@ function cubiertaPor(ruta, globs) {
   return coincideAlgunGlob(ruta, globs.filter((glob) => ruta.startsWith(normalizarRuta(glob).split(/[*?]/, 1)[0])));
 }
 
+// `carpetaBloque` es null si el bloque esta fuera del repositorio.
+function esDelBloque(ruta, carpetaBloque) {
+  return Boolean(carpetaBloque) && estaEnCarpeta(comparable(ruta), comparable(carpetaBloque));
+}
+
 function listarArchivos(repo) {
   const res = ejecutarGit(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
   // Con una lista que no cabe, `error` puede venir con `status` 0.
@@ -164,8 +169,6 @@ function motivoPorTamano(bytes, total) {
 function leerArchivo({ repoReal, ruta, estado, total }) {
   if (SENSIBLE.test(ruta)) return { motivo: 'nombre sensible' };
   if (!estado) return { motivo: 'no esta en el disco o no se puede leer' };
-  const porTamano = motivoPorTamano(estado.size, total);
-  if (porTamano) return { motivo: porTamano, bytes: estado.size };
   const absoluta = path.join(repoReal, ruta);
   let contenido;
   try {
@@ -173,6 +176,8 @@ function leerArchivo({ repoReal, ruta, estado, total }) {
     if (SENSIBLE.test(real)) return { motivo: 'nombre sensible' };
     if (comparable(real) !== comparable(ruta)) return { motivo: 'es un enlace o esta en una carpeta enlazada' };
     if (!estado.isFile()) return { motivo: 'no es un archivo normal' };
+    const porTamano = motivoPorTamano(estado.size, total);
+    if (porTamano) return { motivo: porTamano, bytes: estado.size };
     contenido = fs.readFileSync(absoluta);
   } catch (err) {
     return { motivo: `no se pudo leer (${err.code})` };
@@ -272,9 +277,9 @@ export function armarMaterial({
   repo, instruccion, criterios, permitidos, pruebasVerificador, ignorar, comandoPrueba, carpetaBloque = null, destino,
 }) {
   const repoReal = fs.realpathSync.native(repo);
-  const excluida = (ruta) => estaEnCarpeta(ruta, pruebasVerificador) || cubiertaPor(ruta, ignorar);
-  const existentes = listarArchivos(repo);
-  const archivos = existentes.filter((ruta) => !excluida(ruta));
+  const excluida = (ruta) =>
+    estaEnCarpeta(ruta, pruebasVerificador) || esDelBloque(ruta, carpetaBloque) || cubiertaPor(ruta, ignorar);
+  const archivos = listarArchivos(repo).filter((ruta) => !excluida(ruta));
   const bases = [repo, repoReal];
   const { pruebas, suiteEntera } = pruebasDelComando(comandoPrueba, archivos, bases);
   const nombradas = rutasNombradas(`${instruccion}\n${criterios}`, archivos);
@@ -323,7 +328,6 @@ export function armarMaterial({
     const material = {
       datos,
       textos,
-      existentes: new Set(existentes),
       permitidos,
       pruebasVerificador,
       ignorar,
@@ -348,26 +352,12 @@ function largoSinRepetirBlancos(texto) {
   return texto.replace(/\s+/g, ' ').trim().length;
 }
 
-function sinMaterial(ruta) {
-  return ruta.startsWith(`${CARPETA_COPIA}/`) ? ruta.slice(CARPETA_COPIA.length + 1) : ruta;
-}
-
-function sinTxt(ruta) {
-  return ruta.endsWith('.txt') ? ruta.slice(0, -4) : ruta;
-}
-
-// El nombre de `conocidas` al que se refiere una ruta del veredicto, que puede
-// venir absoluta (`bases`) o como la de la copia. Primero sin cambios: un archivo
-// del repositorio (`existentes`) se puede llamar `notas.txt` o estar en su propia
-// carpeta `material/`.
-function rutaDelVeredicto(ruta, conocidas, bases, existentes = conocidas) {
+// Una ruta del veredicto, relativa al repositorio si viene absoluta. Lo demas se toma
+// tal cual: traducir la de una copia (`material/x.txt`) la confundiria con un archivo
+// del repositorio que se llama asi.
+function rutaDelVeredicto(ruta, bases) {
   const barras = path.posix.normalize(conBarras(ruta.trim()));
-  const relativa = bases.map((base) => relativaA(base, barras)).find((r) => r !== null) ?? barras;
-  const limpia = sinFinal(relativa, '/');
-  if (existentes.has(limpia)) return limpia;
-  const original = sinTxt(sinMaterial(limpia));
-  const conocida = [limpia, original, sinMaterial(limpia), sinTxt(limpia)].find((forma) => conocidas.has(forma));
-  return conocida ?? (sinMaterial(limpia) === limpia ? relativa : original);
+  return bases.map((base) => relativaA(base, barras)).find((relativa) => relativa !== null) ?? barras;
 }
 
 function resumirFaltan(rutas) {
@@ -380,7 +370,7 @@ function resumirFaltan(rutas) {
 function porqueNoSeControla(ruta, { pruebasVerificador, ignorar, carpetaBloque, ignoradaPorGit }) {
   if (/^(?:\/|[a-z]:\/|~\/|\.\.(?:\/|$))/i.test(ruta)) return 'queda fuera del repositorio';
   if (estaEnCarpeta(ruta, pruebasVerificador)) return 'es de pruebasVerificador';
-  if (carpetaBloque && estaEnCarpeta(comparable(ruta), comparable(carpetaBloque))) return 'es de la carpeta del bloque';
+  if (esDelBloque(ruta, carpetaBloque)) return 'es de la carpeta del bloque';
   if (coincideAlgunGlob(ruta, ignorar)) return 'la cubre ignorar';
   return ignoradaPorGit(ruta) ? 'git la ignora' : null;
 }
@@ -388,15 +378,14 @@ function porqueNoSeControla(ruta, { pruebasVerificador, ignorar, carpetaBloque, 
 /**
  * Decide con las listas del veredicto, sin modelo. `material` trae `datos`,
  * `textos`, `permitidos`, `pruebasVerificador`, `ignorar`, `carpetaBloque`,
- * `bases` (las rutas absolutas del repositorio), `existentes` (un Set con los
- * archivos que lista git) e `ignoradaPorGit(ruta)`. `textosFoto` son los archivos de texto de la foto
- * (nombre -> texto), con `instruccion.md` y `criterios.md`.
+ * `bases` (las rutas absolutas del repositorio) e `ignoradaPorGit(ruta)`.
+ * `textosFoto` son los archivos de texto de la foto (nombre -> texto), con
+ * `instruccion.md` y `criterios.md`.
  * Devuelve `choques` (los comprobados), `sinComprobar` y, en `valido: true`, la
  * `accion` que se aplica, o el `motivo` por el que el veredicto no vale.
  */
-export function decidirRevisionPrevia({ accion, listas, material, textosFoto, fotoDir }) {
-  const { datos, permitidos } = material;
-  const bases = [fotoDir, ...material.bases];
+export function decidirRevisionPrevia({ accion, listas, material, textosFoto }) {
+  const { datos, permitidos, bases } = material;
   const citables = new Map();
   for (const [nombre, texto] of [...textosFoto, ...material.textos]) {
     citables.set(nombre, [...(citables.get(nombre) ?? []), sinBlancos(texto)]);
@@ -404,24 +393,24 @@ export function decidirRevisionPrevia({ accion, listas, material, textosFoto, fo
   const aparece = (cita, textos) =>
     cita !== undefined && largoSinRepetirBlancos(cita) >= LARGO_MINIMO_CITA && textos.some((texto) => texto.includes(sinBlancos(cita)));
   const encargo = ['instruccion.md', 'criterios.md'].map((nombre) => sinBlancos(textosFoto.get(nombre) ?? ''));
-  const archivoDe = (ruta) => rutaDelVeredicto(ruta, citables, bases);
+  const todos = [...citables.values()].flat();
 
   const choques = [];
   const sinComprobar = [];
   for (const { archivo, cita, pide, porque } of listas.choques) {
-    const nombre = archivoDe(archivo);
+    const nombre = rutaDelVeredicto(archivo, bases);
     const comprobado = aparece(cita, citables.get(nombre) ?? []) && aparece(pide, encargo);
     (comprobado ? choques : sinComprobar).push({ archivo: nombre, cita, pide, porque });
   }
   const pedidas = new Map(datos.fueraDePermitidos.map((ruta) => [sinFinal(ruta, '/'), ruta]));
-  const enLaFoto = new Set([...pedidas.keys(), ...material.textos.keys()]);
   const vistas = new Set();
   for (const { ruta, seCambia, cita } of listas.rutas) {
-    const nombre = rutaDelVeredicto(ruta, enLaFoto, bases, material.existentes);
+    const relativa = rutaDelVeredicto(ruta, bases);
+    const nombre = sinFinal(relativa, '/');
     vistas.add(nombre);
-    const completa = pedidas.get(nombre) ?? nombre;
+    const completa = pedidas.get(nombre) ?? relativa;
     if (!seCambia || coincideAlgunGlob(completa, permitidos)) continue;
-    const comprobada = aparece(cita, [...citables.values()].flat());
+    const comprobada = aparece(cita, todos);
     const sinControl = comprobada ? porqueNoSeControla(completa, material) : null;
     (comprobada && sinControl === null ? choques : sinComprobar).push({
       archivo: completa,
@@ -434,7 +423,7 @@ export function decidirRevisionPrevia({ accion, listas, material, textosFoto, fo
   const revisadas = new Set();
   const malCitadas = new Set();
   for (const { archivo, cita } of listas.revisadas) {
-    const nombre = archivoDe(archivo);
+    const nombre = rutaDelVeredicto(archivo, bases);
     revisadas.add(nombre);
     // Una prueba casi vacia no tiene de donde sacar una cita.
     const casiVacia = material.textos.has(nombre) && largoSinRepetirBlancos(material.textos.get(nombre)) < LARGO_MINIMO_CITA;

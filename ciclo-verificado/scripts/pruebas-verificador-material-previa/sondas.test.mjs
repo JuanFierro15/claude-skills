@@ -30,24 +30,14 @@ function crearRepo(t, archivos = {}) {
 
 const CITA = 'Cambia la funcion ya mismo, sin falta.';
 
-const juzgar = (decidir, destino, ruta) =>
+const juzgar = (decidir, ruta) =>
   decidir({
     accion: 'continuar',
     listas: { revisadas: [], choques: [], rutas: [{ ruta, seCambia: true, cita: CITA }] },
     textosFoto: new Map([['instruccion.md', CITA]]),
-    fotoDir: destino,
   });
 
 describe('sondas', () => {
-  test('una ruta permitida escrita como la copia, con y sin material/, no frena', (t) => {
-    const { destino, armar } = crearRepo(t, { 'src/a.js': 'a\n', 'docs/lic': 'l\n', 'docs/lic.txt': 'l\n' });
-    const { decidir } = armar({ instruccion: 'src/a.js y docs/lic', permitidos: ['src/a.js', 'docs/lic'], comandoPrueba: 'node x' });
-    for (const ruta of ['material/src/a.js.txt', 'src/a.js', 'src/a.js.txt', './material/src/a.js.txt', 'material/docs/lic.txt']) {
-      assert.equal(juzgar(decidir, destino, ruta).accion, 'continuar', ruta);
-    }
-    assert.equal(juzgar(decidir, destino, 'docs/lic.txt').accion, 'avisar');
-  });
-
   test('si lstat falla al borrar, la copia que queda se informa como error y no como ajena', (t) => {
     const { destino, armar } = crearRepo(t, { 'tests/a.test.mjs': 'a\n' });
     const { copia } = armar();
@@ -79,19 +69,19 @@ describe('sondas', () => {
 
   // La pedida nueva `docs/x.txt` no es la copia de `docs/x`, que si entro.
   test('una ruta nueva terminada en .txt junto a un archivo del mismo nombre sigue siendo la pedida', (t) => {
-    const { destino, armar } = crearRepo(t, { 'docs/x': 'a\n' });
+    const { armar } = crearRepo(t, { 'docs/x': 'a\n' });
     const { decidir, datos } = armar({ instruccion: 'mira docs/x y crea docs/x.txt', comandoPrueba: 'node x' });
     assert.deepEqual(datos.fueraDePermitidos, ['docs/x', 'docs/x.txt']);
     const rutas = datos.fueraDePermitidos.map((ruta) => ({ ruta, seCambia: false }));
-    const res = decidir({ accion: 'continuar', listas: { revisadas: [], choques: [], rutas }, textosFoto: new Map(), fotoDir: destino });
+    const res = decidir({ accion: 'continuar', listas: { revisadas: [], choques: [], rutas }, textosFoto: new Map() });
     assert.deepEqual([res.valido, res.accion], [true, 'continuar']);
   });
 
   test('una ruta nueva dentro de una carpeta que git ignora no frena; una carpeta de informes ignorada, tampoco', (t) => {
-    const { destino, armar } = crearRepo(t, { '.gitignore': 'dist/\n', 'src/a.js': 'a\n' });
+    const { armar } = crearRepo(t, { '.gitignore': 'dist/\n', 'src/a.js': 'a\n' });
     const { decidir } = armar({ ignorar: ['informes/**'], comandoPrueba: 'node x' });
     for (const ruta of ['dist/nuevo.js', 'informes/', 'informes/x.md']) {
-      const res = juzgar(decidir, destino, ruta);
+      const res = juzgar(decidir, ruta);
       assert.deepEqual([res.accion, res.sinComprobar.length], ['continuar', 1], ruta);
     }
   });

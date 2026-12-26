@@ -122,6 +122,10 @@ reglas de delegación y de cuotas está en
   - **Solo frena lo que el control de archivos mira:** las rutas ignoradas por git o
     por `ignorar`, las de `pruebasVerificador`, las de la carpeta del bloque y las de
     fuera del repositorio frenaban bloques sanos en las pruebas del cambio.
+  - **Las rutas del veredicto se toman tal cual** (26-12-2026, revisión del PR #117).
+    Traducir la de una copia (quitar `material/` y `.txt`) confundía archivos del
+    repositorio que se llaman así: frenaba bloques sanos y dejaba pasar otros. No hacía
+    falta: en las 44 respuestas de la medida, las 832 rutas vinieron exactas.
 
 ## Criterios (sección 1)
 

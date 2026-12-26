@@ -41,4 +41,6 @@ Solo el JSON del esquema:
 - `tipoCausa`: `ninguna` con `continuar`; `orquestador` con `avisar`.
 - `causa`: una frase. `evidencia`: al menos un dato concreto.
 
+En `archivo` y `ruta` va la ruta del repositorio, como está en `material.json` o en el encargo: sin el `material/` ni el `.txt` final de la copia.
+
 Las citas las comprueba un programa: una que no sea literal no cuenta. Van de 12 a 200 caracteres, sin puntos suspensivos.

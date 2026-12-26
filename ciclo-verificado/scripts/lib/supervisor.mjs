@@ -880,7 +880,7 @@ export function separarListas(veredicto) {
 
 // Valida el veredicto con sus listas y decide con ellas. Lo que no se pudo
 // comprobar vuelve tambien cuando el veredicto no vale.
-function juzgarConMaterial(crudo, { material, textosFoto, fotoDir }) {
+function juzgarConMaterial(crudo, { material, textosFoto }) {
   const separado = separarListas(crudo);
   if (!separado.ok) return veredictoInvalido(separado.motivo);
   const validacion = validarVeredictoSupervisor(separado.base, 'revision-previa');
@@ -890,7 +890,6 @@ function juzgarConMaterial(crudo, { material, textosFoto, fotoDir }) {
     accion: veredicto.accion,
     listas: separado.listas,
     textosFoto,
-    fotoDir,
   });
   if (!valido) return { ...veredictoInvalido(motivo), sinComprobar: decision.sinComprobar };
   return { valido: true, veredicto, decision };
@@ -1008,7 +1007,7 @@ async function supervisarFoto(opciones) {
     return fallo('la salida del supervisor no trae el veredicto estructurado');
   }
   const validacion = material
-    ? juzgarConMaterial(normalizada.structured_output, { material, textosFoto, fotoDir: carpetaFoto })
+    ? juzgarConMaterial(normalizada.structured_output, { material, textosFoto })
     : validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
   const { valido, motivo, ...juicio } = validacion;
   if (!valido) return { ...fallo(motivo), ...juicio };

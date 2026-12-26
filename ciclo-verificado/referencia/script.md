@@ -323,7 +323,7 @@ eventos, `--supervisar` y una foto sin material siguen con
 `plantillas/supervisor.md` y `esquemas/supervisor.json`.
 
 **Qué entra.** Parte de `git ls-files --cached --others --exclude-standard`, sin
-`pruebasVerificador` ni lo que cubre `ignorar`:
+`pruebasVerificador`, la carpeta del bloque ni lo que cubre `ignorar`:
 
 - las pruebas de `comandoPrueba`, por ruta, por carpeta (`.` es el repositorio
   entero) o por glob. Una ruta absoluta dentro de `repo` vale como la relativa. Si
@@ -378,9 +378,10 @@ saltos de línea. El script decide en este orden:
 4. `continuar`.
 
 Lo que el modelo señaló y no se pudo comprobar, o `permitidos` no controla, no
-frena, pero queda en el log y en `sinComprobar` con su motivo. Una ruta escrita como
-la copia (`src/a.js.txt`, con o sin `material/`) es la del archivo que entró en la
-foto, salvo que git liste un archivo que se llama así.
+frena, pero queda en el log y en `sinComprobar` con su motivo. Las rutas del
+veredicto se toman tal cual, relativas al repositorio o absolutas dentro de él. La de
+una copia (`material/src/a.js.txt`) no se traduce: se confundiría con un archivo del
+repositorio que se llama así, y ese archivo cuenta como no revisado.
 
 **La caché.** La llamada con material lleva `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, salvo
 que el entorno ya traiga un valor: es una sola y no se retoma, así que la caché de

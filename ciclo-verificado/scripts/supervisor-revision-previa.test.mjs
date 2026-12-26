@@ -1283,7 +1283,6 @@ describe('ejecutarSupervisor y las listas', () => {
     const vacio = {
       datos: { pruebas: [], fueraDePermitidos: [] },
       textos: new Map(),
-      existentes: new Set(),
       permitidos: ['src/**'],
       pruebasVerificador: null,
       ignorar: [],

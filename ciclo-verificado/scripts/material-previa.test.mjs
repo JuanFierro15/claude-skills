@@ -354,19 +354,19 @@ describe('armarMaterial', () => {
   });
 
   test('decidir usa el material armado: sus textos, los permitidos y la ruta del repositorio', (t) => {
-    const { repo, destino, armar } = crearRepo(t, { 'tests/a.test.mjs': 'igual(botones, 4);\n' });
+    const { repo, armar } = crearRepo(t, { 'tests/a.test.mjs': 'igual(botones, 4);\n' });
     const { decidir } = armar();
     const juzgar = (ruta) => {
       const cita = 'igual(botones, 4);';
       const listas = { revisadas: [{ archivo: 'tests/a.test.mjs', cita, exige: 'x' }], choques: [], rutas: [{ ruta, seCambia: true, cita }] };
-      return decidir({ accion: 'continuar', listas, textosFoto: new Map(), fotoDir: destino }).accion;
+      return decidir({ accion: 'continuar', listas, textosFoto: new Map() }).accion;
     };
     assert.equal(juzgar(path.join(repo, 'src', 'a.js')), 'continuar');
     assert.equal(juzgar(path.join(repo, 'docs', 'a.md')), 'avisar');
   });
 
   test('una ruta que git ignora no frena; una que sigue, una nueva o una que git no puede mirar, si', (t) => {
-    const { repo, destino, armar } = crearRepo(t, {
+    const { repo, armar } = crearRepo(t, {
       '.gitignore': 'dist/\n*.log\n', 'src/a.js': 'a\n', 'docs/g.md': 'g\n', 'docs/fijo.log': 'x\n', 'dist/viejo.js': 'x\n',
     });
     git(repo, ['add', '-f', 'docs/fijo.log']);
@@ -377,7 +377,7 @@ describe('armarMaterial', () => {
     mock.resetCalls();
     const juzgar = (ruta, extra = {}) => {
       const listas = { revisadas: [], choques: [], rutas: [{ ruta, seCambia: true, cita, ...extra }] };
-      const res = decidir({ accion: 'continuar', listas, textosFoto: new Map([['instruccion.md', cita]]), fotoDir: destino });
+      const res = decidir({ accion: 'continuar', listas, textosFoto: new Map([['instruccion.md', cita]]) });
       const consultas = mock.calls.map(({ arguments: [programa, args, opciones] }) => [programa, args, opciones.shell ?? false]);
       mock.resetCalls();
       return { frena: res.accion === 'avisar', porque: res.sinComprobar[0]?.porque, consultas };
@@ -404,19 +404,54 @@ describe('armarMaterial', () => {
     assert.equal(juzgar('dist/app.js').frena, true);
   });
 
-  test('la ruta de la copia es la del archivo que entro, y un .txt que lista git sigue siendo el', (t) => {
-    const { destino, armar } = crearRepo(t, { 'src/a.js': 'a\n', 'docs/g.md': 'g\n', 'docs/licencia': 'l\n', 'docs/licencia.txt': 'l\n' });
-    const instruccion = 'Cambia src/a.js, docs/g.md y docs/licencia';
-    const { decidir } = armar({ instruccion, permitidos: ['src/a.js', 'docs/licencia'] });
-    const juzgar = (ruta) => {
-      const rutas = [{ ruta: 'docs/g.md', seCambia: false }, { ruta, seCambia: true, cita: instruccion }];
-      const listas = { revisadas: [], choques: [], rutas };
-      return decidir({ accion: 'continuar', listas, textosFoto: new Map([['instruccion.md', instruccion]]), fotoDir: destino })
-        .choques.map(({ archivo }) => archivo);
+  test('una ruta del veredicto se toma tal cual: ni material/ ni .txt se quitan', (t) => {
+    const { armar } = crearRepo(t, { 'src/a.js': 'a\n', 'docs/guia/uno.md': 'g\n', 'docs/lic': 'l\n' });
+    const juzgar = (permitidos, instruccion, rutas) => {
+      const { copia, datos, decidir } = armar({ instruccion, permitidos });
+      borrarCopia(copia);
+      const listas = { revisadas: [], choques: [], rutas: rutas.map((r) => ({ cita: instruccion, ...r })) };
+      const res = decidir({ accion: 'continuar', listas, textosFoto: new Map([['instruccion.md', instruccion]]) });
+      return { fuera: datos.fueraDePermitidos, accion: res.accion, motivo: res.motivo, frena: res.choques.map(({ archivo }) => archivo) };
     };
-    for (const ruta of ['src/a.js.txt', 'material/src/a.js.txt', 'material/src/a.js', 'docs/licencia']) assert.deepEqual(juzgar(ruta), [], ruta);
-    for (const ruta of ['docs/g.md.txt', 'material/docs/g.md.txt']) assert.deepEqual(juzgar(ruta), ['docs/g.md'], ruta);
-    assert.deepEqual(juzgar('docs/licencia.txt'), ['docs/licencia.txt']);
+    const crea = (ruta) => ({ ruta, seCambia: true });
+    // Un archivo nuevo en una carpeta material/ del repositorio, permitido y sin permitir.
+    for (const ruta of ['material/guia.md', 'material/notas.txt']) {
+      assert.deepEqual(juzgar(['material/**'], `Crea el archivo ${ruta}`, [crea(ruta)]).frena, [], ruta);
+      const sinCarpeta = ruta.slice('material/'.length);
+      assert.deepEqual(juzgar([sinCarpeta, 'notas'], `Crea el archivo ${ruta}`, [crea(ruta)]).frena, [ruta], ruta);
+    }
+    // Un .txt nuevo junto a una carpeta o a un archivo que se llaman igual sin el .txt.
+    const instruccion = 'Lee docs/guia/ y docs/lic, y crea docs/guia.txt y docs/lic.txt';
+    const nuevos = ['docs/guia.txt', 'docs/lic.txt'];
+    const leidos = ['docs/guia/', 'docs/lic'].map((ruta) => ({ ruta, seCambia: false }));
+    const bien = juzgar(nuevos, instruccion, [...leidos, ...nuevos.map(crea)]);
+    assert.deepEqual([bien.fuera.toSorted(), bien.accion, bien.frena], [['docs/guia/', 'docs/lic'], 'continuar', []]);
+    const faltan = juzgar(nuevos, instruccion, nuevos.map((ruta) => ({ ruta, seCambia: false })));
+    assert.equal(faltan.motivo, 'falta revisar docs/lic, docs/guia/');
+    // Escrita como la copia no es el archivo que entro.
+    assert.equal(juzgar(['src/**'], 'Mira docs/lic', [{ ruta: 'material/docs/lic.txt', seCambia: false }]).motivo, 'falta revisar docs/lic');
+  });
+
+  test('la carpeta del bloque no entra: ni hace ambiguo un nombre, ni pide rutas, ni trae sus pruebas', (t) => {
+    const archivos = { 'src/ciclo.json': '{}\n', 'plan/b10/nota.md': 'n\n' };
+    for (const nombre of ['ciclo.json', 'supervisor/revision-previa/ciclo.json', 'reporte.md', 'salidas/x.test.mjs']) archivos[`plan/b1/${nombre}`] = 'del bloque\n';
+    const { armar } = crearRepo(t, archivos);
+    const instruccion = 'Mira ciclo.json, plan/b10/nota.md y plan/b1/reporte.md. Crea plan/b1/otro.md';
+    const con = (carpetaBloque) => {
+      const { copia, datos } = armar({ instruccion, comandoPrueba: 'npm test', carpetaBloque });
+      borrarCopia(copia);
+      return [datos.pruebas, datos.otros.toSorted(), datos.fueraDePermitidos.toSorted(), datos.ambiguos.map(({ texto }) => texto), datos.pruebasSinMirar];
+    };
+    assert.deepEqual(con('plan/b1'), [[], ['plan/b10/nota.md', 'src/ciclo.json'], ['plan/b10/nota.md'], [], 0]);
+    // Sin ella dentro del repositorio, todo cuenta.
+    assert.deepEqual(con(null), [
+      ['plan/b1/salidas/x.test.mjs'], ['plan/b1/reporte.md', 'plan/b10/nota.md'],
+      ['plan/b1/otro.md', 'plan/b1/reporte.md', 'plan/b10/nota.md'], ['ciclo.json'], 0,
+    ]);
+    conPlataforma(t, 'win32');
+    assert.deepEqual(con('Plan/B1')[3], []);
+    conPlataforma(t, 'linux');
+    assert.deepEqual(con('Plan/B1')[3], ['ciclo.json']);
   });
 
   test('lo sensible no entra aunque se nombre, y queda en omitidos con su ruta', (t) => {
@@ -460,6 +495,26 @@ describe('armarMaterial', () => {
       'privada/y.js': 'nombre sensible',
     });
     assert.deepEqual(fs.readdirSync(path.join(destino, 'material')), ['real']);
+  });
+
+  test('uno que pasa del tope no se lee, y en una carpeta enlazada dice que es un enlace o sensible', (t) => {
+    const grande = 'x'.repeat(TOPE_ARCHIVO + 1);
+    const { repo, armar } = crearRepo(t, { 'secrets/y.md': grande, 'real/y.md': grande });
+    git(repo, ['add', '-A']);
+    enlazarCarpeta(path.join(repo, 'secrets'), path.join(repo, 'privada'));
+    enlazarCarpeta(path.join(repo, 'real'), path.join(repo, 'dentro'));
+    const sha = git(repo, ['hash-object', '-w', '--stdin'], { input: 'x\n' }).toString().trim();
+    const indice = ['privada/y.md', 'dentro/y.md'].map((ruta) => `100644 ${sha} 0\t${ruta}\n`).join('');
+    git(repo, ['update-index', '--add', '--index-info'], { input: indice });
+    const leer = t.mock.method(fs, 'readFileSync');
+    const { datos } = armar({ instruccion: 'privada/y.md dentro/y.md real/y.md' });
+    assert.deepEqual(leer.mock.calls.filter(({ arguments: [ruta] }) => String(ruta).endsWith('y.md')), []);
+    const porRuta = Object.fromEntries(datos.omitidos.map(({ ruta, motivo, bytes }) => [ruta, [motivo, bytes]]));
+    assert.deepEqual(porRuta, {
+      'privada/y.md': ['nombre sensible', undefined],
+      'dentro/y.md': ['es un enlace o esta en una carpeta enlazada', undefined],
+      'real/y.md': ['pasa de 153600 bytes', 153601],
+    });
   });
 
   test('un archivo que es enlace no entra', (t) => {
@@ -852,7 +907,6 @@ describe('separarListas', () => {
 });
 
 describe('decidirRevisionPrevia', () => {
-  const FOTO = 'C:/bloques/b1/supervisor/revision-previa';
   const PRUEBA_A = 'test("a", () => {\r\n  igual(botones.length,\r\n    4);\r\n});\r\n';
   const TEXTOS = {
     'tests/a.test.mjs': PRUEBA_A,
@@ -874,7 +928,6 @@ describe('decidirRevisionPrevia', () => {
       material: {
         datos: { pruebas: Object.keys(textos).filter((ruta) => ruta.includes('.test.')), fueraDePermitidos: fuera },
         textos: new Map(Object.entries(textos)),
-        existentes: new Set(Object.keys(textos)),
         permitidos: ['src/**'],
         pruebasVerificador: 'tests/verif',
         ignorar: ['informes/**'],
@@ -889,7 +942,6 @@ describe('decidirRevisionPrevia', () => {
         'ciclo.json': '{ "permitidos": ["src/**"] }',
         ...foto,
       })),
-      fotoDir: FOTO,
     });
   }
   const SIGUE = { valido: true, accion: 'continuar', choques: [], sinComprobar: [] };
@@ -931,23 +983,20 @@ describe('decidirRevisionPrevia', () => {
     for (const formas of [
       ['config/menu.json', 'docs/', 'docs/notas.txt'],
       ['config\\menu.json', 'docs', 'docs/notas.txt'],
-      ['material/config/menu.json.txt', './docs/', `${FOTO}/material/docs/notas.txt.txt`],
-      [`${FOTO.replaceAll('/', '\\')}\\material\\config\\menu.json`, ' docs/ ', 'material/docs/notas.txt'],
+      ['./config/menu.json', ' docs/ ', './docs/notas.txt'],
       ['C:/casos/repo/config/menu.json', 'C:\\casos\\repo\\docs\\', 'docs/notas.txt'],
-      ['config/menu.json.txt', 'docs', 'docs/notas.txt'],
     ]) {
       assert.deepEqual(decidir({ fuera, rutas: formas.map(ruta) }), SIGUE, formas.join(' '));
     }
   });
 
-  test('una ruta de revisadas se reconoce como la de la copia, sin confundir una carpeta material/ del repositorio', () => {
+  test('una prueba escrita como la copia no cuenta como revisada, ni se confunde con una de material/', () => {
     const textos = { 'x.test.mjs': PRUEBA_A, 'material/x.test.mjs': TEXTOS['tests/b.test.mjs'] };
     const con = (propia, deMaterial) =>
       decidir({ textos, revisadas: [{ archivo: propia, cita: CITA.a, exige: 'x' }, { archivo: deMaterial, cita: CITA.b, exige: 'x' }] });
     assert.deepEqual(con('x.test.mjs', 'material/x.test.mjs'), SIGUE);
-    assert.deepEqual(con('material/x.test.mjs.txt', 'material/material/x.test.mjs.txt'), SIGUE);
-    const sola = { 'material/x.test.mjs': PRUEBA_A };
-    assert.deepEqual(decidir({ textos: sola, revisadas: [{ archivo: 'material/x.test.mjs.txt', cita: CITA.a, exige: 'x' }] }), SIGUE);
+    assert.equal(con('x.test.mjs', 'material/material/x.test.mjs.txt').motivo, 'falta revisar material/x.test.mjs; la cita no aparece en material/material/x.test.mjs.txt');
+    assert.equal(con('material/x.test.mjs', 'material/x.test.mjs').motivo, 'falta revisar x.test.mjs; la cita no aparece en material/x.test.mjs');
   });
 
   test('una prueba con menos de 12 caracteres se da por revisada con su entrada; con 12 exige la cita', () => {
@@ -965,7 +1014,7 @@ describe('decidirRevisionPrevia', () => {
       ['pide de los criterios', choque({ pide: 'La barra muestra cinco botones' })],
       ['cita de 12', choque({ cita: 'botones.leng' })],
       ['pide de 12', choque({ pide: 'Agrega un qu' })],
-      ['archivo de la copia', choque({ archivo: `${FOTO}/material/tests/a.test.mjs.txt` })],
+      ['archivo con su ruta absoluta', choque({ archivo: 'C:\\casos\\repo\\tests\\a.test.mjs' })],
     ]) {
       assert.deepEqual(
         decidir({ choques: [c], revisadas: [] }),
@@ -985,6 +1034,7 @@ describe('decidirRevisionPrevia', () => {
       ['cita de otro archivo', choque({ cita: CITA.b })],
       ['pide que no esta en el encargo', choque({ pide: CITA.a })],
       ['archivo que no esta en la foto', choque({ archivo: 'tests/z.test.mjs' })],
+      ['archivo escrito como la copia', choque({ archivo: 'material/tests/a.test.mjs.txt' })],
     ]) {
       assert.deepEqual(decidir({ choques: [c] }), { ...SIGUE, sinComprobar: [c] }, nombre);
       assert.deepEqual(decidir({ choques: [c], revisadas: TRES.slice(1) }).sinComprobar, [c], nombre);
@@ -1019,7 +1069,7 @@ describe('decidirRevisionPrevia', () => {
     const inventada = 'esto no lo dice nadie';
     assert.deepEqual(con({ cita: inventada }), { ...SIGUE, sinComprobar: [{ archivo: 'config/menu.json', cita: inventada, porque }] });
     assert.deepEqual(con({ seCambia: false, cita: 'Cambia config/menu.json' }), SIGUE);
-    for (const ruta of ['src/a.js', 'src/', 'src/nuevo/', 'src/notas.txt', 'material/src/a.js.txt', 'C:/casos/repo/src/a.js']) {
+    for (const ruta of ['src/a.js', 'src/', 'src/nuevo/', 'src/notas.txt', 'C:/casos/repo/src/a.js']) {
       assert.deepEqual(decidir({ rutas: [{ ruta, seCambia: true, cita: 'Cambia config/menu.json' }] }), SIGUE, ruta);
     }
   });
@@ -1091,12 +1141,6 @@ describe('decidirRevisionPrevia', () => {
     assert.equal(res.accion, 'avisar');
     assert.deepEqual([res.choques, res.sinComprobar].map((lista) => lista.map(({ archivo }) => archivo)), [['config/menu.json'], ['../fuera.md']]);
     assert.equal(decidir({ accion: 'avisar', rutas: rutas.slice(0, 1) }).accion, 'avisar');
-  });
-
-  test('una ruta sin .txt al final no se recorta', () => {
-    const cita = 'Cambia config/menu.json';
-    const rutas = [{ ruta: 'config/menu', seCambia: false }, { ruta: 'config/menu.ini', seCambia: true, cita }];
-    assert.deepEqual(decidir({ fuera: ['config/menu'], rutas }).choques.map(({ archivo }) => archivo), ['config/menu.ini']);
   });
 
   test('avisar se aplica aunque las listas esten vacias', () => {
