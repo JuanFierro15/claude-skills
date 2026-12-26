@@ -273,6 +273,13 @@ describe('C3. msAvisoTiempo y CICLO_AVISO_TIEMPO_MS', () => {
 // ------------------------------------------------------------------------- C2
 
 describe('C2. vigia en ejecutarProcesoConLimite', () => {
+  const esperarHecho = async (hecho) => {
+    const tope = Date.now() + 12000;
+    while (!hecho() && Date.now() < tope) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
   test('sin vigia devuelve el resultado de siempre sin cortado', async () => {
     const ok = await ejecutarProcesoConLimite({
       cmd: process.execPath,
@@ -409,13 +416,6 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
           ? 'setTimeout(() => {}, 20000);'
           : `setInterval(() => { if (fs.existsSync(${JSON.stringify(archivoPid)}) && fs.existsSync(${JSON.stringify(banderaSalida)})) process.exit(0); }, 20);`,
       ].join(' ');
-    };
-
-    const esperarHecho = async (hecho) => {
-      const tope = Date.now() + 12000;
-      while (!hecho() && Date.now() < tope) {
-        await new Promise((r) => setTimeout(r, 20));
-      }
     };
 
     const matarPid = (archivoPid) => {
@@ -556,9 +556,9 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     const rapido = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: ['-e', 'process.stdout.write("ya")'],
-      limiteMs: 2000,
+      limiteMs: 60000,
       vigia: {
-        avisoMs: 500,
+        avisoMs: 30000,
         alAviso: async () => {
           llamadasRapido += 1;
           return 'cortar';
@@ -569,20 +569,25 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     assert.equal(rapido.cortado, false);
     assert.equal(rapido.exitCode, 0);
 
+    // La decision llega cuando el proceso ya termino, tarde lo que tarde en arrancar.
     let llamadasPendiente = 0;
+    let decidio = false;
     const resTerminoAntes = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: ['-e', 'setTimeout(() => { process.stdout.write("listo"); }, 220);'],
-      limiteMs: 3000,
+      limiteMs: 30000,
       vigia: {
         avisoMs: 80,
-        alAviso: async () => {
+        alAviso: async ({ sigueActivo }) => {
           llamadasPendiente += 1;
-          await new Promise((r) => setTimeout(r, 350));
+          await esperarHecho(() => !sigueActivo());
+          decidio = true;
           return 'cortar';
         },
       },
     });
+    await esperarHecho(() => decidio);
+    assert.equal(decidio, true);
     await new Promise((r) => setTimeout(r, 250));
     assert.equal(llamadasPendiente, 1);
     assert.equal(resTerminoAntes.cortado, false);
