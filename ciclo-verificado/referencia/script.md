@@ -23,6 +23,7 @@ que toca y la parte de `main` que lo usa, no todo:
 | `acp.mjs` | Cliente ACP (JSON-RPC 2.0) y puente de permisos en vivo |
 | `config.mjs` | Lectura y validación de `ciclo.json`, roles, respaldo y permisos de agy |
 | `revision-previa.mjs` | Revisión previa por código: rutas de los motores (importa solo de `motores.mjs`) |
+| `material-previa.mjs` | Material de la revisión previa del supervisor: lo arma, lo borra y decide con las listas del veredicto, sin modelo (`supervisor.mjs` lo recibe de `ciclo.mjs`, no lo importa) |
 | `cupo-nan.mjs` | Cupo de NaN |
 | `presupuesto-gemini.mjs` | Cuota de Gemini, reservas, candado y `--presupuesto` |
 | `auditoria.mjs` | Auditoría de los accesos de OpenCode, Claude Code y agy |
@@ -100,9 +101,10 @@ mira una **foto** de lo que pasa en un bloque y devuelve un veredicto en JSON.
 El script decide qué hacer con el veredicto; el supervisor nunca actúa. El
 ciclo normal lo llama en la revisión previa y en los eventos `tiempo`,
 `negacion`, `veredicto-invalido`, `pregunta` y `permiso` (con `permisosEnVivo: true`)
-si `ciclo.json` trae el campo `supervisor` (`{ modelo, effort, permisosEnVivo }` opcionales, por defecto `"sonnet"`,
-`"medium"` y `false`; `{}` equivale a los de defecto, y ausente o `null` lo
-desactiva). `effort` acepta los mismos valores que un rol de claude (`low`,
+si `ciclo.json` trae el campo `supervisor` (`{ modelo, effort, permisosEnVivo, revisionPrevia }` opcionales, por defecto `"sonnet"`,
+`"medium"`, `false` y `true`; `{}` equivale a los de defecto, y ausente o `null` lo
+desactiva). `"revisionPrevia": false` apaga solo la revisión previa; un valor que
+no es booleano termina en `ERROR` con código 2. `effort` acepta los mismos valores que un rol de claude (`low`,
 `medium`, `high`, `xhigh`, `max`) y `modelo` no puede empezar con `-` (sería
 una opción de `claude`); si no, el bloque termina en `ERROR` con código 2. El
 evento `revision-pr` no lo llama el ciclo: su foto la arma el orquestador
@@ -146,7 +148,9 @@ existía): `foto.json` (con `evento: "revision-previa"`, `turno: null`,
 `llamadas: []` y `detalleEvento` con el prompt del primer turno del
 implementador y el motor y modelo de los dos roles del par elegido), copias
 de `instruccion.md`, `criterios.md` y `ciclo.json`, y `agy-settings.json`
-solo si algún rol del par elegido es `agy` y hay `permisosAgy`. En
+solo si algún rol del par elegido es `agy` y hay `permisosAgy`; además,
+`aclaraciones.md` si el bloque lo tiene, y el material (ver "Material de la
+revisión previa"). En
 `revision-pr` son además obligatorios `ronda-1.md`, `ronda-2.md`,
 `propuesta.md` y `diff.patch`.
 
@@ -241,7 +245,9 @@ timeoutMinutos, env })` valida la foto, arma el prompt con
 El supervisor nunca corre con `vigia`.
 Con `dontAsk`, claude niega toda lectura fuera de su `cwd`: el supervisor solo
 lee la carpeta de la foto (con `auto` podía leer cualquier archivo de la
-máquina). No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
+máquina). Con `material` (solo en `revision-previa`) usa la plantilla y el esquema
+de "Material de la revisión previa", y el resultado trae además `decision`.
+No escribe ni borra nada. Devuelve `{ ok: true, veredicto, consumo, segundos }`
 (`consumo` con la forma de un turno de Claude Code), o `{ ok: false, motivo }`
 (con `consumo` y `segundos` si llegó a lanzar el motor). Cuando llegó a leer la
 salida, los dos casos traen además `sessionId` y `permissionDenials` (el
@@ -306,6 +312,94 @@ nombre se compara entero, sin los blancos de los lados y en minúsculas:
 
 Un prefijo de otro proveedor (`anthropic/`, el de Bedrock) no vale. Un modelo
 que falte se agrega aquí y en el código.
+
+### Material de la revisión previa
+
+Para que la revisión previa vea lo que ya existe, el script agrega a la foto una
+copia de las pruebas y de los archivos que nombra el encargo
+(`lib/material-previa.mjs`, sin modelo). Con ella usa
+`plantillas/revision-previa.md` y `esquemas/revision-previa.json`; los demás
+eventos, `--supervisar` y una foto sin material siguen con
+`plantillas/supervisor.md` y `esquemas/supervisor.json`.
+
+**Qué entra.** Parte de `git ls-files --cached --others --exclude-standard`, sin
+`pruebasVerificador`, la carpeta del bloque ni lo que cubre `ignorar`:
+
+- las pruebas de `comandoPrueba`, por ruta, por carpeta (`.` es el repositorio
+  entero) o por glob. Una ruta absoluta dentro de `repo` vale como la relativa. Si
+  ningún argumento da con una prueba, o el comando es `npm test` sin argumentos,
+  entra la suite entera;
+- los archivos que nombran `instruccion.md` y `criterios.md`, por su ruta o por el
+  final de ella si da con uno solo.
+
+Si no todo cabe, primero va lo que nombra el encargo y después las pruebas de menor
+a mayor. Un archivo entra completo o no entra: queda en `omitidos`, con su motivo,
+si pasa de 150 KB, si no cabe en los 400 KB del total, si es binario, no es UTF-8,
+no está en el disco o no se puede leer, si es un enlace o está en una carpeta
+enlazada, o si su nombre es sensible (`.env*`, `*.env`, `.npmrc`, `.netrc`,
+`.pypirc`, `credentials`, `credentials.json`, `.credentials*`, `id_rsa*` y las
+demás llaves SSH, las extensiones `pem`, `key`, `pfx`, `p12`, `p8`, `jks` y
+`keystore`, y lo que está en `secrets/`, `.ssh/`, `.aws/`, `.credentials/` o
+`.gnupg/`).
+
+**Los archivos.** `material/<ruta>.txt` son las copias, que se borran al volver la
+llamada, también si falló. Se borra solo lo que creó el script, uno por uno y sin
+seguir enlaces: un archivo ajeno se queda y su carpeta sale en el log. Una copia que
+no se pudo leer o borrar es una falla. `material.json` se conserva:
+
+- `suiteEntera`; `pruebas` y `otros`, las rutas que entraron;
+- `archivos`: `{ ruta, bytes, sha256 }` de cada uno;
+- `fueraDePermitidos`: los archivos y carpetas que nombra el encargo, o que se
+  crearían en una carpeta que existe, sin cubrir por `permitidos`;
+- `ambiguos`: `{ texto, candidatas }` de cada nombre que da con varios archivos;
+- `pruebasSinMirar`: cuántas pruebas del repositorio no corre `comandoPrueba`;
+- `omitidos`: `{ ruta, motivo, prueba }`, y `bytes` si se midió.
+
+**El veredicto** trae tres listas más: `revisadas` (`{ archivo, cita, exige }`, una
+por prueba), `rutas` (`{ ruta, seCambia, cita }`, una por cada una de
+`fueraDePermitidos`) y `choques` (`{ archivo, cita, pide, porque }`). Una lista que
+falta cuenta como vacía; una mal formada deja el veredicto no válido. Una cita se
+comprueba si tiene 12 caracteres o más y está en su archivo, sin contar espacios ni
+saltos de línea. El script decide en este orden:
+
+1. `avisar`, diga lo que diga el modelo, si hay un choque comprobado (`cita` en el
+   archivo que nombra y `pide` en la instrucción o los criterios), o una ruta con
+   `seCambia: true`, sin cubrir por `permitidos` y con su cita en el encargo o en
+   un archivo de la foto. No frena la ruta que `permitidos` no controla, porque el
+   control de archivos no la mira: la que queda fuera del repositorio (absoluta, con
+   `~/` o con `..`), la que está en `pruebasVerificador` o en la carpeta del bloque,
+   la que cubre `ignorar` y la que git ignora (`git check-ignore`, que se consulta al
+   final y solo para la que de otro modo frenaría; si falla, la ruta cuenta como
+   controlada).
+2. `avisar` si lo dijo el modelo, aunque falten entradas.
+3. Veredicto no válido si falta una prueba o una ruta, o si una cita de `revisadas`
+   no aparece: es una falla del supervisor, con lo que falta, y el ciclo sigue. A
+   una prueba de menos de 12 caracteres le basta su entrada.
+4. `continuar`.
+
+Lo que el modelo señaló y no se pudo comprobar, o `permitidos` no controla, no
+frena, pero queda en el log y en `sinComprobar` con su motivo. Las rutas del
+veredicto se toman tal cual, relativas al repositorio o absolutas dentro de él; la raíz
+y una carpeta valen igual con barra final o sin ella. La de
+una copia (`material/src/a.js.txt`) no se traduce: se confundiría con un archivo del
+repositorio que se llama así, y ese archivo cuenta como no revisado.
+
+**La caché.** La llamada con material lleva `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, salvo
+que el entorno ya traiga un valor: es una sola y no se retoma, así que la caché de
+una hora, más cara de escribir, no sirve. Los turnos y los demás eventos no la
+llevan.
+
+**Límites conocidos:**
+
+- una ruta con espacios no se reconoce en el texto del encargo; tampoco una
+  absoluta, con paréntesis, `+` o `$`, o escrita entre corchetes (`[src/a.js]`) o
+  guiones bajos (`_src/a.js_`);
+- una carpeta que aún no existe solo se reconoce si el veredicto la escribe con barra
+  final o si `permitidos` o `ignorar` traen `<carpeta>/**`;
+- una prueba se reconoce por su nombre: `.test.`, `.spec.`, `.e2e.`, `test_*.py`,
+  `*_test.py`, `*_test.go` y `*Test.php`;
+- una prueba que `comandoPrueba` no corre no se mira, solo se cuenta, salvo que el
+  encargo la nombre.
 
 ### Vigía del tiempo (`tiempo` al 80 %)
 
@@ -649,10 +743,19 @@ demás motores no cambian.
    - Si `ciclo.json` trae `supervisor` (y la revisión de rutas no escaló),
      arma la foto en `<carpeta del bloque>/supervisor/revision-previa/`
      (vaciándola primero si existía) y llama a `ejecutarSupervisor` una sola
-     vez con el modelo, el effort y el mismo `env` de los turnos:
+     vez con el modelo, el effort y el mismo `env` de los turnos. Antes arma el
+     material, y al volver la llamada borra la copia ("Material de la revisión
+     previa"). Con `"revisionPrevia": false` no hace nada de esto y lo dice en el
+     log:
      - `continuar`: el ciclo sigue.
-     - `avisar`: escala `REVISION_PREVIA` con código de salida 1 y motivo
-       `revision previa: <causa del veredicto>`, sin lanzar ningún turno.
+     - `avisar`, del modelo o del script: escala `REVISION_PREVIA` con código de
+       salida 1, sin lanzar ningún turno. El motivo es `revision previa: `, la causa
+       del veredicto si avisó el modelo, y `<archivo>: <porqué>` de cada choque
+       comprobado.
+     - Si el material no se puede armar (falla git), se anota en `fallas`
+       (`no se pudo armar el material: <error>`) y la revisión previa se hace sin
+       él, con la plantilla y el esquema de siempre. Si la copia no se puede
+       borrar, también se anota y el ciclo sigue.
      - Si la foto no se puede armar (por ejemplo `<carpeta del bloque>/supervisor`
        es un archivo), no se llama al supervisor: se anota en `fallas` (con
        `segundos` 0 y motivo `no se pudo armar la foto: <error>`) y el ciclo
@@ -1128,7 +1231,13 @@ prueba final y los ids de conversación:
   `{ turno, respondio, pregunta, esperaSegundos, cambios }` por pregunta
   (`respondio` es `supervisor`, `orquestador` o `nadie`); y solo si hubo
   decisiones de permisos en vivo, `permisos` con
-  `{ turno, accion, detalle, decision, quien, causa }`. `llamadas`
+  `{ turno, accion, detalle, decision, quien, causa }`. Trae `revisionPrevia: false`
+  si el bloque la apagó, y `sinRevisar` (`{ omitidos, ambiguos }`, como en
+  `material.json`) si algo del material no se pudo mirar. En `revision-previa`, la
+  llamada agrega `accionAplicada` si el script decidió otra cosa que el modelo,
+  `choques` (los comprobados) y `sinComprobar` (los choques y las rutas cuya cita no
+  apareció, y las rutas que `permitidos` no controla), estos dos solo si
+  traen algo; una falla también puede traer `sinComprobar`. `llamadas`
   guarda las llamadas válidas (`evento`, `accion`, `tipoCausa`, `causa`,
   `evidencia`, `segundos`, `consumo`; en `tiempo`, `negacion`, `pregunta`,
   `permiso` y `veredicto-invalido` agrega `turno` como `r<k>-<rol>` y, si difirió de
@@ -1174,6 +1283,7 @@ una carpeta:
 - Las pruebas están en `scripts/ciclo.test.mjs`,
   `scripts/metricas.test.mjs`, `scripts/senales.test.mjs`, `scripts/supervisor.test.mjs`,
   `scripts/supervisor-revision-previa.test.mjs`,
+  `scripts/material-previa.test.mjs`,
   `scripts/supervisor-tiempo.test.mjs`, `scripts/supervisor-eventos.test.mjs`,
   `scripts/preguntas.test.mjs`, `scripts/supervisor-preguntas.test.mjs`,
   `scripts/permisos-vivo.test.mjs`,

@@ -103,6 +103,29 @@ reglas de delegación y de cuotas está en
 - **La foto lleva el prompt del turno:** el script le pasa al agente la ruta
   de `instruccion.md`, no su contenido; sin ese dato, Haiku creyó que la
   tarea iba en el prompt.
+- **La revisión previa ve las pruebas que ya existen** (25-12-2026, issue #101).
+  En los 8 bloques reales con supervisor no halló ninguno de los 5 choques entre
+  la tarea y una prueba vieja: la foto no traía las pruebas. Comparar a secas las
+  rutas del encargo con `permitidos` no servía de freno: marcaba 147 de 182
+  bloques sanos.
+  - **Medida, fijada antes de programar,** con un prototipo sobre encargos reales:
+    8 con choque y 10 sanos, 3 de los choques para ajustar la plantilla y 5
+    reservados. En dos repeticiones halló 16 de 16 choques, frenó 0 de 20 sanos y
+    no dio veredictos inválidos. Sin el material halló 1 de 8.
+  - **Costo:** 0,36 USD y 56 s de mediana por bloque (0,72 USD y 94 s el peor);
+    antes, 0,13 USD y 20 s. Los reservados, con más pruebas, 0,52 USD.
+  - **Caché de 5 minutos:** con la de una hora la mediana era de 0,54 USD, y el
+    86 % era escribir en la caché un material que nadie vuelve a leer.
+  - **Decide el script, no el modelo:** el modelo entrega listas con citas
+    literales y el script las comprueba. Así un `continuar` que no miró una prueba
+    no cuenta como revisión, y una cita inventada no frena un bloque.
+  - **Solo frena lo que el control de archivos mira:** las rutas ignoradas por git o
+    por `ignorar`, las de `pruebasVerificador`, las de la carpeta del bloque y las de
+    fuera del repositorio frenaban bloques sanos en las pruebas del cambio.
+  - **Las rutas del veredicto se toman tal cual** (26-12-2026, revisión del PR #117).
+    Traducir la de una copia (quitar `material/` y `.txt`) confundía archivos del
+    repositorio que se llaman así: frenaba bloques sanos y dejaba pasar otros. No hacía
+    falta: en las 44 respuestas de la medida, las 832 rutas vinieron exactas.
 
 ## Criterios (sección 1)
 

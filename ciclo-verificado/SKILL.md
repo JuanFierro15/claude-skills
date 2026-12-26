@@ -429,7 +429,7 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
 | `ignorar` | no (`[]`) | Globs que los controles de archivos no miran: artefactos que generan las pruebas y que el proyecto no tiene en `.gitignore` (`coverage/**`, `test-results/**`; en Python, `**/__pycache__/**` y `.pytest_cache/**`). El script no ignora nada por su cuenta |
 | `maxCorrecciones` | no (2) | Rondas de corrección antes de escalar |
 | `timeoutMinutos` | no (90) | Límite por turno de agente y para `comandoPrueba` |
-| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno, cada turno al 80 % de su tiempo, una negación de agy y un veredicto inválido, y contesta las preguntas del implementador, con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos). Con `"permisosEnVivo": true`, el turno del implementador `agy` corre por `agy acp` para resolver permisos en vivo (sin cambiar el verificador ni otros motores; detallado en [referencia/agy.md](referencia/agy.md)): antes de la lista del bloque se niega `BypassSandbox` y un `Cwd` fuera del repositorio; lo que la lista no cubre va al supervisor solo si está en una lista fija que muestra nombres, conteos e identificadores o lee archivos nombrados uno por uno, y el resto se niega; una petición fuera de turno no se atiende. La lista fija no cubre lo que la lista global de agy ya deja correr |
+| `supervisor` | no (`null`) | Revisa el bloque antes del primer turno, cada turno al 80 % de su tiempo, una negación de agy y un veredicto inválido, y contesta las preguntas del implementador, con Claude Code en solo lectura (`{ "modelo": "sonnet", "effort": "medium" }` por defecto; `{}` usa los dos). La revisión previa lee las pruebas que ya existen y los archivos que nombra el encargo: frena si la tarea haría fallar una prueba que no se puede ajustar o si obliga a tocar algo fuera de `permitidos`, y si la instrucción contradice los criterios o `ciclo.json`. `"revisionPrevia": false` apaga solo esa revisión. Con `"permisosEnVivo": true`, el turno del implementador `agy` corre por `agy acp` para resolver permisos en vivo (sin cambiar el verificador ni otros motores; detallado en [referencia/agy.md](referencia/agy.md)): antes de la lista del bloque se niega `BypassSandbox` y un `Cwd` fuera del repositorio; lo que la lista no cubre va al supervisor solo si está en una lista fija que muestra nombres, conteos e identificadores o lee archivos nombrados uno por uno, y el resto se niega; una petición fuera de turno no se atiende. La lista fija no cubre lo que la lista global de agy ya deja correr |
 
 Los campos que solo valen con agy (`permisosAgy`, `cuotaMinima`,
 `esperaCuotaMaxMinutos`, `reservaRevision`, `costoEstimadoBloque`) están en
@@ -618,7 +618,9 @@ las líneas `AVISO supervisor:` con `Monitor`):
   - `REVISION_PREVIA`: el supervisor encontró un error de armado del bloque
     antes del primer turno. Leer la causa en el `motivo`, corregir
     `ciclo.json`, `instruccion.md` o la lista de permisos (`permisosAgy`), y
-    relanzar.
+    relanzar. Si el aviso es falso, aclararlo en `instruccion.md` o en
+    `aclaraciones.md` (en la carpeta del bloque; manda sobre la instrucción), o
+    apagar esta revisión en ese bloque con `"revisionPrevia": false`, y relanzar.
   - `SUPERVISOR`: el supervisor canceló el turno. Leer la causa y la evidencia
     en `avisos.md` y en la foto, y decidir si se corrige el bloque y se
     relanza.
