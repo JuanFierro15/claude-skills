@@ -1,66 +1,20 @@
 # Ciclo verificado: bloques con agy
 
-Anexo de [../SKILL.md](../SKILL.md). Gemini no está en el ciclo de Juan: su
-cuota es para revisar PR. El motor `agy` sigue en el script para quien no
-tiene NaN (Miguel) o si Juan lo pide.
+Anexo de [../SKILL.md](../SKILL.md). **Hoy ningún par usa agy, ni el de Juan ni
+el de Miguel:** sus modelos solo revisan PR ([revision-pr.md](revision-pr.md)),
+nunca implementan ni verifican (decisión de Juan). El motor sigue en el script, y
+esto describe cómo funciona por si Juan lo vuelve a pedir.
 
-## El par sin NaN
+## Cómo se escribe un rol con agy
 
-Quien lanza no tiene NaN si no existe `estado/cupo-nan.json` en la skill. Su
-par es agy implementando y Sonnet de Claude Code verificando:
-
-| Bloque | Implementa (agy) | Verifica (Claude Code) | Respaldo, sin presupuesto de Gemini |
-|---|---|---|---|
-| Mecánico | `gemini-4-hydrogen-medium` | Sonnet `medium` | Sonnet `medium` implementa, Opus `medium` verifica |
-| Normal | `gemini-4-hydrogen-high` | Sonnet `high` | Sonnet `high` implementa, Opus `high` verifica |
-| Delicado | `gemini-4-neon-high` | Sonnet `high` | Sonnet `high` implementa, Opus `high` verifica |
-
-- En `ciclo.json`, el implementador va como `{ "motor": "agy",
-  "modelo": "gemini-4-hydrogen-high" }` y el verificador como
-  `{ "motor": "claude", "modelo": "sonnet", "effort": "high" }`.
+- En `ciclo.json`: `{ "motor": "agy", "modelo": "gemini-4-hydrogen-high" }`.
 - Con `respaldo`, el script aplica el presupuesto diario de Gemini, no el
   cupo de NaN.
 - Si el agy de quien lanza no corre en turbo (`always-proceed`), todo bloque
   lleva `permisosAgy`.
-- Un bloque armado con OpenCode por error no se rompe: el script no puede
-  leer el cupo de NaN y corre el bloque entero con el respaldo. Pero gasta
-  solo Claude, y nada de Gemini.
 - El script lanza agy con `--mode accept-edits` y el modelo fijado. Nunca
   `--dangerously-skip-permissions` sin que Juan lo autorice.
-
-### Escalones cuando no converge
-
-| Implementaba | Siguiente par |
-|---|---|
-| Hydrogen `medium` | Hydrogen `high` con Sonnet `high` |
-| Hydrogen `high` | Neon `high` con Sonnet `high` |
-| Neon `high` | Opus `high` implementa y Sonnet `high` verifica, en Claude Code |
-
-Un escalón con agy vuelve a pasar por el presupuesto de Gemini; si no
-alcanza, el script usa el respaldo.
-
-### Revisión del PR sin NaN
-
-El revisor se elige y se lanza con el procedimiento de
-[revision-pr.md](revision-pr.md), que trae el comando y el encargo: de la
-lista Neon `medium`, Carbon `high`, Sonnet `high` y Opus `high` se tacha
-todo modelo que implementó o verificó algún bloque del PR, Sonnet en los
-de contratos o seguridad y el que no tenga cuota, y revisa el primero que
-queda (los dos primeros en un PR de contratos o seguridad). Lo
-que cuenta es el modelo, no la familia (decisión de Juan).
-
-En el par sin NaN eso da:
-
-- Bloques de Hydrogen: revisa Neon; en contratos o seguridad, Neon y Carbon.
-- Algún bloque de Neon: revisa Carbon; en contratos o seguridad, Carbon y
-  Opus (solo Carbon, y la fusión espera a Juan, si Opus implementó o
-  verificó algún bloque).
-- Sin cuota de Gemini: revisa Opus, salvo que haya implementado o
-  verificado algún bloque (respaldo o escalón). Si no queda nadie, o el PR
-  es de contratos o seguridad, espera a que se renueve la cuota de Gemini.
-
-Sin NaN, el revisor de Gemini sale de la reserva que el presupuesto diario
-deja para revisar PR (`reservaRevision`).
+- El modelo que implementó o verificó no revisa el PR.
 
 ## Campos de `ciclo.json` que solo valen con agy
 

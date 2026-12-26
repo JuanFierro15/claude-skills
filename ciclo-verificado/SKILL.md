@@ -22,10 +22,11 @@ Anexos, que se leen solo cuando hacen falta:
   dentro (auditoría, señales, procesos), todos los campos de
   `resultado.json`, la configuración del cupo de NaN y cómo cambiar y probar
   el script.
-- [referencia/agy.md](referencia/agy.md): bloques con agy (el par sin NaN de
-  Miguel), el presupuesto de Gemini y los permisos de agy.
-- [referencia/revision-pr.md](referencia/revision-pr.md): quién revisa el PR,
-  el encargo, el comando, las rondas y cuándo se fusiona.
+- [referencia/agy.md](referencia/agy.md): el motor `agy` del script. Hoy no lo
+  usa ningún par: los modelos de agy solo revisan PR.
+- [referencia/revision-pr.md](referencia/revision-pr.md): el nivel (alto, normal
+  o ligero), quién revisa el PR, el encargo, el comando, las rondas y cuándo se
+  fusiona.
 - [HISTORIAL.md](HISTORIAL.md): de dónde salió cada regla, con fechas y
   mediciones. Se lee al cambiar una regla.
 
@@ -75,9 +76,8 @@ Anexos, que se leen solo cuando hacen falta:
 - Implementa DeepSeek y verifica GLM, aunque DeepSeek sea el más capaz de
   los dos (decisión de Juan): lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en proporción a su
   tamaño. Detrás siguen las pruebas sobre la fusión y la revisión del PR.
-- Gemini no está en el ciclo de Juan: su cuota es para revisar PR (decisión
-  de Juan). El motor `agy` sigue en el script para quien no tiene NaN:
-  [referencia/agy.md](referencia/agy.md).
+- Gemini no está en el ciclo de nadie, tampoco en el de Miguel: su cuota es
+  para revisar PR, y nunca implementa ni verifica bloques (decisión de Juan).
 - **Cupo de NaN:** DeepSeek tiene 1.000 M y GLM 500 M de tokens por periodo,
   con la caché incluida, y se renueva el día 6 de cada mes a las 19:33 UTC.
   Sin límite diario (decisión de Juan). Todo bloque lleva `respaldo` en
@@ -109,8 +109,9 @@ Anexos, que se leen solo cuando hacen falta:
   La regla global no cambia: aplica a lo que Juan pidió (una etapa, o un
   proyecto, y entonces va en el `CLAUDE.md` del proyecto).
 - **Sin NaN** (Miguel, o quien no tenga OpenCode con la key de NaN): no
-  existe `estado/cupo-nan.json` en esta skill. Su par es agy implementando y
-  Sonnet verificando: [referencia/agy.md](referencia/agy.md).
+  existe `estado/cupo-nan.json` en esta skill. Su par es el de la columna
+  "Respaldo": Sonnet implementa y Opus verifica, en Claude Code. En `ciclo.json`
+  va como par principal, sin `respaldo` ni `respaldoVerificador`.
 - **Lo que cuesta un bloque en NaN** es casi todo contexto reenviado (pasos
   × contexto); la salida y el razonamiento no llegan al 1 %. Por eso el `AGENTS.md` de OpenCode
   (`~/.config/opencode/AGENTS.md`) pide mandar las pruebas a un archivo, leer
@@ -129,6 +130,13 @@ Anexos, que se leen solo cuando hacen falta:
 Los criterios son el contrato: el verificador revisa lo que dicen, así que un
 caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
+- **El nivel va primero:** Opus decide si el bloque es alto, normal o ligero
+  ([referencia/revision-pr.md](referencia/revision-pr.md), sección 1) y lo escribe
+  en el plan con el motivo. `criterios.md` empieza con una línea que lo dice. En
+  normal y ligero, copia debajo la regla de "Qué bloquea" de esa sección, para
+  que el verificador sepa qué caso raro es un detalle:
+  `Nivel: normal, porque <motivo>. Si crees que es más alto, dilo en el
+  resumen; si es alto, bloquea también los casos raros.`
 - Uno por ítem, con id al inicio de la línea: `- C1: <qué debe pasar>`. Los
   ids no se repiten. Debajo, con sangría, `Cómo comprobarlo: <prueba, comando o
   revisión>` cuando no sea obvio, y `No debe: <efecto que no puede pasar>`
@@ -332,6 +340,40 @@ Ejemplo, back del login:
 
 Los mismos criterios van en el `PLAN.md` (verificación del bloque) y dentro de
 `instruccion.md`, para que el implementador sepa qué se le va a exigir.
+
+### Atacar el diseño antes de programar
+
+Con el plan y los criterios escritos, y antes de lanzar el bloque, otro modelo
+intenta romperlos. Corregir un plan cuesta minutos; corregirlo después cuesta
+rondas.
+
+| Nivel | Se ataca |
+|---|---|
+| Alto | Siempre. También lo que Opus va a hacer directamente, sin ciclo: el plan son unas líneas con lo que va a cambiar |
+| Normal | Si guarda estado, reconoce un formato de texto, es un control o cambia una regla que sigue un modelo |
+| Ligero | No |
+
+No hace falta en los arreglos baratos de una revisión.
+
+1. **Lo ataca Sonnet `high`, de solo lectura,** con el comando de Sonnet de
+   [referencia/revision-pr.md](referencia/revision-pr.md), sección 4. El encargo
+   le da el plan, los criterios y el código que se va a cambiar, y pregunta:
+   - qué implementación cumple todos los criterios y aun así deja el problema;
+   - qué entrada, orden de pasos o entorno no está nombrado;
+   - qué parte del diseño es una lista de casos y no una propiedad que se pueda
+     comprobar.
+
+   Cada hallazgo trae un caso concreto y el cambio más corto que lo cierra.
+2. **Opus comprueba cada hallazgo** en el código, corrige el plan y los criterios,
+   y anota en `ataque.md`, en la carpeta del bloque, qué entró, qué no y por qué.
+   Si no hay bloque, va en el texto del PR.
+3. **Si la corrección cambió el diseño,** se ataca otra vez solo lo que cambió.
+   Máximo dos pasadas. Si la segunda encuentra algo que obliga a otro diseño, se
+   consulta a Juan.
+
+Atacar el plan no es revisar el código: Sonnet puede después implementar o
+verificar ese bloque. Si Opus cambió su diseño por otro que propuso Sonnet, Sonnet
+no revisa ese PR; corregir el plan por sus hallazgos no cuenta.
 
 `criterios.md` no puede llevar llaves dobles (`{{`): el script lo copia en la
 plantilla del verificador y lo toma por un marcador sin reemplazar (termina en
@@ -550,7 +592,9 @@ Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
 las líneas `AVISO supervisor:` con `Monitor`):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones).
-  Los `detalles` baratos se arreglan en la misma entrega.
+  Los `detalles` baratos se arreglan en la misma entrega. Si el `resumen` sube
+  el nivel a alto, el PR sube también, y un caso raro que haya quedado en
+  `detalles` se arregla antes de seguir.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
     equivocado, corregirlo y relanzar. Si falló una prueba vieja que el
@@ -570,7 +614,7 @@ las líneas `AVISO supervisor:` con `Monitor`):
 
     El escalón siguiente al de NaN ya es de Claude Code, así que no pasa por
     el cupo: en `ciclo.json` va como par principal, sin `respaldo`. Los
-    escalones con agy están en [referencia/agy.md](referencia/agy.md).
+    escalones del par sin NaN son los mismos, desde Sonnet.
   - `REVISION_PREVIA`: el supervisor encontró un error de armado del bloque
     antes del primer turno. Leer la causa en el `motivo`, corregir
     `ciclo.json`, `instruccion.md` o la lista de permisos (`permisosAgy`), y
@@ -671,13 +715,19 @@ lo cubren las pruebas sobre la fusión y el revisor del PR.
   alguien después: la revisión sin ventana, el
   revisor del PR o Juan. Se anota el mismo día en
   `~/.claude/referencias/escapes-del-ciclo.md` (fecha, proyecto, etapa y
-  bloque, quién lo encontró, qué falló, el tipo y la regla que lo cubre) y
+  bloque, quién lo encontró, qué falló, el tipo y la regla que lo cubre; el
+  nivel del bloque va junto a su nombre) y
   en el `REPORTE.md` de la etapa. Sin esa carpeta (Miguel), solo en el
   reporte.
   - Con dos escapes del mismo tipo sin regla, Opus le propone a Juan una
     regla nueva para la sección 1 o para la plantilla del verificador.
   - Si el tipo ya tiene regla y se repite, la regla no funciona: se revisa
     antes de agregar otra.
+- **Rigor:** por cada PR, una línea en el `REPORTE.md` de la etapa, o en el texto
+  del PR si no hay etapa: `Rigor: nivel <n>; ataque <hallazgos que entraron, o
+  no>; rondas del ciclo <n>; rondas de revisión <n>; bloqueantes <n>`. A los 10
+  PR con esa línea, Opus los compara con los 10 anteriores y con los escapes, y le
+  muestra a Juan si los niveles sirven.
 
 ## Límites conocidos
 
