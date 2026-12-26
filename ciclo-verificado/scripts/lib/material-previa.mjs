@@ -24,6 +24,12 @@ const LIMITE_FALTAN = 5;
 
 const PORQUE_SIN_PERMISO = 'la tarea obliga a cambiarlo y permitidos no lo cubre';
 
+// `D:x.txt` es relativa a la carpeta actual de otra unidad.
+const FUERA = /^(?:\/|[a-z]:|(?:~|\.\.)(?:\/|$))/i;
+// Las variables que son lo mismo que `~` o la carpeta temporal: `$HOME`, `${HOME}`,
+// `$env:TEMP` y `%TEMP%`. Otra (`$REPO`) puede apuntar adentro.
+const FUERA_POR_VARIABLE = /^(?:\$\{?(?:env:)?|%)(?:HOME|USERPROFILE|TMPDIR|TMP|TEMP|APPDATA|LOCALAPPDATA)[}%]?(?:\/|$)/i;
+
 const ES_ENLACE = 'es un enlace o esta en una carpeta enlazada';
 
 const NOMBRE_DE_PRUEBA = /(?:\.(?:spec|test|e2e)\.[cm]?[jt]sx?|(?:^|\/)test_[^/]+\.py|_test\.(?:py|go))$/i;
@@ -82,7 +88,7 @@ export function leerRuta(texto, { bases = [], globs = [], enDisco = () => undefi
   const normal = path.posix.normalize(barras);
   const relativa = bases.map((base) => relativaA(base, normal)).find((r) => r !== null) ?? normal;
   const clave = sinFinal(relativa, '/') || '/';
-  const fuera = /^(?:\/|(?:[a-z]:|~|\.\.)(?:\/|$))/i.test(clave);
+  const fuera = FUERA.test(clave) || FUERA_POR_VARIABLE.test(clave);
   const escrita = /\/\.{0,2}$/.test(barras) || globs.some((glob) => normalizarRuta(glob) === `${clave}/**`);
   return { clave, carpeta: (fuera ? undefined : enDisco(clave)) ?? escrita, fuera };
 }

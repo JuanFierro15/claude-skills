@@ -383,7 +383,9 @@ encargo y las del veredicto las lee la misma función (`leerRuta`): `docs//x.md`
 `./docs/x.md` y la absoluta son la misma ruta, y la raíz y una carpeta valen igual con
 barra final o sin ella. La de una copia (`material/src/a.js.txt`) no se traduce: se
 confundiría con un archivo del repositorio que se llama así, y ese archivo cuenta como
-no revisado.
+no revisado. Quedan fuera del repositorio las absolutas de otra carpeta, `..`, `~`, las
+de una unidad (`D:x.txt`) y las que empiezan por la variable de la carpeta personal o
+temporal (`$HOME`, `$env:TEMP`, `%TEMP%`).
 
 **La caché.** La llamada con material lleva `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, salvo
 que el entorno ya traiga un valor: es una sola y no se retoma, así que la caché de

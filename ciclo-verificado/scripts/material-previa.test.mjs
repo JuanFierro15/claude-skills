@@ -481,7 +481,7 @@ describe('armarMaterial', () => {
       assert.equal(responder(decidir, 'otra/x.md').motivo, `falta revisar ${pedida}`, texto);
     }
     // Estas no piden nada: la raiz, lo de fuera y lo que no parece una ruta.
-    for (const texto of ['docs/..', 'docs/../', './', '.', '..', '../', '../docs/guia.md', '~', '~/', 'D:', 'C:/', '/', '//', '...']) {
+    for (const texto of ['docs/..', 'docs/../', './', '.', '..', '../', '../docs/guia.md', '~', '~/', 'D:', 'D:notas.txt', 'C:temp/x.txt', '$HOME/x.md', '%TEMP%\\x.md', 'C:/', '/', '//', '...']) {
       const { copia, datos } = armar({ instruccion: `Mira ${texto} y sigue` });
       borrarCopia(copia);
       assert.deepEqual([datos.fueraDePermitidos, datos.otros], [[], []], texto);
@@ -1195,7 +1195,7 @@ describe('decidirRevisionPrevia', () => {
     assert.deepEqual([con('docs', ['src/**']), con('docs/', ['src/**'])], [['docs'], ['docs/']]);
     assert.deepEqual([con('docs/.', ['src/**']), con('docs/x/..', ['src/**'])], [['docs/'], ['docs/']]);
     // Dentro del repositorio, aunque empiecen como las de fuera; y una vacia no deja pasar nada.
-    for (const ruta of ['~temp/x.md', '..docs/x']) assert.deepEqual(con(ruta, ['src/**']), [ruta]);
+    for (const ruta of ['~temp/x.md', '..docs/x', '$lib/x.js', '$HOMERO/x.md', '%TEMPLO%/x.md', 'docs/$HOME/x.md']) assert.deepEqual(con(ruta, ['src/**']), [ruta]);
     assert.deepEqual([con('', ['src/**']), con(' ', ['src/**'])], [['.'], [' ']]);
     assert.equal(decidir({ fuera: ['docs/g.md'], rutas: ['', ' '].map((ruta) => ({ ruta, seCambia: false })) }).motivo, 'falta revisar docs/g.md');
     assert.deepEqual([con('informes', []), con('informes/', [])], [[], []]);
@@ -1207,7 +1207,8 @@ describe('decidirRevisionPrevia', () => {
     const cita = 'Cambia config/menu.json';
     const miradas = [];
     const enDisco = (ruta) => { miradas.push(ruta); return true; };
-    const fuera = ['/', '/tmp', '/tmp/', 'C:/', 'D:\\otra', '~/', '~/x', '..', '../', '../hermano', 'src/../../hermano/', 'C:/casos/otro'];
+    const fuera = ['/', '/tmp', '/tmp/', 'C:/', 'D:\\otra', '~/', '~/x', '..', '../', '../hermano', 'src/../../hermano/', 'C:/casos/otro',
+      'D:notas.txt', 'C:temp/x.txt', '\\\\servidor\\recurso', '//servidor/x', '/c/casos/x', '$HOME', '$HOME/x', '${HOME}/x', '$env:TEMP\\x', '%TEMP%\\x', '%LocalAppData%/x', '$TMPDIR/x'];
     const con = (rutas) => decidir({ rutas: rutas.map((ruta) => ({ ruta, seCambia: true, cita })), enDisco, revisadas: [] });
     const { choques, sinComprobar } = con(fuera);
     assert.deepEqual([choques, sinComprobar.length, miradas], [[], fuera.length, []]);
@@ -1225,6 +1226,9 @@ describe('decidirRevisionPrevia', () => {
       ['/tmp/informe.md', '/tmp/informe.md', 'queda fuera del repositorio'],
       ['~/informe.md', '~/informe.md', 'queda fuera del repositorio'],
       ['../fuera.md', '../fuera.md', 'queda fuera del repositorio'],
+      ['D:notas.txt', 'D:notas.txt', 'queda fuera del repositorio'],
+      ['c:temp\\x.txt', 'c:temp/x.txt', 'queda fuera del repositorio'],
+      ['%TEMP%\\x.txt', '%TEMP%/x.txt', 'queda fuera del repositorio'],
       ['..', '..', 'queda fuera del repositorio'],
       ['src/../../fuera.md', '../fuera.md', 'queda fuera del repositorio'],
       ['C:/casos/repo/../fuera.md', 'C:/casos/fuera.md', 'queda fuera del repositorio'],
