@@ -13872,7 +13872,7 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
     });
   });
 
-  test('B3.2 bloqueante 3 caso B: dos instancias del PID 500 no se funden y no se cierra el hijo ajeno, con etimes se cierran los dos', async () => {
+  test('B3.2 bloqueante 3 caso B: dos instancias del PID 500 no se funden y no se cierra el hijo ajeno, con etimes si', async () => {
     // Raiz 100 (padre de A), desdeMs = 10_000 y hastaMs = 20_000. A (pid 500, ppid 100)
     // nace en 10_100, se ve en la pasada 1 (vistoMs 10_495) y muere en 10_550. A_ajeno
     // (pid 500, ppid 999) nace en 10_700 y crea H_ajeno (pid 600, ppid 500) en 12_000.
@@ -13899,16 +13899,12 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
       const datos = { raizPid: 100, desdeMs: 10_000, hastaMs: 20_000 };
       assert.deepEqual(elegirJuan({ vistos: conVistoMs(res.pasadas[0], 10_495), finales: res.final, ...datos }), []);
 
-      // Limite del modo etimes: A y A_ajeno reciben inicioMs = 10_500 (A en ahora = 10_500
-      // con etimes 0 y A_ajeno en ahora = 16_500 con etimes 6), asi que son la misma
-      // instancia: queda el ppid 100 de A, el primero, y su vistoMs sube a +Infinity. Solo
-      // pasa sin /proc y si el PID se repite con la misma hora al milisegundo.
+      // Antes: A y A_ajeno recibian inicioMs = 10_500 (A en ahora = 10_500 con etimes 0 y
+      // A_ajeno en ahora = 16_500 con etimes 6), asi que eran la misma instancia: se
+      // quedaba el ppid 100 de A y su vistoMs subia a +Infinity.
       const vistosEtimes = [procesoEtimes(500, 100, 10_500, 10_495)];
       const finalesEtimes = [procesoEtimes(500, 999, 10_500, 16_500), procesoEtimes(600, 500, 16_500 - 4000, 16_500)];
-      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), [
-        [500, 'descendiente'],
-        [600, 'descendiente'],
-      ]);
+      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), [[600, 'descendiente']]);
     });
   });
 

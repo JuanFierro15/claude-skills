@@ -44,10 +44,11 @@ describe('Observador de Unix: que procesos se eligen', () => {
     );
   const raiz = (inicioMs, extra) => proc(RAIZ, process.pid, inicioMs, extra);
   const init = proc(1, 0, 0);
+  const EXACTO = { inicioExacto: true };
 
   test('un hijo de la raiz que al final cuelga del PID 1 sale como descendiente, con los datos de la foto final', () => {
     const vistos = [raiz(1000), proc(600, RAIZ, 2000)];
-    const finales = [init, proc(600, 1, 2000, { vistoMs: 7000, huerfano: false })];
+    const finales = [init, proc(600, 1, 2000, { vistoMs: 7000, huerfano: false, ...EXACTO })];
     assert.deepEqual(elegir(vistos, finales), [[600, 'descendiente']]);
     const [elegido] = elegirProcesosACerrar({
       vistos,
@@ -62,19 +63,35 @@ describe('Observador de Unix: que procesos se eligen', () => {
 
   test('sale tambien si el padre intermedio ya murio, y con dos cambios de ppid cuenta el primero', () => {
     const vistos = [raiz(1000), proc(600, RAIZ, 2000), proc(700, 600, 3000), proc(700, 44, 3000, { vistoMs: 6000 })];
-    assert.deepEqual(elegir(vistos, [init, proc(700, 1, 3000)]), [[700, 'descendiente']]);
+    assert.deepEqual(elegir(vistos, [init, proc(700, 1, 3000, EXACTO)]), [[700, 'descendiente']]);
+  });
+
+  test('sin la hora exacta decide el padre de la foto final', () => {
+    const vistos = [raiz(1000), proc(600, RAIZ, 2000), proc(700, 600, 3000)];
+    for (const extra of [{}, { inicioExacto: false }, { inicioExacto: 'true' }, { inicioExacto: 1 }]) {
+      const cambiados = [init, proc(600, 1, 2000, extra), proc(700, 1, 3000, extra)];
+      assert.deepEqual(elegir(vistos, cambiados), [], JSON.stringify(extra));
+      const iguales = [init, proc(600, RAIZ, 2000, extra), proc(700, 600, 3000, extra)];
+      assert.deepEqual(elegir(vistos, iguales), [[600, 'descendiente'], [700, 'descendiente']], JSON.stringify(extra));
+    }
+  });
+
+  test('el dato sale de la foto final, aunque el proceso este en vistos con otro valor', () => {
+    const visto = (extra) => [raiz(1000), proc(600, RAIZ, 2000, extra)];
+    assert.deepEqual(elegir(visto(EXACTO), [init, proc(600, 1, 2000)]), []);
+    assert.deepEqual(elegir(visto({ inicioExacto: false }), [init, proc(600, 1, 2000, EXACTO)]), [[600, 'descendiente']]);
   });
 
   test('no se enlaza si a ese padre se le vio por ultima vez antes de que el proceso naciera', () => {
     const conVisto = (vistoMs) => [raiz(1000), proc(600, RAIZ, 2000, { vistoMs }), proc(700, 600, 3000)];
-    assert.deepEqual(elegir(conVisto(2999), [init, proc(700, 1, 3000)]), []);
-    assert.deepEqual(elegir(conVisto(3000), [init, proc(700, 1, 3000)]), [[700, 'descendiente']]);
+    assert.deepEqual(elegir(conVisto(2999), [init, proc(700, 1, 3000, EXACTO)]), []);
+    assert.deepEqual(elegir(conVisto(3000), [init, proc(700, 1, 3000, EXACTO)]), [[700, 'descendiente']]);
   });
 
   test('la primera aparicion de otro proceso con el mismo PID no cuenta', () => {
     const vistos = [raiz(1000), proc(600, RAIZ, 2000)];
-    assert.deepEqual(elegir(vistos, [init, proc(600, 1, 2001)]), []);
-    assert.deepEqual(elegir(vistos, [init, proc(600, 1, 1999)]), []);
+    assert.deepEqual(elegir(vistos, [init, proc(600, 1, 2001, EXACTO)]), []);
+    assert.deepEqual(elegir(vistos, [init, proc(600, 1, 1999, EXACTO)]), []);
   });
 
   const NAVEGADOR = { nombre: 'chrome', comando: '/opt/chrome --headless=new' };
@@ -140,6 +157,16 @@ describe('Observador de Unix: que procesos se eligen', () => {
       const lista = leer(extra);
       assert.deepEqual(lista.map((p) => p.pid), [600, 601]);
       assert.equal('huerfano' in lista[0], false, JSON.stringify(extra));
+    }
+  });
+
+  test('parsearListaProcesos conserva inicioExacto solo si es true', () => {
+    const leer = (extra) => parsearListaProcesos(JSON.stringify([proc(600, 1, 2000, extra), proc(601, 1, 2000)]));
+    assert.deepEqual(leer(EXACTO).map((p) => p.inicioExacto), [true, undefined]);
+    for (const inicioExacto of [undefined, false, 'true', null, 1, {}]) {
+      const lista = leer({ inicioExacto });
+      assert.deepEqual(lista.map((p) => p.pid), [600, 601]);
+      assert.equal('inicioExacto' in lista[0], false, JSON.stringify(inicioExacto));
     }
   });
 });
@@ -250,6 +277,23 @@ describe('Observador de Unix: el campo huerfano', () => {
     for (const pasada of observador.pasadas()) {
       assert.equal(pasada.length, casos.length + 1);
       for (const p of pasada) assert.equal('huerfano' in p, false);
+    }
+  });
+
+  test('inicioExacto dice si la hora salio de /proc, y solo va en la foto final', async (t) => {
+    for (const exacto of [true, false]) {
+      const entorno = crearEntorno(t, { ahoraMs: 2_000_000_000_000 });
+      if (exacto) fs.writeFileSync(path.join(entorno.procRaiz, 'uptime'), '1000.00 0\n');
+      const pid = 9_100_001;
+      fs.mkdirSync(path.join(entorno.procRaiz, String(pid)));
+      fs.writeFileSync(path.join(entorno.procRaiz, String(pid), 'stat'), `${pid} (node) S 1 ${'0 '.repeat(17)}1500 0 0\n`);
+      entorno.salidaPs([`${pid} 1 5 node node a.js`]);
+      const observador = lanzarObservador(t, entorno);
+      await observador.esperarPasada();
+      assert.deepEqual((await observador.terminar()).map((p) => p.inicioExacto), [exacto]);
+      for (const pasada of observador.pasadas()) {
+        assert.deepEqual(pasada.map((p) => 'inicioExacto' in p), [false]);
+      }
     }
   });
 
@@ -547,7 +591,7 @@ describe('Observador de Unix: Linux de verdad', { skip: process.platform !== 'li
     });
     assert.equal(pids.length, 2);
     for (const pid of pids) assert.equal(final.find((p) => p.pid === pid)?.huerfano, true, `PID ${pid}`);
-    for (const p of final) assert.equal(typeof p.huerfano, 'boolean');
+    for (const p of final) assert.deepEqual([typeof p.huerfano, p.inicioExacto], ['boolean', true]);
   });
 
   test('sin la marca, o con ella y el padre vivo, sale con huerfano: false', async (t) => {

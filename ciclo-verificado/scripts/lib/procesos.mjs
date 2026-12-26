@@ -81,6 +81,7 @@ export function parsearListaProcesos(salida) {
       inicioMs: proceso.inicioMs,
       vistoMs: vistoMsValido(proceso.vistoMs),
       ...(typeof proceso.huerfano === 'boolean' ? { huerfano: proceso.huerfano } : {}),
+      ...(proceso.inicioExacto === true ? { inicioExacto: true } : {}),
     });
   }
   return procesos;
@@ -194,8 +195,13 @@ function pidAncestros(mapa) {
 
 function esDescendienteDe(proceso, raizPid, mapa, desdeMs, hastaMs) {
   if (proceso.pid === raizPid) return false;
-  // Su primera aparicion, con el padre que tenia antes de quedar huerfano.
-  let actual = mapa.get(proceso.pid).find((p) => p.inicioMs === proceso.inicioMs);
+  // Con la hora exacta, su primera aparicion, con el padre que tenia antes de quedar
+  // huerfano. Sin ella, dos procesos con el mismo PID pueden traer la misma hora, y se
+  // queda el padre de la foto final: dejar un proceso vivo es el lado seguro.
+  let actual = proceso;
+  if (proceso.inicioExacto === true) {
+    actual = mapa.get(proceso.pid).find((p) => p.inicioMs === proceso.inicioMs);
+  }
   const visitados = new Set([`${proceso.pid}:${proceso.inicioMs}`]);
   for (let vueltas = 0; vueltas < 1000; vueltas += 1) {
     if (actual.ppid === raizPid) {
@@ -701,7 +707,7 @@ function resolverRecolector() {
   if (prueba) {
     pid = prueba.recolector;
   } else {
-    const guion = 'p=$1; i=0; while [ "$i" -lt 200 ]; do read -r _ _ _ q _ < /proc/$$/stat; [ "$q" != "$p" ] && echo "$q" && exit; i=$((i+1)); sleep 0.01; done';
+    const guion = 'p=$1; while read -r _ _ _ q _ < /proc/$$/stat && [ "$q" = "$p" ]; do sleep 0.01; done; echo "$q"';
     try {
       const opciones = { encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] };
       pid = Number(execFileSync('sh', ['-c', 'sh -c "$1" x $$ & exit 0', 'x', guion], opciones));
@@ -747,7 +753,7 @@ function lista(esFinal) {
       comando: m[5],
       inicioMs,
       vistoMs,
-      ...(esFinal ? { huerfano: ppid === recolector && tieneMarca(m[1]) } : {}),
+      ...(esFinal ? { huerfano: ppid === recolector && tieneMarca(m[1]), inicioExacto: reloj !== null } : {}),
     });
   }
   return procesos;
