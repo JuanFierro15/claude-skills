@@ -15,8 +15,8 @@ const vivo = (pid) => {
   }
 };
 
-// `nombre|linea de comando` del proceso, o '' si ya no existe. En Unix, `args`
-// va sola y con -ww: si no, `ps` la recorta.
+// `nombre|linea de comando` del proceso (en Unix, sin el nombre: `|linea`), o '' si
+// ya no existe. `args` va sola y con -ww: si no, `ps` la recorta.
 const describir = (pid) => {
   if (process.platform === 'win32') {
     const consulta = `Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop | ForEach-Object { $_.Name + '|' + $_.CommandLine }`;
@@ -34,16 +34,20 @@ const describir = (pid) => {
   }
 };
 
+// Si no se pudo leer la linea de comando: el proceso puede ser el de la prueba,
+// naciendo o muriendo. Windows la deja vacia; `ps` pone el nombre entre corchetes
+// (Linux) o parentesis (macOS). Uno `<defunct>` ya murio, asi que no cuenta.
+const sinComando = (proceso) => proceso === '' || /^(node(\.exe)?\||\|(\[[^\]]+\]|\([^)]+\)))$/i.test(proceso);
+
 // Que el PID responda no basta: Windows lo puede dar a otro proceso en menos de
 // 600 ms. Devuelve el comando si es el de la prueba (lleva la marca), o null si
 // murio o el PID ya es de otro. Si no se puede saber, falla.
-const sigueVivo = async (pid, marca) => {
+const sigueVivo = async (pid, marca, leer = describir) => {
   for (let intento = 0; intento < 20; intento += 1) {
     if (!vivo(pid)) return null;
-    const proceso = describir(pid);
+    const proceso = leer(pid);
     if (proceso.includes(marca)) return proceso;
-    // Un node sin linea de comando esta naciendo o muriendo: puede ser el de la prueba.
-    if (proceso !== '' && !/^node(\.exe)?\|$/i.test(proceso)) return null;
+    if (!sinComando(proceso)) return null;
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`el PID ${pid} responde y no se pudo saber de quien es`);
@@ -83,4 +87,39 @@ test('C4: al vencer el limite se cierra el arbol: timedOut true y proceso e hijo
   assert.equal(raiz, null, `el proceso del limite sigue vivo: ${res.pid} ${raiz}`);
   const hijo = await sigueVivo(pidHijo, marca);
   assert.equal(hijo, null, `el hijo sigue vivo: ${pidHijo} ${hijo}`);
+});
+
+// Lee de a una las respuestas dadas, en vez de preguntarle al sistema.
+const lector = (...respuestas) => () => respuestas.shift();
+
+for (const [caso, sinLinea] of [
+  ['nada', ''],
+  ['Windows', 'node.exe|'],
+  ['Linux', '|[node]'],
+  ['Linux, con el nombre del hilo', '|[MainThread]'],
+  ['macOS', '|(node)'],
+]) {
+  test(`sigueVivo vuelve a leer si no hay linea de comando (${caso})`, async () => {
+    const suyo = '|node -e x marca-1';
+    assert.equal(await sigueVivo(process.pid, 'marca-1', lector(sinLinea, suyo)), suyo);
+  });
+}
+
+for (const ajeno of [
+  'otro.exe|',
+  'node.exe|node otro.js',
+  '|node otro.js',
+  '|[node] <defunct>',
+  '|[node] otro',
+  '|(node) otro',
+  '|sh -c [node]',
+  '|sh -c (node)',
+]) {
+  test(`sigueVivo da por ajeno o muerto a "${ajeno}"`, async () => {
+    assert.equal(await sigueVivo(process.pid, 'marca-1', lector(ajeno)), null);
+  });
+}
+
+test('sigueVivo falla si nunca puede leer la linea de comando', async () => {
+  await assert.rejects(sigueVivo(process.pid, 'marca-1', () => '|[node]'), /no se pudo saber de quien es/);
 });
