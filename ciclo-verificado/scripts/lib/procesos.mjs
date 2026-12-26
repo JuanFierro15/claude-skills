@@ -21,6 +21,9 @@ const NOMBRES_NAVEGADOR_HEADLESS = new Set(['chrome', 'msedge', 'chromium', 'hea
 // guiones porque `dash` descarta los nombres no validos.
 const MARCA_CICLO = `CICLO_MARCA_${randomUUID().replaceAll('-', '')}`;
 
+// Guion de `sh` que espera a que termine su padre, el PID `$1`, y escribe el nuevo.
+export const GUION_RECOLECTOR = 'p=$1; while read -r _ _ _ q _ < /proc/$$/stat && [ "$q" = "$p" ]; do sleep 0.01; done; echo "$q"';
+
 let contadorObservadores = 0;
 
 /**
@@ -707,7 +710,7 @@ function resolverRecolector() {
   if (prueba) {
     pid = prueba.recolector;
   } else {
-    const guion = 'p=$1; while read -r _ _ _ q _ < /proc/$$/stat && [ "$q" = "$p" ]; do sleep 0.01; done; echo "$q"';
+    const guion = ${JSON.stringify(GUION_RECOLECTOR)};
     try {
       const opciones = { encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] };
       pid = Number(execFileSync('sh', ['-c', 'sh -c "$1" x $$ & exit 0', 'x', guion], opciones));
@@ -719,6 +722,7 @@ function resolverRecolector() {
 }
 const recolector = resolverRecolector();
 function tieneMarca(pid) {
+  if (!marca) return false;
   try {
     return fs.readFileSync(procRaiz + '/' + pid + '/environ', 'utf8').split('\0').includes(marca + '=1');
   } catch {

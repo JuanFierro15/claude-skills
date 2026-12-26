@@ -10,6 +10,7 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  GUION_RECOLECTOR,
   ejecutarProcesoConLimite,
   elegirProcesosACerrar,
   iniciarObservadorProcesos,
@@ -195,8 +196,8 @@ function crearEntorno(t, config = {}) {
 }
 
 // Lanza el script del observador. `terminar` pide la foto final y espera a que salga.
-function lanzarObservador(t, entorno, { env = {}, previos = [] } = {}) {
-  const hijo = spawn(process.execPath, [...previos, '-e', scriptObservadorUnix(), entorno.disparo, '100', MARCA], {
+function lanzarObservador(t, entorno, { env = {}, previos = [], marca = [MARCA] } = {}) {
+  const hijo = spawn(process.execPath, [...previos, '-e', scriptObservadorUnix(), entorno.disparo, '100', ...marca], {
     env: { ...process.env, CICLO_OBSERVADOR_UNIX_PRUEBA: entorno.config, ...env },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -277,6 +278,15 @@ describe('Observador de Unix: el campo huerfano', () => {
     for (const pasada of observador.pasadas()) {
       assert.equal(pasada.length, casos.length + 1);
       for (const p of pasada) assert.equal('huerfano' in p, false);
+    }
+  });
+
+  test('sin marca, o con una vacia, es siempre false', async (t) => {
+    for (const marca of [[], ['']]) {
+      const entorno = crearEntorno(t, { recolector: 1 });
+      entorno.environ(9_100_001, 'undefined=1\0=1\0');
+      entorno.salidaPs(['9100001 1 5 node node a.js']);
+      assert.deepEqual((await fotoFinal(t, entorno, { marca })).map((p) => p.huerfano), [false]);
     }
   });
 
@@ -616,9 +626,8 @@ describe('Observador de Unix: Linux de verdad', { skip: process.platform !== 'li
   });
 
   test('el recolector no se confunde con un padre que tarda en terminar', () => {
-    const [, guion] = /const guion = '(.*)';/.exec(scriptObservadorUnix());
     const recolector = (final) =>
-      execFileSync('sh', ['-c', `echo $$; sh -c "$1" x $$ & ${final}`, 'x', guion], { encoding: 'utf8' }).trim().split('\n');
+      execFileSync('sh', ['-c', `echo $$; sh -c "$1" x $$ & ${final}`, 'x', GUION_RECOLECTOR], { encoding: 'utf8' }).trim().split('\n');
     const [, esperado] = recolector('exit 0');
     const [padre, pid] = recolector('sleep 0.3');
     assert.match(pid, /^[1-9]\d*$/);
