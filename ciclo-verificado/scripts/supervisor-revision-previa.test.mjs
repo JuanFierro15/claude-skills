@@ -1288,6 +1288,7 @@ describe('ejecutarSupervisor y las listas', () => {
       ignorar: [],
       bases: [],
       ignoradaPorGit: () => false,
+      esCarpeta: () => undefined,
     };
     const material = { decidir: (juicio) => decidirRevisionPrevia({ ...juicio, material: vacio }) };
 

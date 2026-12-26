@@ -432,6 +432,26 @@ describe('armarMaterial', () => {
     assert.equal(juzgar(['src/**'], 'Mira docs/lic', [{ ruta: 'material/docs/lic.txt', seCambia: false }]).motivo, 'falta revisar docs/lic');
   });
 
+  test('si una ruta del veredicto existe, el disco dice si es una carpeta', (t) => {
+    const cita = 'Cambia lo que haga falta';
+    const { repo, armar } = crearRepo(t, { 'apps/web/a.js': 'a\n', 'apps/b.js': 'b\n' });
+    const juzgar = (permitidos, ruta) => {
+      const { copia, decidir } = armar({ permitidos });
+      borrarCopia(copia);
+      const listas = { revisadas: [], choques: [], rutas: [{ ruta, seCambia: true, cita }] };
+      return decidir({ accion: 'continuar', listas, textosFoto: new Map([['instruccion.md', cita]]) }).choques.map(({ archivo }) => archivo);
+    };
+    // `apps/*/**` cubre las carpetas de apps/, no un archivo suelto en ella.
+    for (const base of ['', './', `${repo}/`]) {
+      for (const fin of ['', '/']) {
+        assert.deepEqual(juzgar(['apps/*/**'], `${base}apps/web${fin}`), [], base + fin);
+        assert.deepEqual(juzgar(['apps/*/**'], `${base}apps/b.js${fin}`), ['apps/b.js'], base + fin);
+        assert.deepEqual(juzgar(['apps/b.js'], `${base}apps/b.js${fin}`), [], base + fin);
+      }
+    }
+    assert.deepEqual(juzgar(['apps/*/**'], 'apps/\0'), ['apps/\0']);
+  });
+
   test('la carpeta del bloque no entra: ni hace ambiguo un nombre, ni pide rutas, ni trae sus pruebas', (t) => {
     const archivos = { 'src/ciclo.json': '{}\n', 'plan/b10/nota.md': 'n\n' };
     for (const nombre of ['ciclo.json', 'supervisor/revision-previa/ciclo.json', 'reporte.md', 'salidas/x.test.mjs']) archivos[`plan/b1/${nombre}`] = 'del bloque\n';
@@ -934,6 +954,7 @@ describe('decidirRevisionPrevia', () => {
         carpetaBloque: 'plan/b1',
         bases: ['C:/casos/repo'],
         ignoradaPorGit: () => false,
+        esCarpeta: () => undefined,
         ...extra,
       },
       textosFoto: new Map(Object.entries({
@@ -1072,6 +1093,31 @@ describe('decidirRevisionPrevia', () => {
     for (const ruta of ['src/a.js', 'src/', 'src/nuevo/', 'src/notas.txt', 'C:/casos/repo/src/a.js']) {
       assert.deepEqual(decidir({ rutas: [{ ruta, seCambia: true, cita: 'Cambia config/menu.json' }] }), SIGUE, ruta);
     }
+  });
+
+  test('la raiz y una carpeta deciden igual, se escriban como se escriban', () => {
+    const cita = 'Cambia config/menu.json';
+    const con = (ruta, permitidos, extra = {}) => {
+      const { choques } = decidir({ rutas: [{ ruta, seCambia: true, cita }], extra: { permitidos, ...extra } });
+      return choques.map(({ archivo }) => archivo);
+    };
+    const absolutas = (final) => ['C:/casos/repo', 'c:/casos/repo', 'C:\\casos\\repo', 'C:/casos//repo'].flatMap((base) =>
+      ['', '/', '\\', '//', '/.'].map((fin) => `${base}${final}${fin}`));
+    for (const ruta of ['.', './', '.\\', './/', 'src/..', 'src/../', ' ./ ', ...absolutas('')]) {
+      assert.deepEqual([con(ruta, ['**']), con(ruta, ['src/**'])], [[], ['.']], ruta);
+    }
+    for (const ruta of ['src', 'src/', 'src\\', 'src//', './src', './src/', '.\\src\\', 'src/.', 'src/x/..', ...absolutas('/src'), ...absolutas('\\src')]) {
+      assert.deepEqual([con(ruta, ['**']), con(ruta, ['src/**']), con(ruta, ['./src/**'])], [[], [], []], ruta);
+    }
+    // Sin permitir, y una carpeta que aun no existe ni nombra un glob: solo la barra dice que lo es.
+    for (const ruta of ['docs', 'docs/', 'docs\\', 'C:/casos/repo/docs//']) {
+      const existe = con(ruta, ['src/**'], { esCarpeta: () => true });
+      assert.deepEqual([con(ruta, ['**']), existe], [[], ['docs/']], ruta);
+    }
+    assert.deepEqual([con('docs', ['src/**']), con('docs/', ['src/**'])], [['docs'], ['docs/']]);
+    assert.deepEqual([con('informes', []), con('informes/', [])], [[], []]);
+    // La raiz del disco no es la del repositorio.
+    for (const ruta of ['/', '//', 'C:/', 'C:\\', '~/', '../']) assert.deepEqual(con(ruta, ['src/**']), [], ruta);
   });
 
   test('una ruta que permitidos no controla no frena y queda en sinComprobar con su motivo', () => {

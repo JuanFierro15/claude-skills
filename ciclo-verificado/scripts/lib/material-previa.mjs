@@ -62,7 +62,7 @@ function comparable(ruta) {
 // `ruta` relativa a `base` si es ella (`.`) o queda dentro; si no, null.
 function relativaA(base, ruta) {
   const raiz = sinFinal(path.posix.normalize(conBarras(base)), '/');
-  if (comparable(ruta) === comparable(raiz)) return '.';
+  if (comparable(sinFinal(ruta, '/')) === comparable(raiz)) return '.';
   return comparable(ruta).startsWith(`${comparable(raiz)}/`) ? ruta.slice(raiz.length + 1) : null;
 }
 
@@ -336,6 +336,7 @@ export function armarMaterial({
       // Solo el 0 dice que la ignora: si git falla, la ruta cuenta como controlada.
       // Con un NUL en la ruta, `spawnSync` lanza.
       ignoradaPorGit: (ruta) => !ruta.includes('\0') && ejecutarGit(repo, ['check-ignore', '-q', '--', ruta]).status === 0,
+      esCarpeta: (ruta) => lstatOnull(path.join(repoReal, ruta))?.isDirectory(),
     };
     return { datos, textos, copia, decidir: (juicio) => decidirRevisionPrevia({ ...juicio, material }) };
   } catch (err) {
@@ -354,10 +355,15 @@ function largoSinRepetirBlancos(texto) {
 
 // Una ruta del veredicto, relativa al repositorio si viene absoluta. Lo demas se toma
 // tal cual: traducir la de una copia (`material/x.txt`) la confundiria con un archivo
-// del repositorio que se llama asi.
-function rutaDelVeredicto(ruta, bases) {
+// del repositorio que se llama asi. Una carpeta queda con una barra al final y la raiz
+// del repositorio es `.`, se escriban como se escriban. `esCarpeta(ruta)` devuelve
+// undefined si no se sabe: ahi decide la barra.
+function rutaDelVeredicto(ruta, bases, esCarpeta = () => undefined) {
   const barras = path.posix.normalize(conBarras(ruta.trim()));
-  return bases.map((base) => relativaA(base, barras)).find((relativa) => relativa !== null) ?? barras;
+  const relativa = bases.map((base) => relativaA(base, barras)).find((r) => r !== null) ?? barras;
+  const limpia = sinFinal(relativa, '/');
+  if (limpia === '.') return limpia;
+  return (esCarpeta(limpia) ?? relativa.endsWith('/')) ? `${limpia}/` : limpia;
 }
 
 function resumirFaltan(rutas) {
@@ -378,7 +384,8 @@ function porqueNoSeControla(ruta, { pruebasVerificador, ignorar, carpetaBloque, 
 /**
  * Decide con las listas del veredicto, sin modelo. `material` trae `datos`,
  * `textos`, `permitidos`, `pruebasVerificador`, `ignorar`, `carpetaBloque`,
- * `bases` (las rutas absolutas del repositorio) e `ignoradaPorGit(ruta)`.
+ * `bases` (las rutas absolutas del repositorio), `ignoradaPorGit(ruta)` y
+ * `esCarpeta(ruta)` (undefined si no existe).
  * `textosFoto` son los archivos de texto de la foto (nombre -> texto), con
  * `instruccion.md` y `criterios.md`.
  * Devuelve `choques` (los comprobados), `sinComprobar` y, en `valido: true`, la
@@ -403,9 +410,12 @@ export function decidirRevisionPrevia({ accion, listas, material, textosFoto }) 
     (comprobado ? choques : sinComprobar).push({ archivo: nombre, cita, pide, porque });
   }
   const pedidas = new Map(datos.fueraDePermitidos.map((ruta) => [sinFinal(ruta, '/'), ruta]));
+  // Un `src/**` del encargo dice que `src` es una carpeta aunque todavia no exista.
+  const deGlobs = new Set([...permitidos, ...material.ignorar].map(normalizarRuta));
+  const esCarpeta = (ruta) => material.esCarpeta(ruta) ?? (deGlobs.has(`${ruta}/**`) || undefined);
   const vistas = new Set();
   for (const { ruta, seCambia, cita } of listas.rutas) {
-    const relativa = rutaDelVeredicto(ruta, bases);
+    const relativa = rutaDelVeredicto(ruta, bases, esCarpeta);
     const nombre = sinFinal(relativa, '/');
     vistas.add(nombre);
     const completa = pedidas.get(nombre) ?? relativa;
