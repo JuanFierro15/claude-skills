@@ -126,7 +126,7 @@ describe('Verificador uptime-limite: observador', () => {
     test(`uptime de ${nombre}: usa etimes para todos los procesos en todas las pasadas`, async () => {
       await con({ uptime }, async (e) => {
         e.stat(601, stat(601, 'node', 1500));
-        e.ps(1, ['601 1 node node a.js 4000', '602 1 node node b.js 6000']);
+        e.ps(1, ['601 1 4000 node node a.js', '602 1 6000 node node b.js']);
         const antes = Date.now();
         const r = await observar(e, { pasadas: 3 });
         const despues = Date.now();
@@ -145,7 +145,7 @@ describe('Verificador uptime-limite: observador', () => {
   test('uptime en el limite exacto sigue en modo /proc con bootMs 1', async () => {
     await con({ uptime: '9007199254740.99 0\n', ahoraMs: 9_007_199_254_740_991 }, async (e) => {
       e.stat(601, stat(601, 'node', 1500));
-      e.ps(1, ['601 1 node node a.js 4000', '602 1 node node b.js 6000']);
+      e.ps(1, ['601 1 4000 node node a.js', '602 1 6000 node node b.js']);
       const r = await observar(e, { pasadas: 2 });
       // bootMs 1, tick 10 ms: 1 + 1501 * 10 = 15011. 602 no tiene stat y se descarta.
       for (const lista of [...r.pasadas, r.final]) {

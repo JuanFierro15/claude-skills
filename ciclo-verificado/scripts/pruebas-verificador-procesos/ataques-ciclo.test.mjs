@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { elegirProcesosACerrar } from '../ciclo.mjs';
+import { fijarPidPropio } from '../pruebas/pid-fijo.mjs';
+
+fijarPidPropio();
 
 const P = (pid, ppid, nombre, comando, inicioMs) => ({ pid, ppid, nombre, comando, inicioMs });
 const AHORA = Date.now();

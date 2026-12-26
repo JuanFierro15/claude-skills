@@ -56,6 +56,7 @@ import {
   validarVeredictoParcial,
 } from './ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
+import { fijarPidPropio } from './pruebas/pid-fijo.mjs';
 import { analizarTerminalesAnidadas } from './lib/auditoria.mjs';
 import { ejecutarProcesoConLimite, matarArbolProceso } from './lib/procesos.mjs';
 
@@ -409,6 +410,7 @@ describe('Funciones puras de ciclo.mjs', () => {
 });
 
 describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
+  fijarPidPropio();
   const P = (pid, ppid, nombre, comando, inicioMs, vistoMs = null) => ({
     pid,
     ppid,
@@ -6445,6 +6447,7 @@ function ejecutarCicloConHijo(bloqueDir, escenarioPath, extraEnv = {}) {
 }
 
 describe('Procesos que quedan vivos', () => {
+  fijarPidPropio();
   test('C9a y C6: un descendiente directo del agente, mas longevo que el intervalo, se cierra como descendiente y se registra', async (t) => {
     const env = crearEntorno(t, { pasos: [] });
     const script = crearScriptVivo(env.repo, 'directo.mjs');
@@ -13143,6 +13146,7 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
 });
 
 describe('Observador Unix: hora de inicio desde /proc', () => {
+  fijarPidPropio();
   const RUTA_PS_FALSO = fileURLToPath(new URL('./pruebas/ps-falso.mjs', import.meta.url));
   const TIME_ORIGIN_MS = 1_800_000_000_000;
   const RAIZ = 9_080_100;
@@ -13151,11 +13155,11 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
   // Linea de /proc/<pid>/stat: el starttime es el campo 22, justo despues del campo 21.
   const statTexto = (pid, comm, starttime) =>
     `${pid} (${comm}) ${CAMPOS_3_A_21.join(' ')} ${starttime} 1000 200 18446744073709551615\n`;
-  const filaPs = (pid, ppid, nombre, comando, etimes) => `${pid} ${ppid} ${nombre} ${comando} ${etimes}`;
+  const filaPs = (pid, ppid, nombre, comando, etimes) => `${pid} ${ppid} ${etimes} ${nombre} ${comando}`;
   const dormirMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const resumen = (lista) => lista.map((p) => [p.pid, p.ppid, p.nombre, p.comando, p.inicioMs]);
 
-  function crearEntorno({ clkTck = '100', ticksPropios = 123456, conSelf = true, conUptime = true, uptime, ahoraMs = TIME_ORIGIN_MS } = {}) {
+  function crearEntorno({ clkTck = '100', ticksPropios = 123456, conSelf = true, conUptime = true, uptime, ahoraMs = TIME_ORIGIN_MS, recolector } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ciclo-observador-unix-'));
     const procRaiz = path.join(dir, 'proc');
     fs.mkdirSync(path.join(procRaiz, 'self'), { recursive: true });
@@ -13169,7 +13173,7 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
       }
       fs.writeFileSync(path.join(procRaiz, 'uptime'), textoUptime);
     }
-    const cfg = { procRaiz, ps: RUTA_PS_FALSO, clkTck };
+    const cfg = { procRaiz, ps: RUTA_PS_FALSO, clkTck, recolector };
     if (ahoraMs !== 'omitir') cfg.ahoraMs = ahoraMs;
     const config = path.join(dir, 'config.json');
     fs.writeFileSync(config, JSON.stringify(cfg));
@@ -13181,6 +13185,9 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
       stat(pid, texto) {
         fs.mkdirSync(path.join(procRaiz, String(pid)), { recursive: true });
         fs.writeFileSync(path.join(procRaiz, String(pid), 'stat'), texto);
+      },
+      marcar(pid) {
+        fs.writeFileSync(path.join(procRaiz, String(pid), 'environ'), 'MARCA_DE_PRUEBA=1\0');
       },
       salidaPs(n, filas) {
         fs.writeFileSync(path.join(dir, `ps-salida-${n}.txt`), `${filas.join('\n')}\n`);
@@ -13200,8 +13207,8 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
     if (sinVariable) delete env.CICLO_OBSERVADOR_UNIX_PRUEBA;
     else env.CICLO_OBSERVADOR_UNIX_PRUEBA = entorno.config;
     const args = precarga
-      ? ['-r', precarga, '-e', scriptObservadorUnix(), entorno.trigger, String(pollMs)]
-      : ['-e', scriptObservadorUnix(), entorno.trigger, String(pollMs)];
+      ? ['-r', precarga, '-e', scriptObservadorUnix(), entorno.trigger, String(pollMs), 'MARCA_DE_PRUEBA']
+      : ['-e', scriptObservadorUnix(), entorno.trigger, String(pollMs), 'MARCA_DE_PRUEBA'];
     const child = spawn(process.execPath, args, {
       env,
       windowsHide: true,
@@ -13492,7 +13499,7 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
 
   test('B5.1 C3: proceso nacido 40 ms antes de desde no se cierra y uno nacido 1 tick despues si', async () => {
     await conEntorno(
-      { clkTck: '100', uptime: '1000.00 0\n', ahoraMs: 1_800_000_000_000 },
+      { clkTck: '100', uptime: '1000.00 0\n', ahoraMs: 1_800_000_000_000, recolector: 1 },
       async (entorno, lanzar) => {
         const antesPid = 9_092_001;
         const despuesPid = 9_092_002;
@@ -13500,6 +13507,8 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
         const hastaMs = 1_800_000_005_000;
         entorno.stat(antesPid, statTexto(antesPid, 'node', 99996));
         entorno.stat(despuesPid, statTexto(despuesPid, 'node', 100001));
+        entorno.marcar(antesPid);
+        entorno.marcar(despuesPid);
         entorno.salidaPs(1, [
           filaPs(antesPid, 1, 'node', 'node C:/repo/antes.js', 0),
           filaPs(despuesPid, 1, 'node', 'node C:/repo/despues.js', 0),
@@ -13809,7 +13818,7 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
   const elegirJuan = ({ vistos, finales, raizPid, desdeMs, hastaMs }) =>
     elegirProcesosACerrar({ vistos, finales, raizPid, desdeMs, hastaMs, repo: 'C:/repo' }).map((p) => [p.pid, p.regla]);
 
-  test('B3.2 bloqueante 3 caso A: el hijo de un PID reutilizado nacido tras hastaMs no se cierra, con etimes si', async () => {
+  test('B3.2 bloqueante 3 caso A: el hijo de un PID reutilizado nacido tras hastaMs no se cierra, tampoco con etimes', async () => {
     // Raiz 500 (ppid = el script), nace en 13_000 y termina en 13_800; hastaMs = 13_805.
     // 500 se reutiliza en 13_815 (ppid 999) y en 13_820 lanza 600 (ppid 500); ese 500 ya
     // no esta vivo en la foto FINAL, tomada en 14_015. desdeMs = 13_000.
@@ -13827,11 +13836,12 @@ describe('Observador Unix: hora de inicio desde /proc', () => {
       assert.ok(res.final[0].inicioMs > hastaMs);
       assert.deepEqual(elegirJuan({ vistos: vistosProc, finales: res.final, ...datos }), []);
 
-      // Antes: etimes = 14 - 13 = 1 en ahora = 14_015, o sea inicioMs = 13_015 <= hastaMs.
+      // etimes = 14 - 13 = 1 en ahora = 14_015, o sea inicioMs = 13_015 <= hastaMs. No se
+      // cierra porque nacio antes que la raiz verdadera (13_700).
       const vistosEtimes = [procesoEtimes(500, process.pid, 13_700, 13_700)];
       const finalesEtimes = [procesoEtimes(600, 500, 14_015 - 1000, 14_015)];
       assert.ok(finalesEtimes[0].inicioMs <= hastaMs);
-      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), [[600, 'descendiente']]);
+      assert.deepEqual(elegirJuan({ vistos: vistosEtimes, finales: finalesEtimes, ...datos }), []);
     });
   });
 
