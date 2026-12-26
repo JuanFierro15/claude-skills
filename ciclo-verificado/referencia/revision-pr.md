@@ -288,7 +288,16 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
   descartan, con el motivo.
 - **Con bloqueantes,** se corrigen y se pide una re-revisión. Si siguen tras
   dos rondas, se sigue "Antes de la tercera ronda". Antes de una cuarta, siempre
-  se para y se consulta a Juan.
+  se para y se consulta a Juan, salvo un arreglo chico.
+- **Arreglo chico** (decisión de Juan): donde hay sesión coordinadora, ella autoriza
+  de la tercera a la quinta ronda, sin supervisor ni consulta, si el arreglo cumple
+  las tres:
+  - cambia menos de unas 20 líneas, sin contar las pruebas;
+  - no cambia el diseño ni algo que Juan ya aprobó;
+  - corrige todos los bloqueantes de la ronda, sin dejar nada pendiente.
+
+  Le cuenta a Juan cada ronda que autoriza. Los revisores tienen que aprobar igual.
+  Desde la sexta decide siempre Juan.
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
   quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
   (aunque ahora haya cuota para uno que va antes en la lista). Carbon solo vuelve
@@ -309,7 +318,8 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 
 ### Antes de la tercera ronda
 
-El supervisor decide si el arreglo que propone Opus se corrige y se revisa sin
+Si es un arreglo chico y hay coordinadora, decide ella (arriba). Si no, el
+supervisor decide si el arreglo que propone Opus se corrige y se revisa sin
 esperar a Juan. No fusiona ni reemplaza al revisor: la tercera ronda tiene que
 aprobar igual.
 

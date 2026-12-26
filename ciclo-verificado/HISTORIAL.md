@@ -405,6 +405,11 @@ reglas de delegación y de cuotas está en
   producto no encontró nada nuevo. La regla ahorra cerca del 40 % de su gasto y deja pasar
   huecos como esos cuatro. Revisarla si se escapa algo que Carbon habría visto
   (`escapes-del-ciclo.md`).
+- **La coordinadora autoriza las rondas de los arreglos chicos** (26-12-2026,
+  decisión de Juan). Esa mañana se le consultaron tres rondas de tres PR, dijo que sí
+  a todas, y dos esperaron más de tres horas a que despertara. Dos de los arreglos
+  eran de una constante y de un signo. El tope de la quinta evita que un PR gaste
+  cuota sin que él lo note.
 
 ## Poda del 10-12-2026
 
