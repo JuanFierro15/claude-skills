@@ -17,6 +17,7 @@ import {
   decidirRevisionPrevia,
   describirChoques,
   describirMaterial,
+  leerRuta,
   pruebasDelComando,
   rutasNombradas,
 } from './lib/material-previa.mjs';
@@ -435,8 +436,8 @@ describe('armarMaterial', () => {
   test('si una ruta del veredicto existe, el disco dice si es una carpeta', (t) => {
     const cita = 'Cambia lo que haga falta';
     const { repo, armar } = crearRepo(t, { 'apps/web/a.js': 'a\n', 'apps/b.js': 'b\n' });
-    const juzgar = (permitidos, ruta) => {
-      const { copia, decidir } = armar({ permitidos });
+    const juzgar = (permitidos, ruta, ignorar = []) => {
+      const { copia, decidir } = armar({ permitidos, ignorar });
       borrarCopia(copia);
       const listas = { revisadas: [], choques: [], rutas: [{ ruta, seCambia: true, cita }] };
       return decidir({ accion: 'continuar', listas, textosFoto: new Map([['instruccion.md', cita]]) }).choques.map(({ archivo }) => archivo);
@@ -450,6 +451,71 @@ describe('armarMaterial', () => {
       }
     }
     assert.deepEqual(juzgar(['apps/*/**'], 'apps/\0'), ['apps/\0']);
+    // De un enlace no se sabe a que apunta: decide la barra.
+    fs.symlinkSync(path.join(repo, 'apps', 'web'), path.join(repo, 'apps', 'enlace'), 'junction');
+    assert.deepEqual([juzgar(['apps/*/**'], 'apps/enlace/'), juzgar(['apps/*/**'], 'apps/enlace')], [[], ['apps/enlace']]);
+    // Una carpeta que no existe, nombrada en `ignorar`.
+    assert.deepEqual([juzgar(['src/**'], 'informes', ['informes/**']), juzgar(['src/**'], 'informes')], [[], ['informes']]);
+  });
+
+  // Cada forma en que el encargo puede escribir una ruta, y la que se pide revisar.
+  test('una ruta que se pide revisar siempre se da por vista, copiada o escrita de otra forma', (t) => {
+    const { repo, armar } = crearRepo(t, { 'docs/guia.md': 'g\n', 'apps/web/a.js': 'a\n' });
+    fs.mkdirSync(path.join(repo, 'docs', 'vacia.d'));
+    const responder = (decidir, ruta) =>
+      decidir({ accion: 'continuar', listas: { revisadas: [], choques: [], rutas: [{ ruta, seCambia: false }] }, textosFoto: new Map() });
+    for (const [texto, pedida, copiada = texto] of [
+      ['docs/guia.md', 'docs/guia.md'], ['docs//guia.md', 'docs/guia.md'], ['./docs/./guia.md', 'docs/guia.md'], ['docs/../docs/guia.md', 'docs/guia.md'],
+      ['docs\\guia.md', 'docs/guia.md'], ['docs/guia.md/', 'docs/guia.md'], ['guia.md', 'docs/guia.md', 'docs/guia.md'], ['docs/guia.md.', 'docs/guia.md', 'docs/guia.md'],
+      ['docs//x.md', 'docs/x.md'], ['docs/x.md.', 'docs/x.md', 'docs/x.md'], ['docs\\x.md', 'docs/x.md'], ['docs/web/../x.md', 'docs/x.md'],
+      ['docs/', 'docs/'], ['docs//', 'docs/'], ['docs/.', 'docs/'], ['docs/./', 'docs/'], ['.\\docs\\', 'docs/'], ['docs/web/..', 'docs/'],
+      ['apps/api.v2', 'apps/api.v2'], ['apps/api.v2/', 'apps/api.v2/'], ['apps//api.v2/.', 'apps/api.v2/'], ['docs/vacia.d', 'docs/vacia.d/'],
+    ]) {
+      const { copia, datos, decidir } = armar({ instruccion: `Mira ${texto} y sigue` });
+      borrarCopia(copia);
+      assert.deepEqual(datos.fueraDePermitidos, [pedida], texto);
+      const limpia = pedida.replace(/\/$/, '');
+      for (const ruta of [copiada, pedida, limpia, `${limpia}/`, `./${pedida}`, limpia.replaceAll('/', '\\'), limpia.replace('/', '//'), `${repo}/${pedida}`]) {
+        assert.deepEqual([responder(decidir, ruta).motivo, texto, ruta], [undefined, texto, ruta]);
+      }
+      assert.equal(responder(decidir, 'otra/x.md').motivo, `falta revisar ${pedida}`, texto);
+    }
+    // Estas no piden nada: la raiz, lo de fuera y lo que no parece una ruta.
+    for (const texto of ['docs/..', 'docs/../', './', '.', '..', '../', '../docs/guia.md', '~', '~/', 'D:', 'C:/', '/', '//', '...']) {
+      const { copia, datos } = armar({ instruccion: `Mira ${texto} y sigue` });
+      borrarCopia(copia);
+      assert.deepEqual([datos.fueraDePermitidos, datos.otros], [[], []], texto);
+    }
+  });
+
+  test('una carpeta nueva nombrada con barra y sin ella se pide una vez, y la barra del veredicto cuenta', (t) => {
+    const { armar } = crearRepo(t, { 'apps/web/a.js': 'a\n' });
+    const con = (instruccion, permitidos, ruta) => {
+      const { copia, datos, decidir } = armar({ instruccion, permitidos });
+      borrarCopia(copia);
+      const listas = { revisadas: [], choques: [], rutas: [{ ruta, seCambia: true, cita: instruccion }] };
+      const { choques } = decidir({ accion: 'continuar', listas, textosFoto: new Map([['instruccion.md', instruccion]]) });
+      return [datos.fueraDePermitidos, choques.map(({ archivo }) => archivo)];
+    };
+    for (const instruccion of ['Crea apps/api.v2/ y deja todo en apps/api.v2.', 'Deja todo en apps/api.v2. Crea apps/api.v2/']) {
+      for (const ruta of ['apps/api.v2', 'apps/api.v2/']) {
+        assert.deepEqual(con(instruccion, ['docs/**'], ruta), [['apps/api.v2/'], ['apps/api.v2/']], instruccion + ruta);
+      }
+      for (const ruta of ['apps/api.v2', 'apps/api.v2/']) assert.deepEqual(con(instruccion, ['apps/*/**'], ruta), [[], []], instruccion + ruta);
+    }
+    // Sin barra en el encargo: la del veredicto, o un glob que la nombra.
+    const instruccion = 'Deja todo en apps/api.v2 y sigue';
+    assert.deepEqual(con(instruccion, ['apps/*/**'], 'apps/api.v2/'), [['apps/api.v2'], []]);
+    assert.deepEqual(con(instruccion, ['apps/*/**'], 'apps/api.v2'), [['apps/api.v2'], ['apps/api.v2']]);
+    assert.deepEqual(con(instruccion, ['apps/api.v2/**'], 'apps/api.v2'), [[], []]);
+  });
+
+  test('una prueba con un blanco al principio del nombre se puede dar por revisada', (t) => {
+    const { armar } = crearRepo(t, { ' uno.test.mjs': 'igual(botones, 4);\n' });
+    const { datos, decidir } = armar({ comandoPrueba: 'npm test' });
+    assert.deepEqual(datos.pruebas, [' uno.test.mjs']);
+    const listas = { revisadas: [{ archivo: datos.pruebas[0], cita: 'igual(botones, 4)', exige: 'x' }], choques: [], rutas: [] };
+    assert.equal(decidir({ accion: 'continuar', listas, textosFoto: new Map() }).motivo, undefined);
   });
 
   test('la carpeta del bloque no entra: ni hace ambiguo un nombre, ni pide rutas, ni trae sus pruebas', (t) => {
@@ -550,6 +616,16 @@ describe('armarMaterial', () => {
       'src/datos.txt': 'nombre sensible',
       'src/copia.js': 'es un enlace o esta en una carpeta enlazada',
     });
+  });
+
+  test('un enlace roto se cuenta como enlace', (t) => {
+    const { repo, armar } = crearRepo(t, { 'src/roto.js': 'x\n' });
+    git(repo, ['add', '-A']);
+    const enlace = path.join(repo, 'src', 'roto.js');
+    fs.rmSync(enlace);
+    // Un junction no pide permisos en Windows; en los demas es un enlace normal.
+    fs.symlinkSync(path.join(repo, 'no-existe'), enlace, 'junction');
+    assert.deepEqual(motivos(armar({ instruccion: 'src/roto.js' }).datos), { 'src/roto.js': 'es un enlace o esta en una carpeta enlazada' });
   });
 
   test('si el disco tiene otras mayusculas que git, en Windows entra y en los demas es un enlace', { skip: !ES_WINDOWS }, (t) => {
@@ -941,20 +1017,21 @@ describe('decidirRevisionPrevia', () => {
     archivo: 'tests/a.test.mjs', cita: CITA.a, pide: 'Agrega un quinto boton', porque: 'espera 4 y habra 5', ...extra,
   });
 
-  function decidir({ accion = 'continuar', revisadas = TRES, choques = [], rutas = [], fuera = [], textos = TEXTOS, foto = {}, extra = {} } = {}) {
+  function decidir({ accion = 'continuar', revisadas = TRES, choques = [], rutas = [], fuera = [], textos = TEXTOS, foto = {}, enDisco, extra = {} } = {}) {
+    const { permitidos, ignorar } = { permitidos: ['src/**'], ignorar: ['informes/**'], ...extra };
     return decidirRevisionPrevia({
       accion,
       listas: { revisadas, choques, rutas },
       material: {
         datos: { pruebas: Object.keys(textos).filter((ruta) => ruta.includes('.test.')), fueraDePermitidos: fuera },
         textos: new Map(Object.entries(textos)),
-        permitidos: ['src/**'],
+        permitidos,
         pruebasVerificador: 'tests/verif',
-        ignorar: ['informes/**'],
+        ignorar,
         carpetaBloque: 'plan/b1',
         bases: ['C:/casos/repo'],
+        leer: (texto) => leerRuta(texto, { bases: ['C:/casos/repo'], globs: [...permitidos, ...ignorar], enDisco }),
         ignoradaPorGit: () => false,
-        esCarpeta: () => undefined,
         ...extra,
       },
       textosFoto: new Map(Object.entries({
@@ -1004,7 +1081,7 @@ describe('decidirRevisionPrevia', () => {
     for (const formas of [
       ['config/menu.json', 'docs/', 'docs/notas.txt'],
       ['config\\menu.json', 'docs', 'docs/notas.txt'],
-      ['./config/menu.json', ' docs/ ', './docs/notas.txt'],
+      ['./config/menu.json', 'docs//', './docs/notas.txt'],
       ['C:/casos/repo/config/menu.json', 'C:\\casos\\repo\\docs\\', 'docs/notas.txt'],
     ]) {
       assert.deepEqual(decidir({ fuera, rutas: formas.map(ruta) }), SIGUE, formas.join(' '));
@@ -1023,7 +1100,8 @@ describe('decidirRevisionPrevia', () => {
   test('una prueba con menos de 12 caracteres se da por revisada con su entrada; con 12 exige la cita', () => {
     const con = (texto, revisadas) => decidir({ textos: { 't/a.test.mjs': texto }, revisadas });
     const entrada = [{ archivo: 't/a.test.mjs', cita: 'nada que citar', exige: 'x' }];
-    assert.deepEqual(con('igual(1,  1)\n'.slice(0, 11), entrada), SIGUE);
+    // Con los blancos juntos: 11 y 12.
+    assert.deepEqual(con('igual(1,  12\n', entrada), SIGUE);
     assert.equal(con('igual(1, 12)\n', entrada).motivo, 'la cita no aparece en t/a.test.mjs');
     assert.equal(con('', []).motivo, 'falta revisar t/a.test.mjs');
   });
@@ -1077,7 +1155,7 @@ describe('decidirRevisionPrevia', () => {
     }
     // Una que no estaba en la lista, y una carpeta sin su barra.
     assert.deepEqual(decidir({ rutas: [ruta({ ruta: 'ayuda/x.txt' })] }).choques[0].archivo, 'ayuda/x.txt');
-    assert.deepEqual(decidir({ fuera: ['config/'], rutas: [ruta({ ruta: 'config' })] }).choques[0].archivo, 'config/');
+    assert.deepEqual(decidir({ fuera: ['config/'], rutas: [ruta({ ruta: 'config' })], enDisco: () => true }).choques[0].archivo, 'config/');
     // Repetida: basta con que una diga que se cambia.
     assert.equal(decidir({ fuera, rutas: [ruta(), ruta({ seCambia: false })] }).accion, 'avisar');
   });
@@ -1097,13 +1175,13 @@ describe('decidirRevisionPrevia', () => {
 
   test('la raiz y una carpeta deciden igual, se escriban como se escriban', () => {
     const cita = 'Cambia config/menu.json';
-    const con = (ruta, permitidos, extra = {}) => {
-      const { choques } = decidir({ rutas: [{ ruta, seCambia: true, cita }], extra: { permitidos, ...extra } });
+    const con = (ruta, permitidos, enDisco) => {
+      const { choques } = decidir({ rutas: [{ ruta, seCambia: true, cita }], enDisco, extra: { permitidos } });
       return choques.map(({ archivo }) => archivo);
     };
     const absolutas = (final) => ['C:/casos/repo', 'c:/casos/repo', 'C:\\casos\\repo', 'C:/casos//repo'].flatMap((base) =>
       ['', '/', '\\', '//', '/.'].map((fin) => `${base}${final}${fin}`));
-    for (const ruta of ['.', './', '.\\', './/', 'src/..', 'src/../', ' ./ ', ...absolutas('')]) {
+    for (const ruta of ['.', './', '.\\', './/', 'src/..', 'src/../', ...absolutas('')]) {
       assert.deepEqual([con(ruta, ['**']), con(ruta, ['src/**'])], [[], ['.']], ruta);
     }
     for (const ruta of ['src', 'src/', 'src\\', 'src//', './src', './src/', '.\\src\\', 'src/.', 'src/x/..', ...absolutas('/src'), ...absolutas('\\src')]) {
@@ -1111,21 +1189,26 @@ describe('decidirRevisionPrevia', () => {
     }
     // Sin permitir, y una carpeta que aun no existe ni nombra un glob: solo la barra dice que lo es.
     for (const ruta of ['docs', 'docs/', 'docs\\', 'C:/casos/repo/docs//']) {
-      const existe = con(ruta, ['src/**'], { esCarpeta: () => true });
+      const existe = con(ruta, ['src/**'], () => true);
       assert.deepEqual([con(ruta, ['**']), existe], [[], ['docs/']], ruta);
     }
     assert.deepEqual([con('docs', ['src/**']), con('docs/', ['src/**'])], [['docs'], ['docs/']]);
+    assert.deepEqual([con('docs/.', ['src/**']), con('docs/x/..', ['src/**'])], [['docs/'], ['docs/']]);
+    // Dentro del repositorio, aunque empiecen como las de fuera; y una vacia no deja pasar nada.
+    for (const ruta of ['~temp/x.md', '..docs/x']) assert.deepEqual(con(ruta, ['src/**']), [ruta]);
+    assert.deepEqual([con('', ['src/**']), con(' ', ['src/**'])], [['.'], [' ']]);
+    assert.equal(decidir({ fuera: ['docs/g.md'], rutas: ['', ' '].map((ruta) => ({ ruta, seCambia: false })) }).motivo, 'falta revisar docs/g.md');
     assert.deepEqual([con('informes', []), con('informes/', [])], [[], []]);
     // La raiz del disco no es la del repositorio.
-    for (const ruta of ['/', '//', 'C:/', 'C:\\', '~/', '../']) assert.deepEqual(con(ruta, ['src/**']), [], ruta);
+    for (const ruta of ['/', '//', 'C:/', 'C:\\', 'C:', 'd:', '~/', '~', '../', '..']) assert.deepEqual(con(ruta, ['src/**']), [], ruta);
   });
 
   test('de una ruta fuera del repositorio no se mira el disco', () => {
     const cita = 'Cambia config/menu.json';
     const miradas = [];
-    const esCarpeta = (ruta) => { miradas.push(ruta); return true; };
+    const enDisco = (ruta) => { miradas.push(ruta); return true; };
     const fuera = ['/', '/tmp', '/tmp/', 'C:/', 'D:\\otra', '~/', '~/x', '..', '../', '../hermano', 'src/../../hermano/', 'C:/casos/otro'];
-    const con = (rutas) => decidir({ rutas: rutas.map((ruta) => ({ ruta, seCambia: true, cita })), extra: { esCarpeta } });
+    const con = (rutas) => decidir({ rutas: rutas.map((ruta) => ({ ruta, seCambia: true, cita })), enDisco, revisadas: [] });
     const { choques, sinComprobar } = con(fuera);
     assert.deepEqual([choques, sinComprobar.length, miradas], [[], fuera.length, []]);
     con(['..docs/x', 'C:/casos/repo/docs']);

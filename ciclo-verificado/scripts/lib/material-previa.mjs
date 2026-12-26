@@ -24,6 +24,8 @@ const LIMITE_FALTAN = 5;
 
 const PORQUE_SIN_PERMISO = 'la tarea obliga a cambiarlo y permitidos no lo cubre';
 
+const ES_ENLACE = 'es un enlace o esta en una carpeta enlazada';
+
 const NOMBRE_DE_PRUEBA = /(?:\.(?:spec|test|e2e)\.[cm]?[jt]sx?|(?:^|\/)test_[^/]+\.py|_test\.(?:py|go))$/i;
 
 // Con mayuscula: `latest.php` no es una prueba.
@@ -66,6 +68,30 @@ function relativaA(base, ruta) {
   return comparable(ruta).startsWith(`${comparable(raiz)}/`) ? ruta.slice(raiz.length + 1) : null;
 }
 
+/**
+ * La unica lectura de una ruta que alguien escribio: en el encargo, en
+ * `comandoPrueba` o en el veredicto. Nadie mas quita barras ni compara textos.
+ * - `clave`: con `/`, sin barra final y relativa a `bases` si queda dentro; la raiz
+ *   del repositorio es `.`. Dos rutas son la misma si tienen la misma clave.
+ * - `carpeta`: lo que diga `enDisco(clave)`; si no sabe (undefined), si un glob es
+ *   `<clave>/**` o si se escribio con barra final.
+ * - `fuera`: si queda fuera del repositorio. Ahi no se mira el disco.
+ */
+export function leerRuta(texto, { bases = [], globs = [], enDisco = () => undefined } = {}) {
+  const barras = conBarras(texto);
+  const normal = path.posix.normalize(barras);
+  const relativa = bases.map((base) => relativaA(base, normal)).find((r) => r !== null) ?? normal;
+  const clave = sinFinal(relativa, '/') || '/';
+  const fuera = /^(?:\/|(?:[a-z]:|~|\.\.)(?:\/|$))/i.test(clave);
+  const escrita = /\/\.{0,2}$/.test(barras) || globs.some((glob) => normalizarRuta(glob) === `${clave}/**`);
+  return { clave, carpeta: (fuera ? undefined : enDisco(clave)) ?? escrita, fuera };
+}
+
+// Una carpeta se escribe con barra final: `src/**` cubre `src/` y no `src`.
+function escribirRuta({ clave, carpeta }) {
+  return carpeta && clave !== '.' && clave !== '/' ? `${clave}/` : clave;
+}
+
 // `coincideAlgunGlob` compila cada glob en cada llamada. Con miles de archivos solo
 // se le pasan los globs cuyo principio fijo (`src/` en `src/**`) ya coincide.
 function cubiertaPor(ruta, globs) {
@@ -90,9 +116,7 @@ function argumentosDe(comando, bases) {
   const argumentos = new Set();
   for (const [, dobles, simples, suelto] of comando.matchAll(/"([^"]*)"|'([^']*)'|([^\s"'&|;]+)/g)) {
     const crudo = dobles ?? simples ?? suelto;
-    if (crudo === '') continue;
-    const ruta = sinFinal(path.posix.normalize(conBarras(crudo)), '/');
-    argumentos.add(bases.map((base) => relativaA(base, ruta)).find((relativa) => relativa !== null) ?? ruta);
+    if (crudo !== '') argumentos.add(leerRuta(crudo, { bases }).clave);
   }
   return argumentos;
 }
@@ -133,27 +157,28 @@ export function rutasNombradas(texto, archivos) {
   }
   const nombrados = new Set();
   const carpetas = new Set();
-  const nuevas = new Set();
+  const nuevas = new Map();
   const ambiguos = new Map();
   for (const [crudo] of conBarras(texto).matchAll(/[\p{L}\p{N}_.@[\]/-]+/gu)) {
-    const nombre = sinFinal(crudo, '.').replace(/^(?:\.\/)+/, '');
+    // El punto final es de la frase, salvo en `docs/..`.
+    const nombre = /(?:^|\/)\.\.$/.test(crudo) ? crudo : sinFinal(crudo, '.');
     if (nombre.length > LARGO_MAXIMO_RUTA || !/[./]/.test(nombre)) continue;
-    const limpio = sinFinal(nombre, '/');
-    const conFinal = porFinal.get(limpio) ?? [];
-    if (existentes.has(limpio)) nombrados.add(limpio);
+    const { clave, carpeta } = leerRuta(nombre);
+    const conFinal = porFinal.get(clave) ?? [];
+    if (existentes.has(clave)) nombrados.add(clave);
     else if (conFinal.length === 1) nombrados.add(conFinal[0]);
-    else if (conFinal.length > 1) ambiguos.set(limpio, conFinal);
+    else if (conFinal.length > 1) ambiguos.set(clave, conFinal);
     else if (!nombre.includes('/')) continue;
-    else if (conocidas.has(limpio)) carpetas.add(`${limpio}/`);
-    else if (conocidas.has(path.posix.dirname(limpio))) {
-      if (nombre.endsWith('/')) nuevas.add(`${limpio}/`);
-      else if (/\.[a-z]\w*$/i.test(limpio)) nuevas.add(limpio);
+    else if (conocidas.has(clave)) carpetas.add(`${clave}/`);
+    else if (conocidas.has(path.posix.dirname(clave)) && (carpeta || /\.[a-z]\w*$/i.test(clave))) {
+      // Con que una vez se nombre con barra, es una carpeta.
+      nuevas.set(clave, { clave, carpeta: carpeta || nuevas.get(clave)?.carpeta === true });
     }
   }
   return {
     nombrados: [...nombrados],
     carpetas: [...carpetas],
-    nuevas: [...nuevas],
+    nuevas: [...nuevas.values()].map(escribirRuta),
     ambiguos: [...ambiguos].map(([nombre, candidatas]) => ({ texto: nombre, candidatas })),
   };
 }
@@ -174,13 +199,14 @@ function leerArchivo({ repoReal, ruta, estado, total }) {
   try {
     const real = conBarras(path.relative(repoReal, fs.realpathSync.native(absoluta)));
     if (SENSIBLE.test(real)) return { motivo: 'nombre sensible' };
-    if (comparable(real) !== comparable(ruta)) return { motivo: 'es un enlace o esta en una carpeta enlazada' };
+    if (comparable(real) !== comparable(ruta)) return { motivo: ES_ENLACE };
     if (!estado.isFile()) return { motivo: 'no es un archivo normal' };
     const porTamano = motivoPorTamano(estado.size, total);
     if (porTamano) return { motivo: porTamano, bytes: estado.size };
     contenido = fs.readFileSync(absoluta);
   } catch (err) {
-    return { motivo: `no se pudo leer (${err.code})` };
+    // Un enlace roto no tiene ruta real.
+    return { motivo: estado.isSymbolicLink() ? ES_ENLACE : `no se pudo leer (${err.code})` };
   }
   // El archivo pudo crecer despues del `lstat`.
   const alLeer = motivoPorTamano(contenido.length, total);
@@ -281,8 +307,16 @@ export function armarMaterial({
     estaEnCarpeta(ruta, pruebasVerificador) || esDelBloque(ruta, carpetaBloque) || cubiertaPor(ruta, ignorar);
   const archivos = listarArchivos(repo).filter((ruta) => !excluida(ruta));
   const bases = [repo, repoReal];
+  // De un enlace no se sabe a que apunta.
+  const enDisco = (clave) => {
+    const estado = lstatOnull(path.join(repoReal, clave));
+    return estado && !estado.isSymbolicLink() ? estado.isDirectory() : undefined;
+  };
   const { pruebas, suiteEntera } = pruebasDelComando(comandoPrueba, archivos, bases);
   const nombradas = rutasNombradas(`${instruccion}\n${criterios}`, archivos);
+  // La carpeta nueva que el encargo escribio con barra lo es tambien sin ella.
+  const deEncargoNuevas = nombradas.nuevas.filter((ruta) => ruta.endsWith('/')).map((ruta) => `${ruta}**`);
+  const leer = (texto) => leerRuta(texto, { bases, globs: [...permitidos, ...ignorar, ...deEncargoNuevas], enDisco });
 
   const deComando = new Set(pruebas);
   const deEncargo = new Set(nombradas.nombrados);
@@ -317,9 +351,9 @@ export function armarMaterial({
       pruebas: entraron.map(({ ruta }) => ruta).filter(esPrueba),
       otros: entraron.map(({ ruta }) => ruta).filter((ruta) => !esPrueba(ruta)),
       archivos: entraron,
-      fueraDePermitidos: [...nombradas.nombrados, ...nombradas.carpetas, ...nombradas.nuevas].filter(
-        (ruta) => !cubiertaPor(ruta, permitidos) && !excluida(ruta),
-      ),
+      fueraDePermitidos: [...nombradas.nombrados, ...nombradas.carpetas, ...nombradas.nuevas]
+        .map((ruta) => escribirRuta(leer(ruta)))
+        .filter((ruta) => !cubiertaPor(ruta, permitidos) && !excluida(ruta)),
       ambiguos: nombradas.ambiguos,
       pruebasSinMirar: archivos.filter((ruta) => esPrueba(ruta) && !deComando.has(ruta) && !deEncargo.has(ruta)).length,
       omitidos,
@@ -333,10 +367,10 @@ export function armarMaterial({
       ignorar,
       carpetaBloque,
       bases,
+      leer,
       // Solo el 0 dice que la ignora: si git falla, la ruta cuenta como controlada.
       // Con un NUL en la ruta, `spawnSync` lanza.
       ignoradaPorGit: (ruta) => !ruta.includes('\0') && ejecutarGit(repo, ['check-ignore', '-q', '--', ruta]).status === 0,
-      esCarpeta: (ruta) => lstatOnull(path.join(repoReal, ruta))?.isDirectory(),
     };
     return { datos, textos, copia, decidir: (juicio) => decidirRevisionPrevia({ ...juicio, material }) };
   } catch (err) {
@@ -353,32 +387,15 @@ function largoSinRepetirBlancos(texto) {
   return texto.replace(/\s+/g, ' ').trim().length;
 }
 
-// Una ruta del veredicto, relativa al repositorio si viene absoluta. Lo demas se toma
-// tal cual: traducir la de una copia (`material/x.txt`) la confundiria con un archivo
-// del repositorio que se llama asi. Una carpeta queda con una barra al final y la raiz
-// del repositorio es `.`, se escriban como se escriban. `esCarpeta(ruta)` devuelve
-// undefined si no se sabe: ahi decide la barra.
-function rutaDelVeredicto(ruta, bases, esCarpeta = () => undefined) {
-  const barras = path.posix.normalize(conBarras(ruta.trim()));
-  const relativa = bases.map((base) => relativaA(base, barras)).find((r) => r !== null) ?? barras;
-  const limpia = sinFinal(relativa, '/');
-  if (limpia === '.') return limpia;
-  return (esCarpeta(limpia) ?? relativa.endsWith('/')) ? `${limpia}/` : limpia;
-}
-
 function resumirFaltan(rutas) {
   const mas = rutas.length > LIMITE_FALTAN ? ` y ${rutas.length - LIMITE_FALTAN} mas` : '';
   return `${rutas.slice(0, LIMITE_FALTAN).join(', ')}${mas}`;
 }
 
-function quedaFuera(ruta) {
-  return /^(?:\/|[a-z]:\/|~\/|\.\.(?:\/|$))/i.test(ruta);
-}
-
 // Por que el control de archivos del ciclo no mira `ruta`, o null si la mira. A
 // git se le pregunta de ultimo: es un proceso por ruta.
-function porqueNoSeControla(ruta, { pruebasVerificador, ignorar, carpetaBloque, ignoradaPorGit }) {
-  if (quedaFuera(ruta)) return 'queda fuera del repositorio';
+function porqueNoSeControla(ruta, fuera, { pruebasVerificador, ignorar, carpetaBloque, ignoradaPorGit }) {
+  if (fuera) return 'queda fuera del repositorio';
   if (estaEnCarpeta(ruta, pruebasVerificador)) return 'es de pruebasVerificador';
   if (esDelBloque(ruta, carpetaBloque)) return 'es de la carpeta del bloque';
   if (coincideAlgunGlob(ruta, ignorar)) return 'la cubre ignorar';
@@ -388,46 +405,41 @@ function porqueNoSeControla(ruta, { pruebasVerificador, ignorar, carpetaBloque, 
 /**
  * Decide con las listas del veredicto, sin modelo. `material` trae `datos`,
  * `textos`, `permitidos`, `pruebasVerificador`, `ignorar`, `carpetaBloque`,
- * `bases` (las rutas absolutas del repositorio), `ignoradaPorGit(ruta)` y
- * `esCarpeta(ruta)` (undefined si no existe).
+ * `bases` (las rutas absolutas del repositorio), `leer(texto)` (`leerRuta` con los
+ * datos del repositorio) e `ignoradaPorGit(ruta)`.
  * `textosFoto` son los archivos de texto de la foto (nombre -> texto), con
  * `instruccion.md` y `criterios.md`.
  * Devuelve `choques` (los comprobados), `sinComprobar` y, en `valido: true`, la
  * `accion` que se aplica, o el `motivo` por el que el veredicto no vale.
  */
 export function decidirRevisionPrevia({ accion, listas, material, textosFoto }) {
-  const { datos, permitidos, bases } = material;
+  const { datos, permitidos, bases, leer } = material;
+  const claveDe = (texto) => leerRuta(texto, { bases }).clave;
+  const textos = new Map([...material.textos].map(([ruta, texto]) => [claveDe(ruta), texto]));
   const citables = new Map();
-  for (const [nombre, texto] of [...textosFoto, ...material.textos]) {
+  for (const [nombre, texto] of [...textosFoto, ...textos]) {
     citables.set(nombre, [...(citables.get(nombre) ?? []), sinBlancos(texto)]);
   }
-  const aparece = (cita, textos) =>
-    cita !== undefined && largoSinRepetirBlancos(cita) >= LARGO_MINIMO_CITA && textos.some((texto) => texto.includes(sinBlancos(cita)));
+  const aparece = (cita, lugares) =>
+    cita !== undefined && largoSinRepetirBlancos(cita) >= LARGO_MINIMO_CITA && lugares.some((texto) => texto.includes(sinBlancos(cita)));
   const encargo = ['instruccion.md', 'criterios.md'].map((nombre) => sinBlancos(textosFoto.get(nombre) ?? ''));
   const todos = [...citables.values()].flat();
 
   const choques = [];
   const sinComprobar = [];
   for (const { archivo, cita, pide, porque } of listas.choques) {
-    const nombre = rutaDelVeredicto(archivo, bases);
+    const nombre = claveDe(archivo);
     const comprobado = aparece(cita, citables.get(nombre) ?? []) && aparece(pide, encargo);
     (comprobado ? choques : sinComprobar).push({ archivo: nombre, cita, pide, porque });
   }
-  const pedidas = new Map(datos.fueraDePermitidos.map((ruta) => [sinFinal(ruta, '/'), ruta]));
-  // Un `src/**` del encargo dice que `src` es una carpeta aunque todavia no exista.
-  const deGlobs = new Set([...permitidos, ...material.ignorar].map(normalizarRuta));
-  // Fuera del repositorio no se mira el disco. La barra, por `C:` y `~`.
-  const esCarpeta = (ruta) =>
-    quedaFuera(`${ruta}/`) ? undefined : (material.esCarpeta(ruta) ?? (deGlobs.has(`${ruta}/**`) || undefined));
   const vistas = new Set();
   for (const { ruta, seCambia, cita } of listas.rutas) {
-    const relativa = rutaDelVeredicto(ruta, bases, esCarpeta);
-    const nombre = sinFinal(relativa, '/');
-    vistas.add(nombre);
-    const completa = pedidas.get(nombre) ?? relativa;
+    const leida = leer(ruta);
+    vistas.add(leida.clave);
+    const completa = escribirRuta(leida);
     if (!seCambia || coincideAlgunGlob(completa, permitidos)) continue;
     const comprobada = aparece(cita, todos);
-    const sinControl = comprobada ? porqueNoSeControla(completa, material) : null;
+    const sinControl = comprobada ? porqueNoSeControla(completa, leida.fuera, material) : null;
     (comprobada && sinControl === null ? choques : sinComprobar).push({
       archivo: completa,
       ...(cita === undefined ? {} : { cita }),
@@ -439,15 +451,15 @@ export function decidirRevisionPrevia({ accion, listas, material, textosFoto }) 
   const revisadas = new Set();
   const malCitadas = new Set();
   for (const { archivo, cita } of listas.revisadas) {
-    const nombre = rutaDelVeredicto(archivo, bases);
+    const nombre = claveDe(archivo);
     revisadas.add(nombre);
     // Una prueba casi vacia no tiene de donde sacar una cita.
-    const casiVacia = material.textos.has(nombre) && largoSinRepetirBlancos(material.textos.get(nombre)) < LARGO_MINIMO_CITA;
+    const casiVacia = textos.has(nombre) && largoSinRepetirBlancos(textos.get(nombre)) < LARGO_MINIMO_CITA;
     if (!casiVacia && !aparece(cita, citables.get(nombre) ?? [])) malCitadas.add(nombre);
   }
   const faltan = [
-    ...datos.pruebas.filter((ruta) => !revisadas.has(ruta)),
-    ...[...pedidas].filter(([nombre]) => !vistas.has(nombre)).map(([, ruta]) => ruta),
+    ...datos.pruebas.filter((ruta) => !revisadas.has(claveDe(ruta))),
+    ...datos.fueraDePermitidos.filter((ruta) => !vistas.has(claveDe(ruta))),
   ];
   const motivos = [];
   if (faltan.length > 0) motivos.push(`falta revisar ${resumirFaltan(faltan)}`);

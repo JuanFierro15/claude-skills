@@ -43,4 +43,4 @@ Solo el JSON del esquema:
 
 En `archivo` y `ruta` va la ruta del repositorio, como está en `material.json` o en el encargo: sin el `material/` ni el `.txt` final de la copia.
 
-Las citas las comprueba un programa: una que no sea literal no cuenta. Van de 12 a 200 caracteres, sin puntos suspensivos.
+Las citas las comprueba un programa: una que no sea literal no cuenta. Van de 12 a 200 caracteres, sin puntos suspensivos; si una prueba tiene menos de 12, su `cita` en `revisadas` es lo que haya, aunque quede vacía.

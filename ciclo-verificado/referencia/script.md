@@ -379,10 +379,11 @@ saltos de línea. El script decide en este orden:
 
 Lo que el modelo señaló y no se pudo comprobar, o `permitidos` no controla, no
 frena, pero queda en el log y en `sinComprobar` con su motivo. Las rutas del
-veredicto se toman tal cual, relativas al repositorio o absolutas dentro de él; la raíz
-y una carpeta valen igual con barra final o sin ella. La de
-una copia (`material/src/a.js.txt`) no se traduce: se confundiría con un archivo del
-repositorio que se llama así, y ese archivo cuenta como no revisado.
+encargo y las del veredicto las lee la misma función (`leerRuta`): `docs//x.md`,
+`./docs/x.md` y la absoluta son la misma ruta, y la raíz y una carpeta valen igual con
+barra final o sin ella. La de una copia (`material/src/a.js.txt`) no se traduce: se
+confundiría con un archivo del repositorio que se llama así, y ese archivo cuenta como
+no revisado.
 
 **La caché.** La llamada con material lleva `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, salvo
 que el entorno ya traiga un valor: es una sola y no se retoma, así que la caché de
@@ -392,10 +393,10 @@ llevan.
 **Límites conocidos:**
 
 - una ruta con espacios no se reconoce en el texto del encargo; tampoco una
-  absoluta, con paréntesis, `+` o `$`, o escrita entre corchetes (`[src/a.js]`) o
+  absoluta, con paréntesis, `+`, `$` o `~`, o escrita entre corchetes (`[src/a.js]`) o
   guiones bajos (`_src/a.js_`);
-- una carpeta que aún no existe solo se reconoce si el veredicto la escribe con barra
-  final o si `permitidos` o `ignorar` traen `<carpeta>/**`;
+- una carpeta que aún no existe solo se reconoce si el encargo o el veredicto la
+  escriben con barra final o si `permitidos` o `ignorar` traen `<carpeta>/**`;
 - una prueba se reconoce por su nombre: `.test.`, `.spec.`, `.e2e.`, `test_*.py`,
   `*_test.py`, `*_test.go` y `*Test.php`;
 - una prueba que `comandoPrueba` no corre no se mira, solo se cuenta, salvo que el

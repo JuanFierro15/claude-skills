@@ -39,8 +39,7 @@
             "type": "string"
           },
           "cita": {
-            "type": "string",
-            "minLength": 12
+            "type": "string"
           },
           "exige": {
             "type": "string",

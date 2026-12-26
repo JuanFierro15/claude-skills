@@ -17,7 +17,7 @@ import {
   validarVeredictoSupervisor,
   validarYLeerConfiguracion,
 } from './ciclo.mjs';
-import { decidirRevisionPrevia } from './lib/material-previa.mjs';
+import { decidirRevisionPrevia, leerRuta } from './lib/material-previa.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_SKILL = path.resolve(DIR, '..');
@@ -994,6 +994,8 @@ describe('Revision previa con material', () => {
     assert.ok(valorDe(r.claude[0].argv, '-p').includes(env.fotoDir));
     const esquema = JSON.parse(valorDe(r.claude[0].argv, '--json-schema'));
     assert.deepEqual(esquema.required, ['accion', 'tipoCausa', 'causa', 'evidencia', 'revisadas', 'choques', 'rutas']);
+    // Una prueba casi vacia no tiene 12 caracteres que citar.
+    assert.deepEqual(esquema.properties.revisadas.items.properties.cita, { type: 'string' });
     assert.deepEqual(fs.readdirSync(env.fotoDir).sort(), [
       'aclaraciones.md', 'ciclo.json', 'criterios.md', 'foto.json', 'instruccion.md', 'material.json',
     ]);
@@ -1287,8 +1289,8 @@ describe('ejecutarSupervisor y las listas', () => {
       pruebasVerificador: null,
       ignorar: [],
       bases: [],
+      leer: (texto) => leerRuta(texto),
       ignoradaPorGit: () => false,
-      esCarpeta: () => undefined,
     };
     const material = { decidir: (juicio) => decidirRevisionPrevia({ ...juicio, material: vacio }) };
 

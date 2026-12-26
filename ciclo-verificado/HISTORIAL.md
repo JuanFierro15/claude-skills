@@ -126,6 +126,10 @@ reglas de delegación y de cuotas está en
     Traducir la de una copia (quitar `material/` y `.txt`) confundía archivos del
     repositorio que se llaman así: frenaba bloques sanos y dejaba pasar otros. No hacía
     falta: en las 44 respuestas de la medida, las 832 rutas vinieron exactas.
+  - **Una sola función lee las rutas** (26-12-2026, revisión del PR #117). Tres rondas
+    seguidas encontraron la misma falla: el encargo, el veredicto y el control de
+    archivos normalizaban cada uno a su manera, y una ruta escrita de dos formas
+    frenaba un bloque sano o invalidaba el veredicto.
 
 ## Criterios (sección 1)
 
