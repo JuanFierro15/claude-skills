@@ -1,6 +1,7 @@
 // Observador de procesos, cierre por turno y ejecucion con limite de tiempo.
 
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,11 @@ const REGLA_DESCENDIENTE = 'descendiente';
 const REGLA_HUERFANO = 'huerfano';
 
 const NOMBRES_NAVEGADOR_HEADLESS = new Set(['chrome', 'msedge', 'chromium', 'headless_shell']);
+
+// Variable de entorno que heredan los procesos que lanza este ciclo. El nombre es
+// unico para que un ciclo dentro de otro no borre la marca del de afuera, y va sin
+// guiones porque `dash` descarta los nombres no validos.
+const MARCA_CICLO = `CICLO_MARCA_${randomUUID().replaceAll('-', '')}`;
 
 let contadorObservadores = 0;
 
@@ -74,6 +80,7 @@ export function parsearListaProcesos(salida) {
       comando: proceso.comando,
       inicioMs: proceso.inicioMs,
       vistoMs: vistoMsValido(proceso.vistoMs),
+      ...(typeof proceso.huerfano === 'boolean' ? { huerfano: proceso.huerfano } : {}),
     });
   }
   return procesos;
@@ -100,7 +107,8 @@ function esNavegadorHeadless(proceso) {
 // Indice de instancias por PID. La foto final cuenta como "visto vivo" en
 // +Infinity: todo proceso de esa foto nacio antes de tomarla y seguia vivo
 // despues del nacimiento de cualquier hijo de las listas. Una instancia que
-// aparece varias veces conserva el vistoMs mas alto.
+// aparece varias veces conserva el vistoMs mas alto y el ppid de la primera vez:
+// en Unix, al morir el padre cambia.
 function indiceInstancias(vistos, finales) {
   const mapa = new Map();
   const agregar = (proceso, vistoMs) => {
@@ -157,14 +165,15 @@ function buscarInstanciaPadreVivo(mapa, pid, inicioMax) {
 // (`hastaMs`, la hora del evento `exit`). Si las listas traen una instancia mas
 // nueva de `raizPid` nacida a esa hora o antes y no es la raiz verdadera (su
 // ppid no es el del script), el padre es otro proceso y el hijo no es de la
-// raiz. Sin `hastaMs` valido no se enlaza: dejar un proceso vivo es el lado
-// seguro.
+// raiz. Tampoco lo es si la raiz verdadera nacio despues que el. Sin `hastaMs`
+// valido no se enlaza: dejar un proceso vivo es el lado seguro.
 function enlazaConLaRaiz(proceso, raizPid, mapa, hastaMs) {
   if (hastaMs === null || !Number.isFinite(hastaMs)) return false;
   if (proceso.inicioMs > hastaMs) return false;
   const instanciaRaiz = instanciaMasNueva(mapa, raizPid, proceso.inicioMs);
   if (instanciaRaiz && instanciaRaiz.ppid !== process.pid) return false;
-  return true;
+  const instancias = mapa.get(raizPid) ?? [];
+  return !instancias.some((p) => p.ppid === process.pid && p.inicioMs > proceso.inicioMs);
 }
 
 function pidAncestros(mapa) {
@@ -185,7 +194,8 @@ function pidAncestros(mapa) {
 
 function esDescendienteDe(proceso, raizPid, mapa, desdeMs, hastaMs) {
   if (proceso.pid === raizPid) return false;
-  let actual = proceso;
+  // Su primera aparicion, con el padre que tenia antes de quedar huerfano.
+  let actual = mapa.get(proceso.pid).find((p) => p.inicioMs === proceso.inicioMs);
   const visitados = new Set([`${proceso.pid}:${proceso.inicioMs}`]);
   for (let vueltas = 0; vueltas < 1000; vueltas += 1) {
     if (actual.ppid === raizPid) {
@@ -227,8 +237,12 @@ function comandoNombraRutaDeRepo(comando, repoNormalizado) {
   }
 }
 
+// En Unix lo dice el observador (`huerfano`): el `ppid` de un huerfano es el de un
+// proceso vivo.
 function esHuerfanoDeEsteRepo(proceso, finales, repoNormalizado) {
-  if (padreSigueVivo(proceso, finales)) return false;
+  const huerfano =
+    typeof proceso.huerfano === 'boolean' ? proceso.huerfano : !padreSigueVivo(proceso, finales);
+  if (!huerfano) return false;
   if (comandoNombraRutaDeRepo(proceso.comando, repoNormalizado)) {
     return true;
   }
@@ -633,6 +647,7 @@ export function scriptObservadorUnix() {
 const fs = require('node:fs');
 const trigger = process.argv[1];
 const pollMs = Number(process.argv[2]);
+const marca = process.argv[3];
 ${starttimeDeStat.toString()}
 ${tickMsDeClkTck.toString()}
 ${bootMsDesdeUptime.toString()}
@@ -642,8 +657,10 @@ const prueba = process.env.CICLO_OBSERVADOR_UNIX_PRUEBA
   : null;
 const procRaiz = prueba ? prueba.procRaiz : '/proc';
 function ejecutarPs() {
-  const args = ['-eo', 'pid=,ppid=,comm=,args=,etimes='];
-  const opciones = { encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 * 1024 };
+  // args va de ultimo y con -ww, o ps lo corta; sin UTF-8 cambia las tildes por ?.
+  const args = ['-ww', '-eo', 'pid=,ppid=,etimes=,comm=,args='];
+  const env = { ...process.env, LC_ALL: 'C.UTF-8' };
+  const opciones = { encoding: 'utf8', env, windowsHide: true, maxBuffer: 10 * 1024 * 1024 };
   if (prueba) return execFileSync(process.execPath, [prueba.ps, ...args], opciones);
   return execFileSync('ps', args, opciones);
 }
@@ -676,7 +693,33 @@ function inicioDesdeProc(pid) {
     return null;
   }
 }
-function lista() {
+// Proceso al que pasan los huerfanos (el PID 1 o un subrecolector): el padre que le
+// queda a un sh cuando termina el que lo lanzo. null si no se sabe o si es quien
+// lanzo a este observador, porque entonces sus hijos vivos parecerian huerfanos.
+function resolverRecolector() {
+  let pid;
+  if (prueba) {
+    pid = prueba.recolector;
+  } else {
+    const guion = 'p=$1; i=0; while [ "$i" -lt 200 ]; do read -r _ _ _ q _ < /proc/$$/stat; [ "$q" != "$p" ] && echo "$q" && exit; i=$((i+1)); sleep 0.01; done';
+    try {
+      const opciones = { encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] };
+      pid = Number(execFileSync('sh', ['-c', 'sh -c "$1" x $$ & exit 0', 'x', guion], opciones));
+    } catch {
+      return null;
+    }
+  }
+  return pid > 0 && pid !== process.ppid ? pid : null;
+}
+const recolector = resolverRecolector();
+function tieneMarca(pid) {
+  try {
+    return fs.readFileSync(procRaiz + '/' + pid + '/environ', 'utf8').split('\0').includes(marca + '=1');
+  } catch {
+    return false;
+  }
+}
+function lista(esFinal) {
   let salida = '';
   const vistoMs = Date.now();
   try {
@@ -687,22 +730,24 @@ function lista() {
   const ahora = Date.now();
   const procesos = [];
   for (const linea of salida.split(/\r?\n/)) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*?)\s+(\d+)\s*$/.exec(linea);
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(linea);
     if (!m) continue;
     let inicioMs;
     if (reloj === null) {
-      inicioMs = ahora - Number(m[5]) * 1000;
+      inicioMs = ahora - Number(m[3]) * 1000;
     } else {
       inicioMs = inicioDesdeProc(m[1]);
       if (inicioMs === null) continue;
     }
+    const ppid = Number(m[2]);
     procesos.push({
       pid: Number(m[1]),
-      ppid: Number(m[2]),
-      nombre: m[3],
-      comando: m[4],
+      ppid,
+      nombre: m[4],
+      comando: m[5],
       inicioMs,
       vistoMs,
+      ...(esFinal ? { huerfano: ppid === recolector && tieneMarca(m[1]) } : {}),
     });
   }
   return procesos;
@@ -711,24 +756,24 @@ function escribir(procesos) {
   if (procesos === null) return;
   process.stdout.write(JSON.stringify(procesos) + '\n');
 }
-while (true) {
-  const fin = Date.now() + pollMs;
-  let terminar = false;
-  while (Date.now() < fin) {
-    if (fs.existsSync(trigger)) {
-      terminar = true;
-      break;
+// Con esperas asincronas y sin process.exit: la salida solo se vacia si el proceso
+// atiende eventos, y una lista larga llegaria cortada.
+async function observar() {
+  while (true) {
+    const fin = Date.now() + pollMs;
+    while (Date.now() < fin) {
+      if (fs.existsSync(trigger)) {
+        const finales = lista(true);
+        if (finales !== null) process.stdout.write('FINAL ' + JSON.stringify(finales) + '\n');
+        return;
+      }
+      const pausa = Math.max(5, Math.min(25, fin - Date.now()));
+      await new Promise((resolve) => setTimeout(resolve, pausa));
     }
-    const pausa = Math.max(5, Math.min(25, fin - Date.now()));
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pausa);
+    escribir(lista(false));
   }
-  if (terminar) {
-    const finales = lista();
-    if (finales !== null) process.stdout.write('FINAL ' + JSON.stringify(finales) + '\n');
-    process.exit(0);
-  }
-  escribir(lista());
-}`;
+}
+observar();`;
 }
 
 // CICLO_PROCESOS_CMD permite sustituir el observador en las pruebas: un .mjs se
@@ -757,7 +802,11 @@ function resolverComandoObservadorProcesos(pollMs, rutaDisparo) {
       args: ['-NoProfile', '-NonInteractive', '-Command', scriptObservadorPowerShell(pollMs, rutaDisparo)],
     };
   }
-  return { ok: true, cmd: process.execPath, args: ['-e', scriptObservadorUnix(), rutaDisparo, String(pollMs)] };
+  return {
+    ok: true,
+    cmd: process.execPath,
+    args: ['-e', scriptObservadorUnix(), rutaDisparo, String(pollMs), MARCA_CICLO],
+  };
 }
 
 function esperarConLimite(promesa, limiteMs) {
@@ -983,7 +1032,8 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
     let child;
     try {
       const opciones = { shell, cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
-      if (env !== undefined) opciones.env = env;
+      if (process.platform !== 'win32') opciones.env = { ...(env ?? process.env), [MARCA_CICLO]: '1' };
+      else if (env !== undefined) opciones.env = env;
       child = args ? spawn(cmd, args, opciones) : spawn(cmd, opciones);
     } catch (err) {
       finalizar({

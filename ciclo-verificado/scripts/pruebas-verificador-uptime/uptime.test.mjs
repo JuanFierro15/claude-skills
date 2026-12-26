@@ -50,14 +50,14 @@ describe('uptime: limites de Number.isSafeInteger', () => {
   });
 });
 
-function entorno({ clkTck = '100', uptime = '1000.00 0\n', ahoraMs = 1_800_000_000_000, self = null } = {}) {
+function entorno({ clkTck = '100', uptime = '1000.00 0\n', ahoraMs = 1_800_000_000_000, self = null, recolector } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verif-uptime-'));
   const proc = path.join(dir, 'proc');
   fs.mkdirSync(path.join(proc, 'self'), { recursive: true });
   if (self !== null) fs.writeFileSync(path.join(proc, 'self', 'stat'), self);
   if (uptime === 'dir') fs.mkdirSync(path.join(proc, 'uptime'));
   else if (uptime !== null) fs.writeFileSync(path.join(proc, 'uptime'), uptime);
-  const cfg = { procRaiz: proc, ps: PS_FALSO, clkTck };
+  const cfg = { procRaiz: proc, ps: PS_FALSO, clkTck, recolector };
   if (ahoraMs !== 'omitir') cfg.ahoraMs = ahoraMs;
   const config = path.join(dir, 'config.json');
   fs.writeFileSync(config, JSON.stringify(cfg));
@@ -70,6 +70,9 @@ function entorno({ clkTck = '100', uptime = '1000.00 0\n', ahoraMs = 1_800_000_0
       fs.mkdirSync(path.join(proc, String(pid)), { recursive: true });
       fs.writeFileSync(path.join(proc, String(pid), 'stat'), texto);
     },
+    marcar(pid) {
+      fs.writeFileSync(path.join(proc, String(pid), 'environ'), 'MARCA_DE_PRUEBA=1\0');
+    },
     ps(n, filas) {
       fs.writeFileSync(path.join(dir, `ps-salida-${n}.txt`), filas.join('\n') + '\n');
     },
@@ -80,7 +83,7 @@ function entorno({ clkTck = '100', uptime = '1000.00 0\n', ahoraMs = 1_800_000_0
 }
 
 async function observar(e, { pasadas = 2, pollMs = 200 } = {}) {
-  const hijo = spawn(process.execPath, ['-e', scriptObservadorUnix(), e.trigger, String(pollMs)], {
+  const hijo = spawn(process.execPath, ['-e', scriptObservadorUnix(), e.trigger, String(pollMs), 'MARCA_DE_PRUEBA'], {
     env: { ...process.env, CICLO_OBSERVADOR_UNIX_PRUEBA: e.config },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -129,7 +132,7 @@ describe('uptime: observador', () => {
     // uptime 1000.00 -> boot = 1.8e12 - 1_000_000; pid con starttime 100000 -> inicio = boot + 100001*10
     await con({ self: stat(1, 'node', 5), uptime: '1000.00 0\n' }, async (e) => {
       e.stat(700, stat(700, 'node', 100000));
-      e.ps(1, ['700 1 node a.js 99999']);
+      e.ps(1, ['700 1 99999 node a.js']);
       const r = await observar(e);
       assert.equal(r.final[0].inicioMs, 1_800_000_000_010);
       assert.equal(r.pasadas[0][0].inicioMs, 1_800_000_000_010);
@@ -137,11 +140,12 @@ describe('uptime: observador', () => {
   });
 
   test('CLK_TCK 100: 40 ms antes de desde no se cierra; 1 tick despues si (ultimo y segundo proceso)', async () => {
-    await con({ uptime: '1000.00 0\n' }, async (e) => {
+    await con({ uptime: '1000.00 0\n', recolector: 1 }, async (e) => {
       e.stat(701, stat(701, 'node', 99996)); // nace 40 ms antes de desde: inicio = desde - 30
       e.stat(702, stat(702, 'node', 100001)); // nace +10: inicio = desde + 20
       e.stat(703, stat(703, 'node', 100000)); // nace desde: inicio = desde + 10
-      e.ps(1, ['701 1 node C:/repo/a.js 9', '702 1 node C:/repo/b.js 9', '703 1 node C:/repo/c.js 9']);
+      for (const pid of [701, 702, 703]) e.marcar(pid);
+      e.ps(1, ['701 1 9 node C:/repo/a.js', '702 1 9 node C:/repo/b.js', '703 1 9 node C:/repo/c.js']);
       const r = await observar(e, { pasadas: 1 });
       const desdeMs = 1_800_000_000_000;
       assert.deepEqual(r.final.map((p) => p.inicioMs), [1_799_999_999_970, 1_800_000_000_020, 1_800_000_000_010]);
@@ -164,7 +168,7 @@ describe('uptime: observador', () => {
       await con(opts, async (e) => {
         e.stat(710, stat(710, 'node', 100000));
         e.stat(711, stat(711, 'node', 100001));
-        e.ps(1, ['710 1 node a 5', '711 1 node b 7', '712 1 node c 9']);
+        e.ps(1, ['710 1 5 node a', '711 1 7 node b', '712 1 9 node c']);
         const antes = Date.now();
         const r = await observar(e, { pasadas: 2 });
         const despues = Date.now();
@@ -181,7 +185,7 @@ describe('uptime: observador', () => {
   test('ahoraMs omitido usa Date.now del observador (ventana)', async () => {
     await con({ ahoraMs: 'omitir', uptime: '50.00 0\n' }, async (e) => {
       e.stat(720, stat(720, 'node', 5000));
-      e.ps(1, ['720 1 node a 99999']);
+      e.ps(1, ['720 1 99999 node a']);
       const antes = Date.now();
       const r = await observar(e, { pasadas: 1 });
       const despues = Date.now();
@@ -226,7 +230,7 @@ describe('uptime: modo real simulado con precarga', () => {
     fs.mkdirSync(path.join(raiz, 'proc', '800'), { recursive: true });
     fs.writeFileSync(path.join(raiz, 'proc', 'uptime'), uptime);
     fs.writeFileSync(path.join(raiz, 'proc', '800', 'stat'), stat(800, 'node', ticks));
-    fs.writeFileSync(path.join(raiz, 'ps.txt'), '800 1 node a.js 99999\n');
+    fs.writeFileSync(path.join(raiz, 'ps.txt'), '800 1 99999 node a.js\n');
     return raiz;
   }
   test('sin variable de prueba usa /proc/uptime y Date.now (no cae a etimes)', async () => {
