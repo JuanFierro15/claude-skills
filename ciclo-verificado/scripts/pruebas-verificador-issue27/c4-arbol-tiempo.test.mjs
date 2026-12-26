@@ -10,6 +10,11 @@ import { ejecutarProcesoConLimite } from '../lib/procesos.mjs';
 // Alcanza para que los dos procesos se conecten tambien en un equipo ocupado.
 const LIMITE_MS = 6000;
 
+// Los procesos salen solos despues de que vence la prueba: antes, uno que nadie mato
+// pasaria por muerto.
+const LIMITE_PRUEBA_MS = 40000;
+const RESPALDO_MS = LIMITE_PRUEBA_MS + 20000;
+
 // Un PID no dice si el proceso murio: el sistema se lo puede dar enseguida a otro.
 // Cada proceso de la prueba abre una conexion y manda su nombre. Si el proceso muere,
 // el sistema la cierra. `cierres` guarda la hora, o null si sigue abierta.
@@ -41,12 +46,13 @@ const abrirTestigo = async (t) => {
   return { puerto: servidor.address().port, cierres };
 };
 
-// Codigo que conecta un proceso con el testigo. Sin conexion, o a los 30 s, sale solo.
+// Codigo que conecta un proceso con el testigo. Sin conexion, o al vencer el respaldo,
+// sale solo.
 const conectar = (puerto, nombre) =>
-  `setTimeout(() => process.exit(0), 30000);
+  `setTimeout(() => process.exit(0), ${RESPALDO_MS});
   require('node:net').connect(${puerto}, '127.0.0.1').on('error', () => {}).on('close', () => process.exit()).write('${nombre}\\n');`;
 
-test('C4: al vencer el limite se cierra el arbol: timedOut true y proceso e hijo muertos', { timeout: 40000 }, async (t) => {
+test('C4: al vencer el limite se cierra el arbol: timedOut true y proceso e hijo muertos', { timeout: LIMITE_PRUEBA_MS }, async (t) => {
   const { puerto, cierres } = await abrirTestigo(t);
   const marca = randomUUID();
   const raiz = `raiz-${marca}`;
