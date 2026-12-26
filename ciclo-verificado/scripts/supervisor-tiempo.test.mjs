@@ -556,9 +556,9 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     const rapido = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: ['-e', 'process.stdout.write("ya")'],
-      limiteMs: 2000,
+      limiteMs: 60000,
       vigia: {
-        avisoMs: 500,
+        avisoMs: 30000,
         alAviso: async () => {
           llamadasRapido += 1;
           return 'cortar';
@@ -569,21 +569,26 @@ describe('C2. vigia en ejecutarProcesoConLimite', () => {
     assert.equal(rapido.cortado, false);
     assert.equal(rapido.exitCode, 0);
 
+    // La decision llega cuando el proceso ya cerro, tarde lo que tarde en arrancar. Si se
+    // aplicara, `extender` programaria otro aviso a los 80 ms.
     let llamadasPendiente = 0;
+    let avisarCierre;
+    const cierre = new Promise((resolve) => (avisarCierre = resolve));
     const resTerminoAntes = await ejecutarProcesoConLimite({
       cmd: process.execPath,
       args: ['-e', 'setTimeout(() => { process.stdout.write("listo"); }, 220);'],
-      limiteMs: 3000,
+      limiteMs: 30000,
       vigia: {
         avisoMs: 80,
         alAviso: async () => {
           llamadasPendiente += 1;
-          await new Promise((r) => setTimeout(r, 350));
-          return 'cortar';
+          await cierre;
+          return llamadasPendiente === 1 ? 'extender' : 'seguir';
         },
       },
     });
-    await new Promise((r) => setTimeout(r, 250));
+    avisarCierre();
+    await new Promise((r) => setTimeout(r, 1000));
     assert.equal(llamadasPendiente, 1);
     assert.equal(resTerminoAntes.cortado, false);
     assert.equal(resTerminoAntes.exitCode, 0);
