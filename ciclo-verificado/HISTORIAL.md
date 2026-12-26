@@ -271,6 +271,21 @@ reglas de delegación y de cuotas está en
   margen en las comparaciones: corrige los tres casos en la fuente y no
   toca las reglas de enlace que comparte Windows. Un margen tampoco
   separaba dos instancias del mismo segundo. macOS sigue con `etimes`.
+- **Huérfanos en Linux: marca y recolector** (26-12-2026, issue #107): el
+  ciclo no cerraba en Linux lo que dejaba un turno, porque el `ppid` de un
+  huérfano es el de un proceso vivo. Tomar por huérfano a todo hijo del PID 1
+  no servía: también lo son los servicios, y en un contenedor el PID 1 puede
+  ser el supervisor de otros. Tampoco bastaba la marca heredada en el entorno:
+  un servicio ajeno arrancado desde el turno la hereda y se la pasa a hijos
+  que siguen teniendo padre. Por eso se piden las dos. Con Chromium real, el
+  proceso principal conserva la marca.
+- **El primer padre, solo con la hora exacta** (26-12-2026, issue #107): con
+  `etimes`, dos procesos con el mismo PID pueden traer la misma hora, y usar
+  el primer padre cerraba uno ajeno más. En la duda se deja vivo.
+- **Sin segunda pasada de `taskkill` en Windows** (26-12-2026, issue #106): en
+  55 intentos escaparon 7 hijos y el observador eligió a los 7. De las
+  consultas que corren sin él, el único hijo largo es el `opencode` que lee la
+  llave de NaN: sin su padre terminó solo en menos de 1,2 s, dos de dos.
 
 ## agy (`referencia/agy.md`)
 

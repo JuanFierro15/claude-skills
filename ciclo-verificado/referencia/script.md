@@ -678,7 +678,23 @@ demás motores no cambian.
      (`hastaMs`, la hora del evento `exit`, no la de `close`); si no hay una
      hora válida, no se enlaza. Si las listas muestran una instancia más
      nueva de la raíz que no es la del script, el hijo no es de la raíz.
+     Tampoco lo es si nació antes que la raíz verdadera.
    - Cada cierre queda en `procesosCerrados` y en el log.
+
+   Huérfanos en Linux (issue #107): al morir un proceso, sus hijos pasan a
+   colgar de otro vivo, el PID 1 o un subrecolector, y su `ppid` ya no dice
+   de quién eran. Por eso la foto final trae dos datos más por proceso:
+   - `inicioExacto`: `true` si la hora salió de `/proc`. Solo entonces la
+     cadena parte de la primera vez que se vio el proceso, con el padre que
+     tenía. Sin él (con `etimes`, o en Windows) decide el padre de la foto
+     final.
+   - `huerfano`: `true` solo si su entorno trae la marca de este ciclo
+     (`CICLO_MARCA_<id>=1`, que `ejecutarProcesoConLimite` pone fuera de
+     Windows) **y** su padre es el que recoge a los huérfanos. Ese lo averigua
+     el observador al arrancar, con un `sh` cuyo padre termina enseguida. Si
+     no lo consigue, o si es el propio ciclo, ningún proceso cuenta como
+     huérfano. Aun con `true`, tiene que haber nacido en el turno y nombrar
+     el repo o ser un navegador headless.
 
    Hora de inicio en Unix (issue #40): el observador lista con `ps` y, en
    Linux, toma la hora de cada proceso del campo 22 de `/proc/<pid>/stat`
@@ -698,7 +714,18 @@ demás motores no cambian.
    en una pasada, ese proceso no entra en esa lista: un observador nunca
    mezcla las dos fuentes.
 
-   Límites: en macOS, sin `/proc`, sigue `etimes`, así que un PID
+   Límites del cierre:
+   - En Windows, un hijo que nace mientras `taskkill /T` cierra el árbol (unos
+     100 ms) puede escaparse. En un turno lo cierra el observador: en 55
+     intentos escaparon 7 hijos, y eligió a los 7 (26-12-2026, issue #106). Las
+     consultas sin observador (cuota de Gemini, llave de NaN, supervisor) solo
+     usan `taskkill` si vencen por tiempo, y en lo medido lo que lanzan termina
+     solo.
+   - En Linux, un proceso que borra su entorno (`env -i`) pierde la marca, y
+     queda vivo si tampoco se le vio con su padre.
+   - Si no se averigua quién recoge a los huérfanos, no hay aviso (issue #123).
+
+   Límites de la hora: en macOS, sin `/proc`, sigue `etimes`, así que un PID
    reutilizado dentro del mismo segundo todavía puede enlazar un proceso
    ajeno, y siguen abiertos los casos de la revisión del PR #36 (copiados en
    la issue #40). En Linux, el `ppid`, el nombre y el comando salen de `ps`
@@ -1222,8 +1249,9 @@ una carpeta:
     `CICLO_OBSERVADOR_UNIX_PRUEBA`: la ruta a un JSON con `procRaiz` (un
     `/proc` falso con `uptime`), `ps` (un `.mjs` que hace de `ps`, como
     `scripts/pruebas/ps-falso.mjs`), `clkTck` (la salida de `getconf`, o
-    `null` para que falle) y `ahoraMs` (opcional). Sin la variable, el
-    script usa `/proc`, `ps` y `getconf` reales.
+    `null` para que falle), `ahoraMs` (opcional) y `recolector` (el PID que
+    recoge a los huérfanos; sin él, ninguno cuenta). Sin la variable, el
+    script usa `/proc`, `ps`, `getconf` y `sh` reales.
 
   El ayudante `ejecutarCiclo` de `ciclo.test.mjs` ya pone los dos; una
   carpeta `pruebas-verificador-*` nueva los pone en su propio lanzamiento.
