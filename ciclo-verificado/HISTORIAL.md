@@ -391,6 +391,25 @@ reglas de delegación y de cuotas está en
   de Juan): el par sin NaN pasa de agy y Sonnet a Sonnet y Opus, el mismo del
   respaldo. Opus sale de la lista de revisores (antes podía revisar los PR de ese
   par, issue #53), porque ahora verifica sus bloques.
+- **Carbon solo donde hace falta** (26-12-2026, decisión de Juan). Medidas sus 22
+  revisiones desde el 24-12, casi todas después de un `APROBADO` de Neon:
+
+  | | Revisiones | Pidió cambios | Gasto de la semanal |
+  |---|---|---|---|
+  | Primera en el PR | 11 | 9 | 70 puntos |
+  | Re-revisión | 11 | 5 | 61 puntos |
+
+  Cuatro de esos cinco eran huecos en pruebas (`plantilla-sitios` #29 y
+  `claude-skills` #108). El quinto era quién puede ver datos (`plantilla-sitios`
+  #28), y por eso es una excepción. Fuera de ella, en las re-revisiones de código del
+  producto no encontró nada nuevo. La regla ahorra cerca del 40 % de su gasto y deja pasar
+  huecos como esos cuatro. Revisarla si se escapa algo que Carbon habría visto
+  (`escapes-del-ciclo.md`).
+- **La coordinadora autoriza las rondas de los arreglos chicos** (26-12-2026,
+  decisión de Juan). Esa mañana se le consultaron tres rondas de tres PR, dijo que sí
+  a todas, y dos esperaron más de tres horas a que despertara. Dos de los arreglos
+  eran de una constante y de un signo. El tope de la quinta evita que un PR gaste
+  cuota sin que él lo note.
 
 ## Poda del 10-12-2026
 

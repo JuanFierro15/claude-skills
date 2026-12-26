@@ -123,6 +123,25 @@ Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
    En la tercera ronda de cualquier PR, si al tachar al supervisor no queda
    nadie, el PR espera a que se renueve la cuota de Gemini.
 
+**Cuándo no hace falta Carbon** (decisión de Juan). En un PR de nivel alto basta
+Neon, y no cuenta como que falte un revisor, si:
+
+- **solo cambia pruebas:** ningún archivo que use el producto, el CI o una
+  herramienta, tampoco una guía;
+- **es gemelo** de un PR que revisa Carbon: el mismo cambio llevado a otro
+  repositorio, donde solo cambian nombres y rutas. Al encargo de Neon para el gemelo
+  se le suma la diferencia entre los dos. Lo que Carbon encuentre en el original se
+  corrige en ambos, y el gemelo no se fusiona hasta que el original esté aprobado.
+  Si trae algo propio de nivel alto, no es gemelo;
+- **es una re-revisión:** Carbon ya revisó el PR una vez y se corrigió lo que
+  pidió. Neon recibe el informe de Carbon y comprueba cada punto. Carbon vuelve
+  solo si lo que cambió desde el último commit que revisó:
+  - cambia el diseño;
+  - toca quién puede ver, cambiar o borrar datos; o
+  - agrega más de unas 100 líneas, sin contar las pruebas.
+
+En la duda, revisa Carbon. El encargo dice cuál de los tres casos es.
+
 DeepSeek y GLM no están en la lista: escriben y verifican el código en el
 ciclo. Y al revés: los modelos de Gemini, con agy, solo revisan PR, nunca
 implementan ni verifican bloques, tampoco con Miguel (decisión de Juan).
@@ -134,8 +153,9 @@ implementan ni verifican bloques, tampoco con Miguel (decisión de Juan).
 | Con bloques de DeepSeek y GLM | Neon | Neon y Carbon | Sonnet |
 | Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) o verificados por Sonnet | Neon | Neon y Carbon | Espera |
 
-Sin cuota de Gemini, los de nivel alto siempre esperan, y también la
-tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
+En los de nivel alto, Carbon va solo donde hace falta (arriba). Sin cuota de
+Gemini siempre esperan, y también la tercera ronda que autorizó Sonnet como
+supervisor, donde la tabla dice Sonnet.
 Si un PR mezcla bloques de varias filas, se aplica el procedimiento, no la
 tabla. Tampoco revisa Sonnet si propuso el diseño que se usó.
 
@@ -177,7 +197,8 @@ del proyecto.
 
 Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 
-Nivel: <alto, normal o ligero>, porque <motivo>. Si crees que es más alto, dilo:
+Nivel: <alto, normal o ligero>, porque <motivo>. <en alto sin Carbon, cuál de los
+tres casos de la sección 1 es> Si crees que es más alto, dilo:
 lo puedes subir. Si lo subes a alto, bloquea todo hallazgo que se reproduce,
 aunque sea raro.
 
@@ -267,11 +288,22 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
   descartan, con el motivo.
 - **Con bloqueantes,** se corrigen y se pide una re-revisión. Si siguen tras
   dos rondas, se sigue "Antes de la tercera ronda". Antes de una cuarta, siempre
-  se para y se consulta a Juan.
+  se para y se consulta a Juan, salvo un arreglo chico.
+- **Arreglo chico** (decisión de Juan): donde hay sesión coordinadora, ella autoriza
+  de la tercera a la quinta ronda, sin supervisor ni consulta, si el arreglo cumple
+  las tres:
+  - cambia menos de unas 20 líneas, sin contar las pruebas;
+  - no cambia el diseño ni algo que Juan ya aprobó;
+  - corrige todos los bloqueantes de la ronda, sin dejar nada pendiente.
+
+  Le cuenta a Juan cada ronda que autoriza. Los revisores tienen que aprobar igual.
+  Desde la sexta decide siempre Juan.
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
   quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
-  (aunque ahora haya cuota para uno que va antes en la lista), y se suman los
-  que falten si el PR pasó a nivel alto. Un revisor nuevo
+  (aunque ahora haya cuota para uno que va antes en la lista). Carbon solo vuelve
+  si se da una de las tres excepciones de la re-revisión (sección 1), y se suma si
+  no había revisado y ahora hace falta: el PR pasó a nivel alto o dejó de cambiar
+  solo pruebas, por ejemplo. Un revisor nuevo
   recibe los puntos de la ronda anterior y, si es de Claude, el resultado de
   las pruebas.
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
@@ -286,7 +318,8 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 
 ### Antes de la tercera ronda
 
-El supervisor decide si el arreglo que propone Opus se corrige y se revisa sin
+Si es un arreglo chico y hay coordinadora, decide ella (arriba). Si no, el
+supervisor decide si el arreglo que propone Opus se corrige y se revisa sin
 esperar a Juan. No fusiona ni reemplaza al revisor: la tercera ronda tiene que
 aprobar igual.
 
