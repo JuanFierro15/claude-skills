@@ -6,12 +6,13 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { ejecutarProcesoConLimite } from '../lib/procesos.mjs';
 
+// En Unix, EPERM dice que el proceso es de otro usuario: no es de la prueba.
 const vivo = (pid) => {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return error && error.code === 'EPERM';
+    return process.platform === 'win32' && error.code === 'EPERM';
   }
 };
 
@@ -34,10 +35,12 @@ const describir = (pid) => {
   }
 };
 
-// Si no se pudo leer la linea de comando: el proceso puede ser el de la prueba,
-// naciendo o muriendo. Windows la deja vacia; `ps` pone el nombre entre corchetes
-// (Linux) o parentesis (macOS). Uno `<defunct>` ya murio, asi que no cuenta.
-const sinComando = (proceso) => proceso === '' || /^(node(\.exe)?\||\|(\[[^\]]+\]|\([^)]+\)))$/i.test(proceso);
+// Si es un node del que no se pudo leer la linea de comando: puede ser el de la
+// prueba, naciendo o muriendo. Windows la deja vacia; `ps` pone el nombre entre
+// corchetes (Linux, donde puede ser el del hilo principal) o parentesis (macOS). Uno
+// `<defunct>` ya murio, y con otro nombre es ajeno.
+const sinComando = (proceso) =>
+  ['', 'node.exe|', '|[node]', '|[MainThread]', '|(node)'].includes(proceso);
 
 // Que el PID responda no basta: Windows lo puede dar a otro proceso en menos de
 // 600 ms. Devuelve el comando si es el de la prueba (lleva la marca), o null si
@@ -109,6 +112,8 @@ for (const ajeno of [
   'otro.exe|',
   'node.exe|node otro.js',
   '|node otro.js',
+  '|[kworker/0:1-events]',
+  '|(xpcproxy)',
   '|[node] <defunct>',
   '|[node] otro',
   '|(node) otro',
@@ -121,5 +126,16 @@ for (const ajeno of [
 }
 
 test('sigueVivo falla si nunca puede leer la linea de comando', async () => {
-  await assert.rejects(sigueVivo(process.pid, 'marca-1', () => '|[node]'), /no se pudo saber de quien es/);
+  await assert.rejects(sigueVivo(process.pid, 'marca-1', () => '|[node]'), {
+    name: 'Error',
+    message: `el PID ${process.pid} responde y no se pudo saber de quien es`,
+  });
 });
+
+test(
+  'en Unix, un proceso de otro usuario no es el de la prueba',
+  { skip: (process.platform === 'win32' || process.getuid() === 0) && 'hace falta Unix sin root' },
+  async () => {
+    assert.equal(await sigueVivo(1, 'marca-1', () => '|[node]'), null);
+  },
+);
