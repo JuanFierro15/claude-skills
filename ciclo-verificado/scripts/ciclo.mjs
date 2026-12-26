@@ -11,6 +11,7 @@ import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearS
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 import { etiquetasPar, leerRutaPermisosAgy, recargarEncargo, validarYLeerConfiguracion } from './lib/config.mjs';
 import { revisarRutasMotores } from './lib/revision-previa.mjs';
+import { armarMaterial, borrarCopia, describirChoques, describirMaterial } from './lib/material-previa.mjs';
 import { leerCupoNan, modelosNanDelPar } from './lib/cupo-nan.mjs';
 import { evaluarPresupuestoConEstado, leerCuotaAgy, mostrarPresupuesto, quitarReservaEstado } from './lib/presupuesto-gemini.mjs';
 import { mostrarMetricas } from './lib/metricas.mjs';
@@ -325,6 +326,7 @@ export async function main() {
     estadoCiclo.supervisor = {
       modelo: cfg.supervisor.modelo,
       effort: cfg.supervisor.effort,
+      ...(cfg.supervisor.revisionPrevia === false ? { revisionPrevia: false } : {}),
       llamadas: [],
       fallas: [],
       accesosFuera: [],
@@ -549,7 +551,9 @@ export async function main() {
       process.stderr.write(`AVISO supervisor: ${evento} r${ronda} ${rol} (${accionAplicada}): ${veredicto.causa}\n`);
     };
 
-    if (cfg.supervisor) {
+    if (cfg.supervisor?.revisionPrevia === false) {
+      log('supervisor: revision previa apagada (revisionPrevia: false)');
+    } else if (cfg.supervisor) {
       // Una foto que no se puede armar es una falla del supervisor: se anota y el ciclo sigue.
       const promptImplementadorFoto = promptPrimerTurnoImplementador(rutaInstruccion, cfg.implementador.motor, TEXTO_PREGUNTAR);
       let fotoDir = null;
@@ -570,34 +574,74 @@ export async function main() {
         const mensaje = err instanceof Error ? err.message : String(err);
         falloFoto = { ok: false, motivo: `no se pudo armar la foto: ${mensaje}`, segundos: 0 };
       }
+      const anotarFallaPrevia = (motivo, segundos = 0, extra = {}) => {
+        log(`supervisor: fallo en revision-previa: ${motivo}`);
+        estadoCiclo.supervisor.fallas.push({ evento: 'revision-previa', motivo, segundos, ...extra });
+      };
+      // Sin material, la revision previa se hace igual, con la plantilla de siempre.
+      let material = null;
+      if (fotoDir) {
+        try {
+          material = armarMaterial({
+            repo: cfg.repo,
+            instruccion: cfg.instruccionTexto,
+            criterios: cfg.criteriosContenido,
+            permitidos: cfg.permitidos,
+            pruebasVerificador: cfg.pruebasVerificador,
+            ignorar: cfg.ignorar,
+            comandoPrueba: cfg.comandoPrueba,
+            carpetaBloque: rutaExcluidaBloque,
+            destino: fotoDir,
+          });
+          const { omitidos, ambiguos } = material.datos;
+          log(`supervisor: ${describirMaterial(material.datos)}`);
+          if (omitidos.length + ambiguos.length > 0) estadoCiclo.supervisor.sinRevisar = { omitidos, ambiguos };
+        } catch (err) {
+          anotarFallaPrevia(`no se pudo armar el material: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       const resSup = falloFoto ?? await ejecutarSupervisor({
         fotoDir,
         modelo: cfg.supervisor.modelo,
         effort: cfg.supervisor.effort,
         env: process.env,
+        ...(material ? { material } : {}),
       });
+      if (material) {
+        const { errores, ajenas } = borrarCopia(material.copia);
+        if (errores.length > 0) anotarFallaPrevia(`no se pudo borrar la copia del material: ${errores.join('; ')}`);
+        if (ajenas.length > 0) log(`supervisor: material: quedan carpetas con algo que no creo el script: ${ajenas.join(', ')}`);
+      }
       if (fotoDir) auditarSesionSupervisor({ fotoDir, resSup });
+      const sinComprobar = resSup.decision?.sinComprobar ?? resSup.sinComprobar ?? [];
+      const conSinComprobar = sinComprobar.length > 0 ? { sinComprobar } : {};
+      if (sinComprobar.length > 0) {
+        log(`supervisor: revision-previa: ${sinComprobar.length} sin comprobar: ${describirChoques(sinComprobar)}`);
+      }
       if (!resSup.ok) {
-        log(`supervisor: fallo en revision-previa: ${resSup.motivo}`);
-        estadoCiclo.supervisor.fallas.push({
-          evento: 'revision-previa',
-          motivo: resSup.motivo,
-          segundos: resSup.segundos ?? 0,
+        anotarFallaPrevia(resSup.motivo, resSup.segundos ?? 0, {
           ...(resSup.consumo ? { consumo: resSup.consumo } : {}),
+          ...conSinComprobar,
         });
       } else {
         const { veredicto } = resSup;
+        const { accion: accionAplicada, choques } = resSup.decision ?? { accion: veredicto.accion, choques: [] };
         estadoCiclo.supervisor.llamadas.push({
           evento: 'revision-previa',
           accion: veredicto.accion,
+          ...(accionAplicada !== veredicto.accion ? { accionAplicada } : {}),
           tipoCausa: veredicto.tipoCausa,
           causa: veredicto.causa,
           evidencia: veredicto.evidencia,
+          ...(choques.length > 0 ? { choques } : {}),
+          ...conSinComprobar,
           segundos: resSup.segundos,
           consumo: resSup.consumo,
         });
-        if (veredicto.accion === 'avisar') {
-          const motivo = `revision previa: ${veredicto.causa}`;
+        if (accionAplicada === 'avisar') {
+          const porques = veredicto.accion === 'avisar' ? [veredicto.causa] : [];
+          if (choques.length > 0) porques.push(describirChoques(choques));
+          const motivo = `revision previa: ${porques.join('; ')}`;
           log(`ESCALADO REVISION_PREVIA: ${motivo}`);
           await finalizar('ESCALADO', 'REVISION_PREVIA', motivo, 1);
           return;

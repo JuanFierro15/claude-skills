@@ -18,6 +18,14 @@ export const RUTA_PLANTILLA_SUPERVISOR = path.join(RAIZ_SKILL, 'plantillas', 'su
 
 export const RUTA_ESQUEMA_SUPERVISOR = path.join(RAIZ_SKILL, 'esquemas', 'supervisor.json');
 
+// Las de la revision previa con material; sin el, sigue con las de arriba.
+export const RUTA_PLANTILLA_REVISION_PREVIA = path.join(RAIZ_SKILL, 'plantillas', 'revision-previa.md');
+
+export const RUTA_ESQUEMA_REVISION_PREVIA = path.join(RAIZ_SKILL, 'esquemas', 'revision-previa.json');
+
+// Archivos de la foto que el veredicto puede citar, ademas del material.
+const ARCHIVOS_CITABLES = ['instruccion.md', 'criterios.md', 'ciclo.json', 'aclaraciones.md', 'agy-settings.json'];
+
 export const EVENTOS_SUPERVISOR = ['revision-previa', 'negacion', 'tiempo', 'veredicto-invalido', 'pregunta', 'permiso', 'revision-pr'];
 
 export const ACCIONES_SUPERVISOR = ['continuar', 'extender', 'cancelar', 'relanzar', 'avisar', 'responder', 'consultar', 'permitir', 'negar'];
@@ -361,6 +369,10 @@ export function armarFotoRevisionPrevia({
   fs.copyFileSync(rutaInstruccion, path.join(fotoDir, 'instruccion.md'));
   fs.copyFileSync(rutaCriterios, path.join(fotoDir, 'criterios.md'));
   fs.copyFileSync(rutaCiclo, path.join(fotoDir, 'ciclo.json'));
+  const rutaAclaraciones = path.join(bloqueDir, 'aclaraciones.md');
+  if (fs.statSync(rutaAclaraciones, { throwIfNoEntry: false })?.isFile()) {
+    fs.copyFileSync(rutaAclaraciones, path.join(fotoDir, 'aclaraciones.md'));
+  }
 
   const parUsaAgy = implementador.motor === 'agy' || verificador.motor === 'agy';
   if (parUsaAgy && ajustesAgy) {
@@ -776,8 +788,9 @@ export function agregarAvisoMd({
 
 /**
  * Lanza al supervisor sobre una foto y devuelve su veredicto validado.
- * `rutaPlantilla` permite probar con otra plantilla. No escribe ni borra nada
- * y nunca lanza.
+ * `rutaPlantilla` permite probar con otra plantilla. `material`, solo en
+ * `revision-previa`, es lo que devuelve `armarMaterial`: con el, el resultado trae
+ * ademas `decision`. No escribe ni borra nada y nunca lanza.
  */
 export async function ejecutarSupervisor(opciones) {
   try {
@@ -831,9 +844,77 @@ function validarModeloRevisionPr(modelo, { modeloPropuesta, revisores }) {
   return null;
 }
 
+// Los campos de cada lista del veredicto. Una cita corta o vacia no invalida:
+// queda sin comprobar.
+const LISTAS_VEREDICTO = {
+  revisadas: { archivo: tieneTexto, cita: esTexto, exige: tieneTexto },
+  choques: { archivo: tieneTexto, cita: esTexto, pide: esTexto, porque: tieneTexto },
+  rutas: { ruta: tieneTexto, seCambia: (valor) => typeof valor === 'boolean', cita: (valor) => valor === undefined || esTexto(valor) },
+};
+
+/**
+ * Separa las listas del veredicto de la revision previa. Una que falta cuenta
+ * como vacia. Devuelve `{ ok: true, base, listas }`, con el resto del veredicto en
+ * `base`, o `{ ok: false, motivo }` si una lista o una entrada esta mal formada.
+ */
+export function separarListas(veredicto) {
+  if (!esObjetoPlano(veredicto)) return { ok: false, motivo: 'debe ser un objeto' };
+  const base = { ...veredicto };
+  const listas = {};
+  for (const [nombre, campos] of Object.entries(LISTAS_VEREDICTO)) {
+    const lista = veredicto[nombre] === undefined ? [] : veredicto[nombre];
+    delete base[nombre];
+    if (!Array.isArray(lista)) return { ok: false, motivo: `${nombre} debe ser un arreglo` };
+    for (let i = 0; i < lista.length; i += 1) {
+      const entrada = lista[i];
+      if (!esObjetoPlano(entrada)) return { ok: false, motivo: `${nombre}[${i}] debe ser un objeto` };
+      const extra = Object.keys(entrada).find((campo) => !Object.hasOwn(campos, campo));
+      if (extra !== undefined) return { ok: false, motivo: `${nombre}[${i}]: campo no permitido: ${extra}` };
+      const malo = Object.keys(campos).find((campo) => !campos[campo](entrada[campo]));
+      if (malo !== undefined) return { ok: false, motivo: `${nombre}[${i}].${malo} falta o no vale` };
+    }
+    listas[nombre] = lista;
+  }
+  return { ok: true, base, listas };
+}
+
+// Valida el veredicto con sus listas y decide con ellas. Lo que no se pudo
+// comprobar vuelve tambien cuando el veredicto no vale.
+function juzgarConMaterial(crudo, { material, textosFoto, fotoDir }) {
+  const separado = separarListas(crudo);
+  if (!separado.ok) return veredictoInvalido(separado.motivo);
+  const validacion = validarVeredictoSupervisor(separado.base, 'revision-previa');
+  if (!validacion.valido) return validacion;
+  const { veredicto } = validacion;
+  const { valido, motivo, ...decision } = material.decidir({
+    accion: veredicto.accion,
+    listas: separado.listas,
+    textosFoto,
+    fotoDir,
+  });
+  if (!valido) return { ...veredictoInvalido(motivo), sinComprobar: decision.sinComprobar };
+  return { valido: true, veredicto, decision };
+}
+
+function leerTextosFoto(fotoDir) {
+  const textos = new Map();
+  for (const nombre of ARCHIVOS_CITABLES) {
+    const ruta = path.join(fotoDir, nombre);
+    if (fs.existsSync(ruta)) textos.set(nombre, fs.readFileSync(ruta, 'utf8'));
+  }
+  return textos;
+}
+
+// La llamada es una sola y no se retoma: una cache de una hora, que cuesta mas
+// escribir, no se aprovecha.
+function entornoConMaterial(env = process.env) {
+  return { ...env, CLAUDE_CODE_PROMPT_CACHE_TTL: env.CLAUDE_CODE_PROMPT_CACHE_TTL || '5m' };
+}
+
 async function supervisarFoto(opciones) {
   if (!esObjetoPlano(opciones)) return configuracionInvalida('las opciones deben ser un objeto');
-  const { fotoDir, modelo, effort, timeoutMinutos = 10, env, rutaPlantilla = RUTA_PLANTILLA_SUPERVISOR } = opciones;
+  const { fotoDir, modelo, effort, timeoutMinutos = 10, env, material } = opciones;
+  const { rutaPlantilla = material ? RUTA_PLANTILLA_REVISION_PREVIA : RUTA_PLANTILLA_SUPERVISOR } = opciones;
   const lectura = validarFoto(fotoDir);
   if (!lectura.ok) return { ok: false, motivo: lectura.motivo };
   if (!esTextoNoVacio(modelo) || modelo.trim().length === 0) {
@@ -849,6 +930,9 @@ async function supervisarFoto(opciones) {
   if (foto.evento === 'revision-pr') {
     const falla = validarModeloRevisionPr(modelo, foto.revisionPr);
     if (falla) return falla;
+  }
+  if (material && foto.evento !== 'revision-previa') {
+    return configuracionInvalida('material solo vale en revision-previa');
   }
   const carpetaFoto = path.resolve(fotoDir);
 
@@ -866,7 +950,9 @@ async function supervisarFoto(opciones) {
   if (!armado.ok) return { ok: false, motivo: armado.motivo };
 
   const inicioMs = Date.now();
-  const esquemaLinea = JSON.stringify(JSON.parse(fs.readFileSync(RUTA_ESQUEMA_SUPERVISOR, 'utf8')));
+  const rutaEsquema = material ? RUTA_ESQUEMA_REVISION_PREVIA : RUTA_ESQUEMA_SUPERVISOR;
+  const esquemaLinea = JSON.stringify(JSON.parse(fs.readFileSync(rutaEsquema, 'utf8')));
+  const textosFoto = material ? leerTextosFoto(carpetaFoto) : null;
   const args = ['-p', armado.prompt, '--model', modelo];
   if (effort) args.push('--effort', effort);
   args.push(
@@ -883,7 +969,13 @@ async function supervisarFoto(opciones) {
     TEXTO_MODO_SUPERVISOR,
   );
 
-  const proc = await ejecutarMotor({ motor: 'claude', args, cwd: carpetaFoto, timeoutMinutos, env });
+  const proc = await ejecutarMotor({
+    motor: 'claude',
+    args,
+    cwd: carpetaFoto,
+    timeoutMinutos,
+    env: material ? entornoConMaterial(env) : env,
+  });
   const segundos = segundosDesde(inicioMs);
   if (proc.spawnError) {
     return { ok: false, motivo: `no se pudo ejecutar claude: ${proc.spawnError}`, consumo: null, segundos };
@@ -915,9 +1007,12 @@ async function supervisarFoto(opciones) {
   if (!normalizada.structured_output) {
     return fallo('la salida del supervisor no trae el veredicto estructurado');
   }
-  const validacion = validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
-  if (!validacion.valido) return fallo(validacion.motivo);
-  return { ok: true, veredicto: validacion.veredicto, consumo, segundos, sessionId, permissionDenials };
+  const validacion = material
+    ? juzgarConMaterial(normalizada.structured_output, { material, textosFoto, fotoDir: carpetaFoto })
+    : validarVeredictoSupervisor(normalizada.structured_output, foto.evento);
+  const { valido, motivo, ...juicio } = validacion;
+  if (!valido) return { ...fallo(motivo), ...juicio };
+  return { ok: true, ...juicio, consumo, segundos, sessionId, permissionDenials };
 }
 
 // Lee `--modelo`, `--effort` y `--timeout` de `args`; devuelve null si falta

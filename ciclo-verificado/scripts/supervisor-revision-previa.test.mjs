@@ -6,14 +6,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   TEXTO_TERMINAL_OPENCODE,
   armarFotoRevisionPrevia,
+  ejecutarSupervisor,
   promptPrimerTurnoImplementador,
   validarFoto,
+  validarVeredictoSupervisor,
+  validarYLeerConfiguracion,
 } from './ciclo.mjs';
+import { decidirRevisionPrevia } from './lib/material-previa.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_SKILL = path.resolve(DIR, '..');
@@ -782,7 +786,7 @@ describe('C7. fallas del supervisor no detienen ni escalan el ciclo', () => {
     fs.mkdirSync(path.join(copia, 'scripts'), { recursive: true });
     fs.copyFileSync(RUTA_CICLO, path.join(copia, 'scripts', 'ciclo.mjs'));
     fs.cpSync(path.join(DIR, 'lib'), path.join(copia, 'scripts', 'lib'), { recursive: true });
-    fs.appendFileSync(path.join(copia, 'plantillas', 'supervisor.md'), '\n{{DESCONOCIDO}}\n');
+    fs.appendFileSync(path.join(copia, 'plantillas', 'revision-previa.md'), '\n{{DESCONOCIDO}}\n');
 
     const escAgy = path.join(env.raiz, 'agy.json');
     const escClaude = path.join(env.raiz, 'claude.json');
@@ -886,7 +890,7 @@ describe('C9. dos corridas seguidas en la misma carpeta del bloque', () => {
     assert.equal(r2.opencode.length, 2);
     assert.equal(fs.existsSync(path.join(env.fotoDir, 'archivo-viejo.txt')), false);
     assert.equal(fs.existsSync(path.join(env.fotoDir, 'agy-settings.json')), false);
-    assert.deepEqual(fs.readdirSync(env.fotoDir).sort(), ['ciclo.json', 'criterios.md', 'foto.json', 'instruccion.md']);
+    assert.deepEqual(fs.readdirSync(env.fotoDir).sort(), ['ciclo.json', 'criterios.md', 'foto.json', 'instruccion.md', 'material.json']);
   });
 });
 
@@ -917,5 +921,417 @@ describe('C10 y C11. plantilla y documentacion', () => {
     const skillMd = fs.readFileSync(path.join(RAIZ_SKILL, 'SKILL.md'), 'utf8');
     assert.ok(skillMd.includes('| `supervisor` |'));
     assert.ok(skillMd.includes('REVISION_PREVIA'));
+  });
+});
+
+// Claude falso que antes anota su entorno y lo que ve en la carpeta de la foto.
+// `codigo` corre despues, con esa carpeta como carpeta actual.
+function claudeEspia(env, codigo = '') {
+  const ruta = path.join(env.raiz, 'claude-espia.mjs');
+  const registro = path.join(env.raiz, 'espia.jsonl');
+  fs.writeFileSync(
+    ruta,
+    `import fs from 'node:fs';
+const material = fs.existsSync('material')
+  ? fs.readdirSync('material', { recursive: true }).map((r) => r.replaceAll('\\\\', '/')).filter((r) => r.endsWith('.txt')).sort()
+  : null;
+fs.appendFileSync(${JSON.stringify(registro)}, JSON.stringify({ ttl: process.env.CLAUDE_CODE_PROMPT_CACHE_TTL ?? null, material }) + '\\n');
+${codigo}
+await import(${JSON.stringify(pathToFileURL(CLAUDE_FALSO).href)});
+`,
+  );
+  return { extraEnv: { CICLO_CLAUDE: ruta }, leer: () => jsonl(registro) };
+}
+
+const PAR_CLAUDE = {
+  implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+  verificador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+};
+
+const PRUEBA_MENU = "test('menu', () => {\n  igual(opciones.length, 4);\n});\n";
+
+// Un repositorio con una prueba que el encargo hace fallar sin decirlo.
+function entornoConPrueba(t, ciclo = {}) {
+  const env = entorno(t, { supervisor: {}, comandoPrueba: 'node verificar.mjs pruebas tests/verif', ...ciclo });
+  fs.mkdirSync(path.join(env.repo, 'pruebas'));
+  fs.writeFileSync(path.join(env.repo, 'pruebas', 'menu.test.mjs'), PRUEBA_MENU);
+  git(env.repo, ['add', '-A']);
+  git(env.repo, ['commit', '-m', 'prueba']);
+  fs.writeFileSync(path.join(env.bloque, 'instruccion.md'), '[MODO EJECUTOR]\n\nAgrega una quinta opcion al menu.\n');
+  return env;
+}
+
+const REVISADA = { archivo: 'pruebas/menu.test.mjs', cita: 'igual(opciones.length, 4);', exige: 'cuatro opciones' };
+const CHOQUE = {
+  archivo: 'pruebas/menu.test.mjs',
+  cita: 'igual(opciones.length, 4);',
+  pide: 'Agrega una quinta opcion al menu',
+  porque: 'espera 4 opciones y habra 5',
+};
+const continuar = (extra = {}) => ({
+  accion: 'continuar', tipoCausa: 'ninguna', causa: 'todo en orden', evidencia: ['ciclo.json'], revisadas: [REVISADA], choques: [], rutas: [], ...extra,
+});
+
+describe('Revision previa con material', () => {
+  test('la llamada ve el material, con su plantilla, su esquema y la cache corta, y despues se borra la copia', (t) => {
+    const env = entornoConPrueba(t, PAR_CLAUDE);
+    fs.writeFileSync(path.join(env.bloque, 'aclaraciones.md'), 'El menu tiene cinco opciones.\n');
+    const espia = claudeEspia(env);
+    const r = correr(env, { claude: [pasoSupervisor(continuar()), implClaude(), verifClaude()], extraEnv: espia.extraEnv });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.resultado.supervisor.fallas, []);
+    const [llamada] = r.resultado.supervisor.llamadas;
+    assert.equal(llamada.accion, 'continuar');
+    for (const campo of ['accionAplicada', 'choques', 'sinComprobar']) assert.equal(Object.hasOwn(llamada, campo), false, campo);
+    assert.equal(Object.hasOwn(r.resultado.supervisor, 'sinRevisar'), false);
+    assert.equal(Object.hasOwn(r.resultado.supervisor, 'revisionPrevia'), false);
+    assert.deepEqual(espia.leer(), [
+      { ttl: '5m', material: ['pruebas/menu.test.mjs.txt'] },
+      { ttl: null, material: null },
+      { ttl: null, material: null },
+    ]);
+    assert.match(valorDe(r.claude[0].argv, '-p'), /# Revisión previa de un bloque/);
+    assert.ok(valorDe(r.claude[0].argv, '-p').includes(env.fotoDir));
+    const esquema = JSON.parse(valorDe(r.claude[0].argv, '--json-schema'));
+    assert.deepEqual(esquema.required, ['accion', 'tipoCausa', 'causa', 'evidencia', 'revisadas', 'choques', 'rutas']);
+    assert.deepEqual(fs.readdirSync(env.fotoDir).sort(), [
+      'aclaraciones.md', 'ciclo.json', 'criterios.md', 'foto.json', 'instruccion.md', 'material.json',
+    ]);
+    assert.equal(fs.readFileSync(path.join(env.fotoDir, 'aclaraciones.md'), 'utf8'), 'El menu tiene cinco opciones.\n');
+    const datos = JSON.parse(fs.readFileSync(path.join(env.fotoDir, 'material.json'), 'utf8'));
+    assert.deepEqual(datos.archivos.map(({ ruta, bytes }) => [ruta, bytes]), [['pruebas/menu.test.mjs', PRUEBA_MENU.length]]);
+    assert.match(datos.archivos[0].sha256, /^[0-9a-f]{64}$/);
+    assert.doesNotMatch(r.stderr, /quedan carpetas|sin comprobar/);
+    assert.match(r.stderr, /supervisor: material: 1 pruebas y 0 archivos; comandoPrueba no corre otras 0 pruebas; sin revisar 0\r?\n/);
+
+    // Otra corrida arma el material con el repositorio de ese momento.
+    fs.writeFileSync(path.join(env.repo, 'pruebas', 'menu.test.mjs'), 'igual(opciones.length, 5);\n');
+    fs.rmSync(path.join(env.raiz, 'claude.json.n'));
+    const r2 = correr(env, {
+      claude: [pasoSupervisor(continuar()), implClaude(), verifClaude()],
+      extraEnv: { ...espia.extraEnv, CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' },
+    });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.equal(
+      r2.resultado.supervisor.fallas[0].motivo,
+      'veredicto invalido: la cita no aparece en pruebas/menu.test.mjs',
+    );
+    assert.equal(espia.leer()[3].ttl, '1h');
+  });
+
+  test('continuar con un choque comprobado escala, sin lanzar ningun turno, y dice que archivo y por que', (t) => {
+    const env = entornoConPrueba(t);
+    const sinCita = { ...CHOQUE, cita: 'igual(opciones.length, 9);', porque: 'otra\nduda' };
+    const r = correr(env, { claude: [pasoSupervisor(continuar({ choques: [CHOQUE, sinCita] }))], agy: [implAgy(), verifAgy()] });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.resultado.estado, 'ESCALADO');
+    assert.equal(r.resultado.codigo, 'REVISION_PREVIA');
+    assert.equal(r.resultado.motivo, 'revision previa: pruebas/menu.test.mjs: espera 4 opciones y habra 5');
+    assert.equal(r.agy.length, 0);
+    const [llamada] = r.resultado.supervisor.llamadas;
+    assert.equal(llamada.accion, 'continuar');
+    assert.equal(llamada.accionAplicada, 'avisar');
+    assert.deepEqual(llamada.choques, [CHOQUE]);
+    assert.deepEqual(llamada.sinComprobar, [sinCita]);
+    assert.match(r.stderr, /supervisor: revision-previa: 1 sin comprobar: pruebas\/menu\.test\.mjs: otra duda\r?\n/);
+    assert.equal(fs.existsSync(path.join(env.fotoDir, 'material')), false);
+  });
+
+  test('continuar con una ruta sin permitir que la tarea obliga a cambiar escala; avisar junta su causa y los choques', (t) => {
+    const env = entornoConPrueba(t);
+    fs.writeFileSync(path.join(env.bloque, 'instruccion.md'), '[MODO EJECUTOR]\n\nEscribe el cambio en pruebas/notas.md.\n');
+    const rutas = [{ ruta: 'pruebas/notas.md', seCambia: true, cita: 'Escribe el cambio en pruebas/notas.md' }];
+    const porque = 'pruebas/notas.md: la tarea obliga a cambiarlo y permitidos no lo cubre';
+    const r = correr(env, { claude: [pasoSupervisor(continuar({ rutas }))] });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.resultado.motivo, `revision previa: ${porque}`);
+    assert.equal(r.agy.length, 0);
+
+    fs.rmSync(path.join(env.raiz, 'claude.json.n'));
+    const aviso = { accion: 'avisar', tipoCausa: 'orquestador', causa: 'falta un permiso', evidencia: ['ciclo.json'], rutas };
+    const r2 = correr(env, { claude: [pasoSupervisor(aviso)] });
+    assert.equal(r2.status, 1, r2.stderr);
+    assert.equal(r2.resultado.motivo, `revision previa: falta un permiso; ${porque}`);
+    assert.equal(Object.hasOwn(r2.resultado.supervisor.llamadas[0], 'accionAplicada'), false);
+  });
+
+  test('un veredicto incompleto es una falla que dice lo que falta y conserva lo que no se comprobo; el ciclo sigue', (t) => {
+    const env = entornoConPrueba(t);
+    const dudoso = { ...CHOQUE, pide: 'Quita todas las opciones' };
+    const r = correr(env, {
+      claude: [pasoSupervisor(continuar({ revisadas: undefined, choques: [dudoso] }))],
+      agy: [implAgy(), verifAgy()],
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.resultado.supervisor.llamadas, []);
+    const [falla] = r.resultado.supervisor.fallas;
+    assert.equal(falla.motivo, 'veredicto invalido: falta revisar pruebas/menu.test.mjs');
+    assert.deepEqual(falla.sinComprobar, [dudoso]);
+    assert.equal(falla.consumo.turno, 'supervisor');
+    assert.match(r.stderr, /1 sin comprobar: pruebas\/menu\.test\.mjs: espera 4/);
+  });
+
+  test('lo sensible y lo ambiguo salen en el log y en resultado.json, sin su contenido, aunque falle la llamada', (t) => {
+    const env = entornoConPrueba(t);
+    fs.writeFileSync(path.join(env.repo, 'clave.pem'), 'DATO-PRIVADO\n');
+    for (const carpeta of ['src', 'pruebas']) fs.writeFileSync(path.join(env.repo, carpeta, 'menu.js'), 'x\n');
+    git(env.repo, ['add', '-A']);
+    git(env.repo, ['commit', '-m', 'mas']);
+    fs.writeFileSync(path.join(env.bloque, 'instruccion.md'), '[MODO EJECUTOR]\n\nMira clave.pem y menu.js.\n');
+    const r = correr(env, { claude: [{ codigoSalida: 3 }], agy: [implAgy(), verifAgy()] });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.resultado.supervisor.sinRevisar, {
+      omitidos: [{ ruta: 'clave.pem', motivo: 'nombre sensible', prueba: false }],
+      ambiguos: [{ texto: 'menu.js', candidatas: ['pruebas/menu.js', 'src/menu.js'] }],
+    });
+    assert.match(r.stderr, /sin revisar 2: clave\.pem \(nombre sensible\), menu\.js \(nombra 2 archivos\)/);
+    assert.match(r.resultado.supervisor.fallas[0].motivo, /claude salio con codigo 3/);
+    assert.equal(fs.existsSync(path.join(env.fotoDir, 'material')), false);
+    for (const texto of [r.stderr, JSON.stringify(r.resultado), fs.readFileSync(path.join(env.fotoDir, 'material.json'), 'utf8')]) {
+      assert.equal(texto.includes('DATO-PRIVADO'), false);
+    }
+  });
+
+  test('con solo omitidos, o con solo ambiguos, tambien sale sinRevisar', (t) => {
+    const omitidos = [{ ruta: 'clave.pem', motivo: 'nombre sensible', prueba: false }];
+    const ambiguos = [{ texto: 'menu.js', candidatas: ['pruebas/menu.js', 'src/menu.js'] }];
+    const env = entornoConPrueba(t);
+    for (const ruta of ['clave.pem', 'src/menu.js', 'pruebas/menu.js']) fs.writeFileSync(path.join(env.repo, ruta), 'x\n');
+    for (const [nombre, esperado] of [['clave.pem', { omitidos, ambiguos: [] }], ['menu.js', { omitidos: [], ambiguos }]]) {
+      fs.writeFileSync(path.join(env.bloque, 'instruccion.md'), `[MODO EJECUTOR]\n\nMira ${nombre}. Agrega una quinta opcion al menu.\n`);
+      fs.rmSync(path.join(env.raiz, 'claude.json.n'), { force: true });
+      const r = correr(env, { claude: [pasoSupervisor(continuar({ choques: [CHOQUE] }))] });
+      assert.equal(r.status, 1, r.stderr);
+      assert.deepEqual(r.resultado.supervisor.sinRevisar, esperado, nombre);
+    }
+  });
+
+  test('una ruta que permitidos no controla no escala, y su motivo sale en el log y en resultado.json', (t) => {
+    const env = entornoConPrueba(t, { ignorar: ['informes/**'] });
+    fs.writeFileSync(path.join(env.repo, '.gitignore'), 'dist/\n');
+    git(env.repo, ['add', '-A']);
+    git(env.repo, ['commit', '-m', 'ignora']);
+    const cita = 'Agrega una quinta opcion al menu';
+    const casos = { 'dist/app.js': 'git la ignora', 'informes/x.md': 'la cubre ignorar', 'tests/verif/x.mjs': 'es de pruebasVerificador', '../fuera.md': 'queda fuera del repositorio' };
+    const rutas = Object.keys(casos).map((ruta) => ({ ruta, seCambia: true, cita }));
+    const r = correr(env, { claude: [pasoSupervisor(continuar({ rutas }))], agy: [implAgy(), verifAgy()] });
+    assert.equal(r.status, 0, r.stderr);
+    const [llamada] = r.resultado.supervisor.llamadas;
+    assert.deepEqual(llamada.sinComprobar, Object.entries(casos).map(([archivo, motivo]) => ({ archivo, cita, porque: `permitidos no la controla: ${motivo}` })));
+    assert.equal(Object.hasOwn(llamada, 'accionAplicada'), false);
+    assert.match(r.stderr, /4 sin comprobar: dist\/app\.js: permitidos no la controla: git la ignora; /);
+  });
+
+  test('un archivo en la carpeta del bloque, dentro del repositorio, no escala', (t) => {
+    const fuera = entornoConPrueba(t);
+    const bloque = path.join(fuera.repo, 'plan', 'b1');
+    fs.cpSync(fuera.bloque, bloque, { recursive: true });
+    const cita = 'Deja el reporte en plan/b1/reporte.md';
+    fs.writeFileSync(path.join(bloque, 'instruccion.md'), `[MODO EJECUTOR]\n\n${cita}.\n`);
+    const rutas = [{ ruta: 'plan/b1/reporte.md', seCambia: true, cita }];
+    const r = correr({ ...fuera, bloque }, { claude: [pasoSupervisor(continuar({ rutas }))], agy: [implAgy(), verifAgy()] });
+    assert.equal(r.status, 0, r.stderr);
+    const [llamada] = r.resultado.supervisor.llamadas;
+    assert.deepEqual(llamada.sinComprobar, [{ archivo: rutas[0].ruta, cita, porque: 'permitidos no la controla: es de la carpeta del bloque' }]);
+  });
+
+  test('si git falla al armar el material, se anota y la revision previa sigue como antes', (t) => {
+    const env = entornoConPrueba(t);
+    const indice = path.join(env.repo, '.git', 'index');
+    fs.writeFileSync(indice, 'roto');
+    // El supervisor falso quita el indice roto: el resto del ciclo tambien usa git.
+    const espia = claudeEspia(env, `fs.rmSync(${JSON.stringify(indice)}, { force: true });`);
+    const r = correr(env, {
+      claude: [pasoSupervisor({ accion: 'continuar', tipoCausa: 'ninguna', causa: 'ok', evidencia: ['a'] })],
+      agy: [implAgy(), verifAgy()],
+      extraEnv: espia.extraEnv,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.resultado.supervisor.fallas, [
+      { evento: 'revision-previa', motivo: 'no se pudo armar el material: no se pudo ejecutar git ls-files', segundos: 0 },
+    ]);
+    assert.match(r.stderr, /supervisor: fallo en revision-previa: no se pudo armar el material: /);
+    assert.equal(r.resultado.supervisor.llamadas[0].accion, 'continuar');
+    assert.deepEqual(espia.leer(), [{ ttl: null, material: null }]);
+    assert.match(valorDe(r.claude[0].argv, '-p'), /# Supervisión del ciclo verificado/);
+    assert.equal(Object.hasOwn(JSON.parse(valorDe(r.claude[0].argv, '--json-schema')).properties, 'revisadas'), false);
+    assert.equal(fs.existsSync(path.join(env.fotoDir, 'material.json')), false);
+  });
+
+  test('un archivo ajeno en material/ se queda y se dice; una copia que no se puede borrar es una falla', (t) => {
+    const env = entornoConPrueba(t);
+    const copia = 'material/pruebas/menu.test.mjs.txt';
+    const espia = claudeEspia(env, `fs.writeFileSync('material/ajeno.md', 'x'); fs.rmSync('${copia}'); fs.mkdirSync('${copia}');`);
+    const r = correr(env, { claude: [pasoSupervisor(continuar())], agy: [implAgy(), verifAgy()], extraEnv: espia.extraEnv });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.resultado.supervisor.llamadas.length, 1);
+    assert.equal(r.resultado.supervisor.fallas.length, 1);
+    assert.match(r.resultado.supervisor.fallas[0].motivo, /^no se pudo borrar la copia del material: .*menu\.test\.mjs\.txt: ya no es un archivo normal$/);
+    assert.match(r.stderr, /supervisor: material: quedan carpetas con algo que no creo el script: .*material/);
+    assert.equal(fs.existsSync(path.join(env.fotoDir, 'material', 'ajeno.md')), true);
+  });
+});
+
+describe('supervisor.revisionPrevia', () => {
+  test('false no arma la foto ni llama al supervisor antes del primer turno, y las preguntas siguen', (t) => {
+    const env = entornoConPrueba(t, { ...PAR_CLAUDE, supervisor: { revisionPrevia: false } });
+    const pregunta = implClaude();
+    pregunta.salida.result = 'Listo lo demas.\n\nPREGUNTA AL SUPERVISOR\nCual es el nombre de la opcion?';
+    const respuesta = { accion: 'responder', tipoCausa: 'orquestador', causa: 'faltaba', evidencia: ['a'], respuesta: 'Ayuda' };
+    const espia = claudeEspia(env);
+    const r = correr(env, {
+      claude: [pregunta, pasoSupervisor(respuesta), implClaude(), verifClaude()],
+      extraEnv: espia.extraEnv,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.resultado.supervisor.revisionPrevia, false);
+    assert.equal(fs.existsSync(env.fotoDir), false);
+    assert.deepEqual(r.resultado.supervisor.llamadas.map(({ evento }) => evento), ['pregunta']);
+    assert.deepEqual(r.resultado.supervisor.fallas, []);
+    assert.match(r.stderr, /supervisor: revision previa apagada \(revisionPrevia: false\)/);
+    assert.match(valorDe(r.claude[1].argv, '-p'), /# Supervisión del ciclo verificado/);
+    assert.deepEqual(espia.leer().map(({ ttl }) => ttl), [null, null, null, null]);
+  });
+
+  test('true hace la revision previa y no agrega el campo', (t) => {
+    const env = entornoConPrueba(t, { supervisor: { revisionPrevia: true } });
+    const r = correr(env, { claude: [pasoSupervisor(continuar({ choques: [CHOQUE] }))] });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.resultado.codigo, 'REVISION_PREVIA');
+    assert.equal(Object.hasOwn(r.resultado.supervisor, 'revisionPrevia'), false);
+  });
+
+  test('solo false queda en la configuracion leida, y no quita permisosEnVivo', (t) => {
+    const env = entorno(t);
+    const rutaCiclo = path.join(env.bloque, 'ciclo.json');
+    const cfg = JSON.parse(fs.readFileSync(rutaCiclo, 'utf8'));
+    const leer = (supervisor) => {
+      fs.writeFileSync(rutaCiclo, JSON.stringify({ ...cfg, supervisor }));
+      const leida = validarYLeerConfiguracion(env.bloque, env.bloqueNombre);
+      assert.equal(leida.ok, true, leida.motivo);
+      return leida.config.supervisor;
+    };
+    const base = { modelo: 'sonnet', effort: 'medium' };
+    assert.deepEqual(leer({ revisionPrevia: true }), base);
+    assert.deepEqual(leer({ permisosEnVivo: true, revisionPrevia: false }), { ...base, permisosEnVivo: true, revisionPrevia: false });
+  });
+
+  test('otro valor es error de configuracion sin lanzar nada', (t) => {
+    for (const valor of ['false', 0, null]) {
+      const env = entorno(t, { supervisor: { revisionPrevia: valor } });
+      const r = correr(env, { claude: [pasoSupervisor(continuar())], agy: [implAgy(), verifAgy()] });
+      assert.equal(r.status, 2, String(valor));
+      assert.equal(r.resultado.motivo, 'configuracion: supervisor.revisionPrevia debe ser booleano');
+      assert.equal(r.claude.length + r.agy.length, 0);
+    }
+  });
+});
+
+describe('aclaraciones.md en la foto', () => {
+  test('se copia si es un archivo; si es una carpeta, la foto se arma sin el', (t) => {
+    const env = entorno(t);
+    const aclaraciones = path.join(env.bloque, 'aclaraciones.md');
+    const rol = { motor: 'claude', modelo: 'sonnet', effort: null };
+    const armar = () => {
+      const fotoDir = armarFotoRevisionPrevia({
+        bloqueDir: env.bloque,
+        bloque: env.bloqueNombre,
+        rutaInstruccion: path.join(env.bloque, 'instruccion.md'),
+        rutaCriterios: path.join(env.bloque, 'criterios.md'),
+        rutaCiclo: path.join(env.bloque, 'ciclo.json'),
+        promptImplementador: 'x',
+        implementador: rol,
+        verificador: rol,
+        ajustesAgy: null,
+      });
+      return fs.readdirSync(fotoDir).sort();
+    };
+    const siempre = ['ciclo.json', 'criterios.md', 'foto.json', 'instruccion.md'];
+    fs.mkdirSync(aclaraciones);
+    assert.deepEqual(armar(), siempre);
+    fs.rmdirSync(aclaraciones);
+    fs.writeFileSync(aclaraciones, 'dicho\n');
+    assert.deepEqual(armar(), ['aclaraciones.md', ...siempre]);
+  });
+});
+
+describe('ejecutarSupervisor y las listas', () => {
+  test('sin material, revision-previa rechaza las listas nuevas, como los demas eventos', () => {
+    for (const [evento, accion, tipoCausa] of [['revision-previa', 'continuar', 'ninguna'], ['tiempo', 'extender', 'ninguna']]) {
+      for (const lista of ['revisadas', 'rutas', 'choques']) {
+        assert.deepEqual(validarVeredictoSupervisor({ accion, tipoCausa, causa: 'x', evidencia: ['a'], [lista]: [] }, evento), {
+          valido: false,
+          motivo: `veredicto invalido: campo no permitido: ${lista}`,
+        });
+      }
+    }
+  });
+
+  test('material solo vale en revision-previa, y con el un veredicto mal formado no vale', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sup-material-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const foto = { version: 1, bloque: 'b', detalleEvento: '', llamadas: [] };
+    const escribirFoto = (extra) => fs.writeFileSync(path.join(dir, 'foto.json'), JSON.stringify({ ...foto, ...extra }));
+    const escenario = path.join(dir, 'claude.json');
+    const env = { ...process.env, CLAUDE_FALSO_ESCENARIO: escenario };
+    const anterior = process.env.CICLO_CLAUDE;
+    process.env.CICLO_CLAUDE = CLAUDE_FALSO;
+    t.after(() => {
+      if (anterior === undefined) delete process.env.CICLO_CLAUDE;
+      else process.env.CICLO_CLAUDE = anterior;
+    });
+    const vacio = {
+      datos: { pruebas: [], fueraDePermitidos: [] },
+      textos: new Map(),
+      existentes: new Set(),
+      permitidos: ['src/**'],
+      pruebasVerificador: null,
+      ignorar: [],
+      bases: [],
+      ignoradaPorGit: () => false,
+    };
+    const material = { decidir: (juicio) => decidirRevisionPrevia({ ...juicio, material: vacio }) };
+
+    escribirFoto({
+      evento: 'tiempo',
+      turno: { rol: 'implementador', motor: 'claude', modelo: 'opus', ronda: 0, minutosTranscurridos: 1, timeoutMinutos: 2, extensiones: 0 },
+    });
+    assert.deepEqual(await ejecutarSupervisor({ fotoDir: dir, modelo: 'sonnet', env, material }), {
+      ok: false,
+      motivo: 'configuracion: material solo vale en revision-previa',
+    });
+
+    escribirFoto({ evento: 'revision-previa', turno: null });
+    const casos = [
+      [continuar({ rutas: null }), 'rutas debe ser un arreglo'],
+      [continuar({ accion: 'relanzar', revisadas: [] }), 'la accion relanzar no esta permitida en el evento revision-previa'],
+      [continuar({ revisadas: [], otra: [] }), 'campo no permitido: otra'],
+      ['texto', 'debe ser un objeto'],
+    ];
+    // Cada archivo de la foto se puede citar para una ruta.
+    const citables = ['instruccion.md', 'criterios.md', 'ciclo.json', 'aclaraciones.md', 'agy-settings.json'];
+    for (const nombre of citables) fs.writeFileSync(path.join(dir, nombre), `dicho solo en ${nombre}\n`);
+    const rutaCitada = (nombre) => ({ ruta: 'config/menu.json', seCambia: true, cita: `dicho solo en ${nombre}` });
+    fs.writeFileSync(escenario, JSON.stringify([
+      ...casos.map(([veredicto]) => pasoSupervisor(veredicto)),
+      ...citables.map((nombre) => pasoSupervisor(continuar({ revisadas: [], rutas: [rutaCitada(nombre)] }))),
+      pasoSupervisor(continuar({ revisadas: [] })),
+    ]));
+    for (const [, motivo] of casos) {
+      const res = await ejecutarSupervisor({ fotoDir: dir, modelo: 'sonnet', env, material });
+      assert.equal(res.motivo, `veredicto invalido: ${motivo}`);
+      assert.equal(res.ok, false);
+    }
+    for (const nombre of citables) {
+      const res = await ejecutarSupervisor({ fotoDir: dir, modelo: 'sonnet', env, material });
+      assert.deepEqual([res.decision.accion, res.decision.choques.length], ['avisar', 1], nombre);
+    }
+    // Sin `env` corre con el de este proceso, que no cambia.
+    process.env.CLAUDE_FALSO_ESCENARIO = escenario;
+    t.after(() => delete process.env.CLAUDE_FALSO_ESCENARIO);
+    const bien = await ejecutarSupervisor({ fotoDir: dir, modelo: 'sonnet', material });
+    assert.equal(Object.hasOwn(process.env, 'CLAUDE_CODE_PROMPT_CACHE_TTL'), false);
+    assert.deepEqual(bien.decision, { accion: 'continuar', choques: [], sinComprobar: [] });
+    assert.deepEqual(Object.keys(bien.veredicto).sort(), ['accion', 'causa', 'evidencia', 'tipoCausa']);
   });
 });
