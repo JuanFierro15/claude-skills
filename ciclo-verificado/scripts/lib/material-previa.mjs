@@ -371,10 +371,14 @@ function resumirFaltan(rutas) {
   return `${rutas.slice(0, LIMITE_FALTAN).join(', ')}${mas}`;
 }
 
+function quedaFuera(ruta) {
+  return /^(?:\/|[a-z]:\/|~\/|\.\.(?:\/|$))/i.test(ruta);
+}
+
 // Por que el control de archivos del ciclo no mira `ruta`, o null si la mira. A
 // git se le pregunta de ultimo: es un proceso por ruta.
 function porqueNoSeControla(ruta, { pruebasVerificador, ignorar, carpetaBloque, ignoradaPorGit }) {
-  if (/^(?:\/|[a-z]:\/|~\/|\.\.(?:\/|$))/i.test(ruta)) return 'queda fuera del repositorio';
+  if (quedaFuera(ruta)) return 'queda fuera del repositorio';
   if (estaEnCarpeta(ruta, pruebasVerificador)) return 'es de pruebasVerificador';
   if (esDelBloque(ruta, carpetaBloque)) return 'es de la carpeta del bloque';
   if (coincideAlgunGlob(ruta, ignorar)) return 'la cubre ignorar';
@@ -412,7 +416,9 @@ export function decidirRevisionPrevia({ accion, listas, material, textosFoto }) 
   const pedidas = new Map(datos.fueraDePermitidos.map((ruta) => [sinFinal(ruta, '/'), ruta]));
   // Un `src/**` del encargo dice que `src` es una carpeta aunque todavia no exista.
   const deGlobs = new Set([...permitidos, ...material.ignorar].map(normalizarRuta));
-  const esCarpeta = (ruta) => material.esCarpeta(ruta) ?? (deGlobs.has(`${ruta}/**`) || undefined);
+  // Fuera del repositorio no se mira el disco. La barra, por `C:` y `~`.
+  const esCarpeta = (ruta) =>
+    quedaFuera(`${ruta}/`) ? undefined : (material.esCarpeta(ruta) ?? (deGlobs.has(`${ruta}/**`) || undefined));
   const vistas = new Set();
   for (const { ruta, seCambia, cita } of listas.rutas) {
     const relativa = rutaDelVeredicto(ruta, bases, esCarpeta);

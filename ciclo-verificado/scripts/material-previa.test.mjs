@@ -1120,6 +1120,18 @@ describe('decidirRevisionPrevia', () => {
     for (const ruta of ['/', '//', 'C:/', 'C:\\', '~/', '../']) assert.deepEqual(con(ruta, ['src/**']), [], ruta);
   });
 
+  test('de una ruta fuera del repositorio no se mira el disco', () => {
+    const cita = 'Cambia config/menu.json';
+    const miradas = [];
+    const esCarpeta = (ruta) => { miradas.push(ruta); return true; };
+    const fuera = ['/', '/tmp', '/tmp/', 'C:/', 'D:\\otra', '~/', '~/x', '..', '../', '../hermano', 'src/../../hermano/', 'C:/casos/otro'];
+    const con = (rutas) => decidir({ rutas: rutas.map((ruta) => ({ ruta, seCambia: true, cita })), extra: { esCarpeta } });
+    const { choques, sinComprobar } = con(fuera);
+    assert.deepEqual([choques, sinComprobar.length, miradas], [[], fuera.length, []]);
+    con(['..docs/x', 'C:/casos/repo/docs']);
+    assert.deepEqual(miradas, ['..docs/x', 'docs']);
+  });
+
   test('una ruta que permitidos no controla no frena y queda en sinComprobar con su motivo', () => {
     const cita = 'Cambia config/menu.json';
     const con = (ruta, ignorada = false) =>
