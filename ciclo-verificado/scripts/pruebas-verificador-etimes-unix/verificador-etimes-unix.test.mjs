@@ -17,6 +17,9 @@ import {
   scriptObservadorUnix,
   elegirProcesosACerrar,
 } from '../lib/procesos.mjs';
+import { fijarPidPropio } from '../pruebas/pid-fijo.mjs';
+
+fijarPidPropio();
 
 const PS_FALSO = fileURLToPath(new URL('../pruebas/ps-falso.mjs', import.meta.url));
 const CAMPOS = 'S 1 1 1 0 -1 4194560 0 0 0 0 1 2 0 0 20 0 1 0';

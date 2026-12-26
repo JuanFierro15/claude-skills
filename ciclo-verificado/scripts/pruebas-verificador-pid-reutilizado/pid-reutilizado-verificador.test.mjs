@@ -10,6 +10,9 @@ import {
   parsearListaProcesos,
 } from '../ciclo.mjs';
 import { ejecutarProcesoConLimite } from '../lib/procesos.mjs';
+import { fijarPidPropio } from '../pruebas/pid-fijo.mjs';
+
+fijarPidPropio();
 
 // Proceso de prueba. `vistoMs` por defecto null (formato viejo del observador).
 const P = (pid, ppid, nombre, comando, inicioMs, vistoMs = null) => ({

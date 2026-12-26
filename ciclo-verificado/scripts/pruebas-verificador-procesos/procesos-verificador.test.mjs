@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { elegirProcesosACerrar, resolverPollProcesosMs } from '../ciclo.mjs';
+import { fijarPidPropio } from '../pruebas/pid-fijo.mjs';
+
+fijarPidPropio();
 
 const P = (pid, ppid, nombre, comando, inicioMs, vistoMs = null) => ({
   pid,

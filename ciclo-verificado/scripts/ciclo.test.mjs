@@ -56,6 +56,7 @@ import {
   validarVeredictoParcial,
 } from './ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
+import { fijarPidPropio } from './pruebas/pid-fijo.mjs';
 import { analizarTerminalesAnidadas } from './lib/auditoria.mjs';
 import { ejecutarProcesoConLimite, matarArbolProceso } from './lib/procesos.mjs';
 
@@ -409,6 +410,7 @@ describe('Funciones puras de ciclo.mjs', () => {
 });
 
 describe('Procesos: elegirProcesosACerrar y resolverPollProcesosMs', () => {
+  fijarPidPropio();
   const P = (pid, ppid, nombre, comando, inicioMs, vistoMs = null) => ({
     pid,
     ppid,
@@ -6445,6 +6447,7 @@ function ejecutarCicloConHijo(bloqueDir, escenarioPath, extraEnv = {}) {
 }
 
 describe('Procesos que quedan vivos', () => {
+  fijarPidPropio();
   test('C9a y C6: un descendiente directo del agente, mas longevo que el intervalo, se cierra como descendiente y se registra', async (t) => {
     const env = crearEntorno(t, { pasos: [] });
     const script = crearScriptVivo(env.repo, 'directo.mjs');
@@ -13143,6 +13146,7 @@ describe('#44: sintaxis rara de bash en las terminales anidadas', () => {
 });
 
 describe('Observador Unix: hora de inicio desde /proc', () => {
+  fijarPidPropio();
   const RUTA_PS_FALSO = fileURLToPath(new URL('./pruebas/ps-falso.mjs', import.meta.url));
   const TIME_ORIGIN_MS = 1_800_000_000_000;
   const RAIZ = 9_080_100;
