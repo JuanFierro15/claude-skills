@@ -36,8 +36,8 @@ Anexos, que se leen solo cuando hacen falta:
   repositorio o config.
 - No se usa para explorar, para correr pruebas sueltas ni para revisar un PR
   (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
-- Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
-  fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
+- Depurar no es un bloque: la causa se busca fuera del ciclo, con la skill
+  `depurar`, que dice con qué modelo. El arreglo va como bloque, salvo
   que hacerlo directamente le cueste a Opus menos que preparar el encargo y
   lanzar el ciclo (se evalúa en cada caso, sin un número fijo de líneas).
   El arreglo directo también lleva la prueba de regresión que propuso
