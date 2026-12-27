@@ -18,7 +18,7 @@ jobs:
     name: ${{ matrix.parte }}
     # El ciclo se usa en Windows, y muchas pruebas dependen de sus rutas, de cmd
     # y de PowerShell. En Linux corre aparte solo lo del trabajo `linux`; lo que
-    # ahí falla está en las issues #107 y #110.
+    # ahí falla está en la issue #110.
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -68,3 +68,12 @@ jobs:
           ciclo-verificado/scripts/pruebas-verificador-issue27/c4-arbol-tiempo.test.mjs
           ciclo-verificado/scripts/arbol-unix.test.mjs
           ciclo-verificado/scripts/pruebas-verificador-arbol-unix/verificador-arbol-unix.test.mjs
+          ciclo-verificado/scripts/observador-unix.test.mjs
+          ciclo-verificado/scripts/pruebas-verificador-etimes-unix/verificador-etimes-unix.test.mjs
+          ciclo-verificado/scripts/pruebas-verificador-uptime/uptime.test.mjs
+          ciclo-verificado/scripts/pruebas-verificador-uptime-limite/verificador-uptime-limite.test.mjs
+      # Los ciclos de estas pruebas hacen commits en repositorios temporales.
+      - run: |
+          git config --global user.name pruebas
+          git config --global user.email pruebas@example.invalid
+          node --test --test-name-pattern='Procesos que quedan vivos|Observador Unix' ciclo-verificado/scripts/ciclo.test.mjs
