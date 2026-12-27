@@ -387,10 +387,34 @@ desde donde se lance, si algún tablero tiene `personas`.
 - De las opciones de `git switch`, `checkout`, `branch` y `worktree add`, solo
   conoce las de crear una rama. Con otra, o con una abreviada (`--forc`), no hace
   nada.
-- Una rama que ya existía no toma la issue, salvo que el comando la borre y la
-  cree otra vez.
+- Una rama que ya existía no toma la issue ni frena, salvo que el comando la borre
+  y la cree otra vez: entonces la toma si está libre y, si es de otra persona, lo dice
+  después, sin frenar. Si git no guarda el historial de las ramas
+  (`core.logAllRefUpdates=false`), no se entera.
 - Bajar la rama de otra persona con su mismo nombre (`git switch -c fix/39-x
-  origin/fix/39-x`) no toma la issue.
+  origin/fix/39-x`) no toma la issue ni frena. Con `FETCH_HEAD`, solo así:
+  `git fetch <remoto> fix/39-x && git switch -c fix/39-x FETCH_HEAD`. El `fetch`
+  admite `-q`, `-p`, `-n`, `--depth=<n>` y una tubería a `tail`, `head`, `grep` o
+  `cat`. De otra forma (con `;`, con otra orden en el medio, con `pull/<n>/head`)
+  cuenta como empezar la rama. No se entera si el `fetch` no corre porque falla su
+  redirección y va con una tubería, ni si hay una redirección suelta en el medio
+  (`&& >x ...`).
+- Con `git switch --orphan` o `git checkout --orphan` no toma la issue ni avisa, salvo
+  que el mismo comando haga el primer commit: antes de él la rama no existe.
+- Frena también si la issue es de otra persona y el comando no llegaría a crear la
+  rama: la orden no corre (`false && git switch -c ...`, `cd a || git switch -c
+  ...`) o git la rechaza (un nombre inválido, un punto de partida que no existe).
+- Puede equivocarse de carpeta si el mismo comando la borra, la mueve o cambia
+  `HOME`, si usas `CDPATH`, si el `cd` falla por su redirección o con `trap ...
+  DEBUG`. Y de número, si la variable del nombre cambia dentro de `(( ))`. En esos
+  casos puede frenar por una issue que no es, o dejar pasar sin avisar.
+- No ve la rama, ni avisa, si la orden va detrás de `nice`, `stdbuf`, `xargs`,
+  `find -exec`, `coproc`, `time -p`, `exec -a` o de `env` o `timeout` con
+  opciones; dentro de `trap '...' EXIT` o de un `$( )` que está en un heredoc, en
+  `$(( ))` o en `${x:-...}`; en lo que `bash` recibe por la entrada; con la orden
+  completa en una variable (`g="git switch"; $g -c ...`), entre llaves o con
+  comillas a mitad de palabra (`gi"t"`); ni con `git --attr-source <x>` o
+  `--config-env <x>`. Tampoco si la crea un `git fetch <remoto> main:fix/39-x`.
 - Una rama nueva no saca la tarjeta de «En revisión». Tampoco se devuelve nada
   al abandonar una issue: la etiqueta, la asignación y la tarjeta se quitan a
   mano.

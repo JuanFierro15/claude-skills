@@ -15,6 +15,12 @@ export const MODULO = join(dirname(fileURLToPath(import.meta.url)), '..', 'table
 export const RAIZ = mkdtempSync(join(tmpdir(), 'tablero-'));
 after(() => rmSync(RAIZ, { recursive: true, force: true }));
 
+// Nada de la configuración ni del entorno de quien corre las pruebas: un GIT_DIR
+// heredado llevaría los commits a su repositorio.
+for (const nombre of Object.keys(process.env)) if (/^(?:GIT_|CDPATH$|BASH_ENV$)/i.test(nombre)) delete process.env[nombre];
+writeFileSync(join(RAIZ, 'gitconfig'), '');
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(RAIZ, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' });
+
 // GitHub de mentira: aplica sobre `e` las consultas del gancho.
 const CAMPOS = { Revisa: ['Miguel', 'Juan'], 'Estado revisión': ['En curso', 'Falta otro revisor', 'Correcciones', 'Aprobado'] };
 let e, hechas = [], esperas = [], alEsperar = null;

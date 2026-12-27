@@ -598,8 +598,11 @@ function antesDeRamas(acciones, config, medio) {
     // La rama en la que estará la carpeta cuando le toque a esta orden.
     const previa = enCarpeta.has(a.carpeta) ? enCarpeta.get(a.carpeta) : ramaActual(a.carpeta);
     if (a.actual) enCarpeta.set(a.carpeta, a.rama);
-    utiles.push({ ...a, antes: previa, existia: a.rama !== null && existeRama(a.carpeta, a.rama) });
-    if (tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
+    const existia = a.rama !== null && existeRama(a.carpeta, a.rama);
+    utiles.push({ ...a, antes: previa, existia });
+    // Una que ya existía no empieza la issue. Si el comando la borra y la crea otra vez,
+    // se mira después.
+    if (!existia && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
   }
 
   const consultar = crearConsulta(medio, LIMITE_ANTES_MS), avisos = [];

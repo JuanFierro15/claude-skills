@@ -80,6 +80,41 @@ test('bajar la rama de otro con su mismo nombre no es tomar la issue', () => {
   assert.deepEqual(ramas('git switch -c fix/39-y origin/fix/39-x'), ['fix/39-y']);
 });
 
+const BAJAR = 'git fetch origin fix/39-x', DESDE_FETCH = 'git switch -c fix/39-x FETCH_HEAD';
+
+test('bajarla con git fetch y FETCH_HEAD tampoco es tomar la issue', () => {
+  for (const c of [`${BAJAR} && ${DESDE_FETCH}`, `${BAJAR} &&\n${DESDE_FETCH}`, `git status && ${BAJAR} && ${DESDE_FETCH}`, `if true; then :; fi\n${BAJAR} && ${DESDE_FETCH}`, `if true; then ${BAJAR} && ${DESDE_FETCH}; fi`,
+    `(cd ../b && ${BAJAR} && ${DESDE_FETCH})`, 'git -C ../b fetch origin fix/39-x && git -C ../b branch fix/39-x FETCH_HEAD', `git fetch https://github.com/Otro/app.git fix/39-x && ${DESDE_FETCH}`,
+    `${BAJAR} && git worktree add -b fix/39-x ../w FETCH_HEAD`, `${BAJAR} && git checkout -B fix/39-x FETCH_HEAD`,
+    ...['tail -1', 'head -5', 'grep x', 'cat', 'grep x | tail -1'].map((o) => `${BAJAR} 2>&1 | ${o} && ${DESDE_FETCH}`), `${BAJAR} |& tail -1 && ${DESDE_FETCH}`,
+    ...['-q', '-p', '-n', '-qpn', '--quiet', '--prune', '--no-tags', '--depth=1', '--depth=10', '-q --depth=1'].map((o) => `git fetch ${o} origin fix/39-x && ${DESDE_FETCH}`)]) assert.deepEqual(ramas(c), [], c);
+});
+
+test('con FETCH_HEAD, si no se sabe que trae esa misma rama, es empezarla', () => {
+  for (const c of [DESDE_FETCH, `git fetch && ${DESDE_FETCH}`, `git fetch origin && ${DESDE_FETCH}`, `git fetch origin main && ${DESDE_FETCH}`, `git fetch origin main fix/39-x && ${DESDE_FETCH}`,
+    `git fetch origin fix/39-xy && ${DESDE_FETCH}`, `git fetch origin pull/7/head && ${DESDE_FETCH}`, `git fetch origin "$r" && ${DESDE_FETCH}`, `git fetch origin "$r" fix/39-x && ${DESDE_FETCH}`,
+    `git fetch "$r" fix/39-x && ${DESDE_FETCH}`, `r="origin main"; git fetch $r fix/39-x && ${DESDE_FETCH}`, `git pull origin fix/39-x && ${DESDE_FETCH}`,
+    // Con esto git rechaza el fetch y queda el FETCH_HEAD de antes, y la tubería lo tapa.
+    ...['--dry-run fix/39-x', 'origin fix/39-x bad..ref', 'origin fix/39-x:bad..n', 'origin +fix/39-x'].map((o) => `git fetch ${o} | tail -1 && ${DESDE_FETCH}`),
+    ...['--bogus', '-c x', '--no-pager'].map((o) => `git ${o} fetch origin fix/39-x | tail -1 && ${DESDE_FETCH}`),
+    // Otra orden en el medio pudo cambiarlo.
+    `${BAJAR} && git fetch origin main && ${DESDE_FETCH}`, `${BAJAR} && (git fetch origin main) && ${DESDE_FETCH}`, `${BAJAR} && bash -c "git fetch origin main" && ${DESDE_FETCH}`,
+    `${BAJAR} && x=$(git fetch origin main) && ${DESDE_FETCH}`, `${BAJAR} && git fetch origin main | cat && ${DESDE_FETCH}`, `${BAJAR} && git remote update && ${DESDE_FETCH}`, `${BAJAR} && cat x && ${DESDE_FETCH}`,
+    `${BAJAR} | (git fetch origin main) && ${DESDE_FETCH}`, `${BAJAR} | bash -c "git fetch origin main" && ${DESDE_FETCH}`, `${BAJAR} | xargs git fetch origin main && ${DESDE_FETCH}`, `(${BAJAR}) && ${DESDE_FETCH}`,
+    // El fetch pudo no correr, fallar o no haber terminado.
+    ...[';', '\n', ' ||', ' &', ' |'].map((o) => `${BAJAR}${o} ${DESDE_FETCH}`), `true || ${BAJAR} && ${DESDE_FETCH}`, `true || ${BAJAR} | cat && ${DESDE_FETCH}`, `true || echo | ${BAJAR} && ${DESDE_FETCH}`, `true || echo |& ${BAJAR} && ${DESDE_FETCH}`,
+    `false && ${BAJAR} || >x && ${DESDE_FETCH}`, `false && ${BAJAR} | cat || >x && ${DESDE_FETCH}`, `if false; then ${BAJAR}; else ${DESDE_FETCH}; fi`,
+    // Con estas, git deja el FETCH_HEAD de antes.
+    ...['-a', '--append', '--dry-run', '--no-write-fetch-head', '--depth=0', '--depth=x', '--depth=1x', '--depth=9999999', '--depth 1', '-qa', '--x-q', '--quieta'].map((o) => `git fetch ${o} origin fix/39-x | cat && ${DESDE_FETCH}`),
+    // En otra carpeta es otro FETCH_HEAD.
+    `git -C ../b fetch origin fix/39-x && ${DESDE_FETCH}`]) assert.deepEqual(ramas(c), ['fix/39-x'], c);
+  assert.deepEqual(ramas(`${BAJAR} && git switch -c fix/39-y FETCH_HEAD`), ['fix/39-y']);
+  for (const c of ['git switch -c fix/39-x', 'git switch -c fix/39-x main']) assert.deepEqual(ramas(`${BAJAR} && ${c}`), ['fix/39-x'], c);
+  assert.deepEqual(ramas('git fetch origin "$a" && git switch -c "$b" FETCH_HEAD'), [null]);
+  // Sin saber la carpeta, sale igual para que se avise.
+  assert.deepEqual(ramas('git -C "$a" fetch origin fix/39-x && git -C "$b" switch -c fix/39-x FETCH_HEAD'), ['fix/39-x']);
+});
+
 test('carpeta en la que corre', () => {
   const carpeta = (c, o) => analizar(c, BASE, o).at(-1).carpeta;
   const g = 'git switch -c fix/39-x';

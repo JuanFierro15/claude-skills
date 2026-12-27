@@ -174,6 +174,33 @@ test('una rama que ya existía no toma la issue', () => {
   assert.deepEqual(estado().issues[39], issue(39));
 });
 
+test('una rama que ya existía no frena, aunque la issue la tenga otra persona', () => {
+  const repo = repoNuevo();
+  ramaVieja(repo, 'fix/39-x');
+  const tomadas = { 39: issue(39, { asignados: ['ana'] }), 24: issue(24, { asignados: ['ana'] }) };
+  ponerEstado({ issues: tomadas });
+  for (const c of ['git switch fix/39-x || git switch -c fix/39-x', 'git switch -C fix/39-x main', 'git checkout -B fix/39-x', 'git branch -f fix/39-x main', 'git worktree add -B fix/39-x ../w']) assert.equal(antes(c, repo), null, c);
+  assert.deepEqual(llamadas(), []);
+  // La nueva del mismo comando sí, y solo por su issue.
+  const r = antes('git switch fix/39-x || git switch -c fix/39-x; git branch fix/24-x', repo);
+  assert.equal(r.permissionDecision, 'deny');
+  assert.match(r.permissionDecisionReason, /#24 la tiene ana/);
+  assert.doesNotMatch(r.permissionDecisionReason, /#39/);
+  // Lo mismo con otra rama de esa issue.
+  assert.equal(antes('git switch -c fix/39-xy', repo).permissionDecision, 'deny');
+});
+
+test('borrar y crear otra vez la rama de una issue ajena no la toma, y lo dice', () => {
+  const repo = repoNuevo(), c = 'git branch -D fix/39-x && git switch -c fix/39-x';
+  ramaVieja(repo, 'fix/39-x');
+  ponerEstado({ issues: { 39: issue(39, { asignados: ['ana'] }) } });
+  assert.equal(antes(c, repo), null);
+  git(repo, 'branch', '-D', 'fix/39-x');
+  git(repo, '-c', 'user.name=x', '-c', 'user.email=x@x', 'switch', '-c', 'fix/39-x');
+  assert.match(despues(c, repo).additionalContext, /la tiene ana y la rama ya existe: no se tocó nada/);
+  assert.deepEqual(estado().issues[39], issue(39, { asignados: ['ana'] }));
+});
+
 test('la columna del tablero con otras mayúsculas es la misma', () => {
   ponerEstado({ columnas: ['EN PROCESO'], issues: { 39: issue(39, { enTablero: true, columna: 'EN PROCESO', etiquetas: ['en proceso'], asignados: ['yo'] }), 24: issue(24) } });
   tomar('fix/39-x');
