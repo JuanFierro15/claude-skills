@@ -802,7 +802,7 @@ demás motores no cambian.
 
    Huérfanos en Linux (issue #107): al morir un proceso, sus hijos pasan a
    colgar de otro vivo, el PID 1 o un subrecolector, y su `ppid` ya no dice
-   de quién eran. Por eso la foto final trae dos datos más por proceso:
+   de quién eran. Por eso la foto final trae hasta tres datos más por proceso:
    - `inicioExacto`: `true` si la hora salió de `/proc`. Solo entonces la
      cadena parte de la primera vez que se vio el proceso, con el padre que
      tenía. Sin él (con `etimes`, o en Windows) decide el padre de la foto
@@ -814,6 +814,8 @@ demás motores no cambian.
      no lo consigue, o si es el propio ciclo, ningún proceso cuenta como
      huérfano. Aun con `true`, tiene que haber nacido en el turno y nombrar
      el repo o ser un navegador headless.
+   - `sinRecolector`: `true` si no se averiguó quién recoge a los huérfanos. Si
+     se sabe, no viene, y en macOS tampoco. Solo sirve para el aviso del turno.
 
    Hora de inicio en Unix (issue #40): el observador lista con `ps` y, en
    Linux, toma la hora de cada proceso del campo 22 de `/proc/<pid>/stat`

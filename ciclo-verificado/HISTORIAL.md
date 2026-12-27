@@ -325,7 +325,8 @@ reglas de delegación y de cuotas está en
 - **Aviso si no se sabe qué quedó vivo** (27-12-2026, issue #123): en Linux, si
   no se averiguaba quién recoge a los huérfanos, el ciclo los dejaba vivos sin
   decirlo. `avisosProcesos` va en `resultado.json` solo si hay algo que avisar.
-  También avisa si falló la lista de procesos del turno, que antes solo iba al log.
+  También avisa si falló la lista de procesos del turno y si un elegido pudo quedar
+  vivo, que antes solo iban al log.
 
 ## agy (`referencia/agy.md`)
 
