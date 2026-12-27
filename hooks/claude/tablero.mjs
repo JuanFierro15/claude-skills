@@ -144,7 +144,7 @@ const lista = (numeros) => numeros.map((n) => `#${n}`).join(', ');
 function proyectoDe({ data, errores }) {
   const proyecto = data?.tablero?.projectV2 ?? null;
   const error = proyecto && !proyecto.field && errores.find((e) => tocaA(e, 'tablero'));
-  return error ? { ...proyecto, fallo: enUnaLinea(error.message) } : proyecto;
+  return error ? { ...proyecto, fallo: enUnaLinea(error.message) || 'GitHub no devolvió sus columnas' } : proyecto;
 }
 
 function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
@@ -547,7 +547,11 @@ function sacarNota(env, id) {
   const ruta = rutaNota(env, id);
   if (!ruta || !existsSync(ruta)) return null;
   // Si está dañada, falla: se avisa que el gancho no terminó.
-  try { return JSON.parse(readFileSync(ruta, 'utf8')); } finally { rmSync(ruta, { force: true }); }
+  try {
+    const nota = JSON.parse(readFileSync(ruta, 'utf8'));
+    if (!nota?.acciones) throw new Error('la nota está dañada');
+    return nota;
+  } finally { rmSync(ruta, { force: true }); }
 }
 
 const FORMAS_DATO = 'Va así: REVISA_PR=<dueño>/<repo>#<n> agy -p ... (varios PR, separados por comas), o REVISA_PR=ninguno si no es la revisión de un PR. Se escribe tal cual, sin variables, pegado a la orden que lanza al revisor (dentro de la función, si va en una).';

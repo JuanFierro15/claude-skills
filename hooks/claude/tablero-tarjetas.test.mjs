@@ -95,13 +95,13 @@ test('la tarjeta del PR solo sale de las columnas anteriores', () => {
 
 test('si no se pudieron leer las columnas, no agrega ninguna tarjeta y dice el motivo', () => {
   // GitHub devuelve el tablero sin su campo, y el error aparte, después de otro que no es del tablero.
-  let sinCampo = true;
+  let sinCampo = true, message = 'Something went wrong';
   const gh = (cuerpo) => {
     const r = ghFalso(cuerpo);
     if (!JSON.parse(cuerpo).query.includes('field(name:$campo)')) return r;
     const datos = JSON.parse(r.stdout);
     if (sinCampo) datos.data.tablero.projectV2.field = null;
-    datos.errors = [{ message: 'otra cosa', path: ['repository', 'i404'] }, { message: 'Something went wrong', path: ['tablero', 'projectV2', 'field'] }];
+    datos.errors = [{ message: 'otra cosa', path: ['repository', 'i404'] }, { message, path: ['tablero', 'projectV2', sinCampo ? 'field' : 'title'] }];
     return { ...r, stdout: JSON.stringify(datos) };
   };
   const correr = (command, stdout, cwd = RAIZ, crear = () => {}) => {
@@ -114,6 +114,11 @@ test('si no se pudieron leer las columnas, no agrega ninguna tarjeta y dice el m
   assert.ok(correr('gh pr create --fill', enlace(50)).includes(falla('tarjeta del PR #50: Something went wrong; tarjeta de #39')));
   assert.ok(correr('gh issue create -t a', 'https://github.com/Equipo/app/issues/24\n').includes(falla('tarjeta de #24')));
   assert.deepEqual([estado().prs[50], estado().issues[39], estado().issues[24]].map((x) => x.enTablero), [undefined, undefined, undefined]);
+  // Un error sin texto también cuenta.
+  message = undefined;
+  assert.match(correr('gh issue create -t a', 'https://github.com/Equipo/app/issues/24\n'), /tarjeta de #24: GitHub no devolvió sus columnas\./);
+  assert.equal(estado().issues[24].enTablero, undefined);
+  message = 'Something went wrong';
   // Al tomar una issue, lo demás se hace igual.
   const repo = repoNuevo();
   assert.ok(correr('git switch -c fix/25-x', '', repo, () => git(repo, 'switch', '-q', '-c', 'fix/25-x')).includes(falla('tarjeta de #25')));

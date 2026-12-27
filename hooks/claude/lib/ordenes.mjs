@@ -265,7 +265,7 @@ function ramaDeGit(sub, args) {
 
 // La rama que `git fetch <remoto> <rama>` deja en FETCH_HEAD, o null si no se sabe. Con
 // otras opciones (`-a`, `--dry-run`), o si git rechaza el comando, sigue la de antes.
-const OPCION_FETCH = /^(?:-[qpn]+|--(?:quiet|prune|no-tags|depth=[1-9]\d{0,5}))$/;
+const OPCION_FETCH = /^(?:-[qpn]+|--(?:quiet|prune|no-tags|depth=[1-9]\d*))$/;
 function ramaBajada(args) {
   const [remoto, rama, ...otras] = args.filter((a) => !OPCION_FETCH.test(a));
   return /^[\w.~/][\w.:/\\@~-]*$/.test(remoto ?? '') && !otras.length ? rama ?? null : null;
