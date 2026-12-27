@@ -140,6 +140,13 @@ function crearConsulta({ env, gh }, limiteTotal) {
 
 const lista = (numeros) => numeros.map((n) => `#${n}`).join(', ');
 
+// El tablero de una respuesta. Si no llegó su campo de columnas, `fallo` dice por qué.
+function proyectoDe({ data, errores }) {
+  const proyecto = data?.tablero?.projectV2 ?? null;
+  const error = proyecto && !proyecto.field && errores.find((e) => tocaA(e, 'tablero'));
+  return error ? { ...proyecto, fallo: enUnaLinea(error.message) } : proyecto;
+}
+
 function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
   const [dueno, nombre] = repo.split('/');
   const pedidas = numeros.map((n) => `i${n}:issue(number:${n}){id number state assignees(first:20){nodes{login}} labels(first:100){nodes{name}} timelineItems(last:50,itemTypes:LABELED_EVENT){nodes{... on LabeledEvent{actor{login} label{name}}}}}`);
@@ -153,7 +160,7 @@ function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
   if (r.fallo) return r;
   if (!r.data.viewer || !r.data.repository) return { fallo: enUnaLinea(r.errores[0]?.message) || 'respuesta inesperada de GitHub' };
   const issues = new Map(numeros.map((n) => [n, r.data.repository[`i${n}`] ?? null]));
-  return { yo: r.data.viewer, repositorio: r.data.repository, issues, proyecto: r.data.tablero?.projectV2 ?? null };
+  return { yo: r.data.viewer, repositorio: r.data.repository, issues, proyecto: proyectoDe(r) };
 }
 
 // Quién tiene la issue, si es otra persona: los asignados sin contar conmigo o,
@@ -191,7 +198,7 @@ function moverTarjetas(consultar, tablero, proyecto, issues, elegir, rotulo = de
   let hechas = [];
   const quietas = [], fallas = [];
   const todas = rotulo(...issues.map((i) => i.number));
-  if (!proyecto) return { hechas, quietas, fallas: [`tarjeta ${todas}: ${SIN_TABLERO}`] };
+  if (!proyecto || proyecto.fallo) return { hechas, quietas, fallas: [`tarjeta ${todas}: ${proyecto?.fallo ?? SIN_TABLERO}`] };
   const alta = consultar(
     `mutation($p:ID!,$campo:String!){${issues.map((i) => `i${i.number}:addProjectV2ItemById(input:{projectId:$p,contentId:${JSON.stringify(i.id)}}){item{id fieldValueByName(name:$campo){... on ProjectV2ItemFieldSingleSelectValue{name}}}}`).join(' ')}}`,
     { p: proyecto.id, campo: tablero.campo },
@@ -732,7 +739,7 @@ function moverTarjetaDePr(consultar, tablero, pr, n) {
     { duenoTablero: tablero.dueno, numero: tablero.numero, campo: tablero.campo },
   );
   if (r.fallo && !/required scopes/i.test(r.fallo)) return { fallas: [`tarjeta ${delPr()}: ${r.fallo}`], nuevas: [] };
-  const proyecto = r.data?.tablero?.projectV2 ?? null;
+  const proyecto = proyectoDe(r);
   const { planteado, enProceso, enRevision } = tablero.columnas;
   const destino = pr.isDraft ? enProceso : enRevision;
   // Una columna que no se pudo leer no es «sin columna»: la tarjeta se da por no
@@ -806,8 +813,7 @@ function despuesDePr(texto, config, consultar, acciones) {
       const cierra = issuesQueCierra(pr, repo);
       if (!cierra.length) {
         const deLaRama = issuesDeRama(pr.headRefName);
-        const cual = propia ? 'la tarjeta de la issue' : 'su tarjeta';
-        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: ${cual} no pasó a «${tablero.columnas.enRevision}».`);
+        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: la tarjeta de la issue no pasó a «${tablero.columnas.enRevision}».`);
         continue;
       }
       const c = consultarIssues(consultar, repo, cierra, config.etiqueta, tablero);
