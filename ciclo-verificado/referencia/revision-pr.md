@@ -133,9 +133,9 @@ segundo revisor es DeepSeek `#high`, junto a Neon, si se cumplen las dos:
   con comandos que alguien va a correr.
 
 En la duda, Carbon. DeepSeek encuentra menos: 3 de 8 fallas conocidas, contra 8 de
-Carbon, y ninguna de las dos de guías (`HISTORIAL.md`, 27-12-2026). Suele acertar en
-lo que señala, pero cada hallazgo se reproduce antes de corregir, como siempre. Quien no
-tiene NaN sigue con Neon y Carbon.
+Carbon, y ninguna de las dos de guías (`HISTORIAL.md`, 27-12-2026). A veces
+bloquea por algo falso: cada hallazgo se reproduce antes de corregir, como siempre. Quien
+no tiene NaN sigue con Neon y Carbon.
 
 GLM no revisa PR: verifica el código en el ciclo. Y los modelos de Gemini, con agy,
 solo revisan PR, nunca implementan ni verifican bloques, tampoco con Miguel (decisión

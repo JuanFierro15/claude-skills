@@ -458,7 +458,8 @@ reglas de delegación y de cuotas está en
   Por eso Carbon se queda con lo que borra datos o cierra procesos. A favor: halló fallas
   ciertas que nadie había visto, como que repetir una migración dejaba la base sin su
   candado de borrado. De los hallazgos que se comprobaron, uno era falso y otro ya era
-  un límite escrito. Gasta de 1 a 9 M de tokens por revisión (0,5 % del cupo en
+  un límite escrito. Ya en uso, en la tercera ronda de un PR, dos de sus tres
+  bloqueantes eran falsos. Gasta de 1 a 9 M de tokens por revisión (0,5 % del cupo en
   promedio) y tarda de 3 a 23 minutos.
 
 ## Poda del 10-12-2026
