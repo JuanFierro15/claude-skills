@@ -195,9 +195,12 @@ GitHub Projects, para que se vea quién trabaja en qué y quién revisa qué:
 | crea una rama sin número | lo recuerda en una línea |
 | crea una issue | la agrega al tablero en «Planteado» |
 | lanza un revisor (`agy` o `claude` de solo lectura) sobre un PR | pone «Revisa» y «Estado revisión» en «En curso» antes de que corra; si otra persona ya la tiene en curso, no deja correrlo |
-| abre un PR | pasa su tarjeta a «En revisión», o a «En proceso» si es borrador, y las de las issues que cierra (`Closes #39`) a «En revisión» |
+| abre un PR | pasa a «En revisión» las tarjetas de las issues que cierra (`Closes #39`), y la suya a «En revisión», o a «En proceso» si es borrador |
 
 Pasar a «Hecho» lo hace la automatización del tablero al cerrar la issue.
+
+Lo de las revisiones y la tarjeta del propio PR están apagados mientras el tablero no
+tenga `personas` en `tablero.json` (ver «Cómo se activa»).
 
 Una issue abierta la tiene otra persona si está asignada a alguien y no a ti, o
 si nadie está asignado y la etiqueta la puso otro. El gancho nunca le quita la
@@ -206,7 +209,7 @@ asignación a nadie, y no aprueba comandos ni cambia permisos.
 La tarjeta del PR solo sale de sin columna, «Planteado» o «En proceso» (en
 borrador, de sin columna o «Planteado»). Si no tenía columna, el gancho espera
 10 segundos y, si una automatización del tablero la devolvió a «Planteado», la
-mueve otra vez.
+mueve otra vez. Si no le queda tiempo para eso, lo dice.
 
 Si GitHub falla o no responde, el comando sigue y el gancho dice qué quedó sin
 hacer. Antes del comando espera como máximo 4 segundos por las ramas y 10 por
@@ -232,9 +235,17 @@ dato va ahí dentro. Un revisor es `agy` con `-p`, `--print` o `--prompt` en
 `--mode plan`, o `claude` con `-p` o `--print`, con `sonnet` u `opus` y solo
 lectura (`--tools` con `Read`, `Grep` y `Glob`, o `--disallowedTools` o
 `--disallowed-tools` con `Edit` y `Write`). Un `--mode` o un `--model` en una
-variable también cuentan. Se ve detrás de un envoltorio, en cualquier texto que
-vaya después de `bash`, `sh`, `zsh` o `dash` (tenga `-c` o no) y dentro de
-`eval` (con solo asignaciones delante), aunque el texto lleve variables.
+variable también cuentan.
+
+En cada orden solo se mira el programa que corre: el que queda después de las
+asignaciones y de los envoltorios (`env`, `nohup`, `time`, `timeout`, `sudo`,
+`node ... --` y las palabras de la terminal, como `if` o `do`). Un `echo`, un `grep`
+o el texto de un PR que nombran a un revisor no cuentan. Si el programa es `bash`,
+`sh`, `zsh` o `dash`, se lee cada texto que le sigue, tenga `-c` o no, y si es
+`eval`, lo que ejecuta, aunque lleven variables.
+
+Se escriben «Revisa» y «Estado revisión», o ninguno de los dos: si falta un campo, una
+opción o tu usuario en `personas`, el comando sigue y se avisa qué falta.
 
 Al terminar, se anota cómo quedó:
 
@@ -297,10 +308,11 @@ los que no van justo después del tipo (`fix/v2-39`, `main2`).
    "personas": { "<usuario de GitHub>": "<nombre en «Revisa»>" }
    ```
 
-   Son los valores por defecto, menos `personas`, que no tiene: sin ella se avisa
-   que falta y no se escribe «Revisa». De `estadosRevision` se puede cambiar uno
-   solo. En el tablero, «Revisa» y «Estado revisión» son campos de selección
-   única; «Estado revisión» se crea con esas cuatro opciones.
+   Son los valores por defecto, menos `personas`, que no tiene: sin ella, en ese
+   tablero no se pide `REVISA_PR`, no se anota quién revisa y no se mueve la tarjeta
+   del PR al abrirlo. De `estadosRevision` se puede cambiar uno solo. En el tablero,
+   «Revisa» y «Estado revisión» son campos de selección única; «Estado revisión» se
+   crea con esas cuatro opciones.
 
 2. En `~/.claude/settings.json`, dentro de `hooks`, agregar un bloque a cada uno
    de los tres eventos. En `PreToolUse`:
@@ -331,7 +343,7 @@ Sin `tablero.json` no hace nada. Con él, en las ramas, issues y PR de un
 repositorio que no está en su lista tampoco; la excepción es uno que falta en la
 lista pero es de un dueño que sí aparece: al crear la rama de una issue, avisa
 en una línea que no la tocó. Un revisor, en cambio, pide `REVISA_PR` se lance
-desde donde se lance.
+desde donde se lance, si algún tablero tiene `personas`.
 
 ## Límites
 
@@ -344,7 +356,10 @@ desde donde se lance.
   checkout`.
 - **En PowerShell solo recuerda** hacerlo a mano: no frena nada ni toca GitHub.
 - No ve un revisor lanzado desde un script guardado en un archivo, ni con el
-  nombre del programa en una variable. Tampoco lo que una terminal recibe por la
+  nombre del programa en una variable, ni detrás de `xargs`, `find -exec`, `ssh` u
+  otro envoltorio que no conoce, ni de uno con el valor de una opción suelto
+  (`env -u X agy ...`). En PowerShell tampoco ve algunas formas de guardar la salida
+  (`$x += agy ...`). Tampoco lo que una terminal recibe por la
   entrada (`bash <<< "..."`, un heredoc, `| bash`), ni lee los escapes de
   `$'...'`: en `bash -c $'cd x\nagy ...'` toma `\n` por una `n` y no ve el
   revisor.

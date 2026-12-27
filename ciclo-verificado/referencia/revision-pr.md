@@ -271,8 +271,8 @@ node ~/.claude/skills/hooks/claude/tablero.mjs --revision <falta-otro|correccion
 ```
 
 Si la revisión se cortó y no se va a repetir enseguida, se anota `falta-otro`: si no,
-el tablero la sigue mostrando en curso. Sin `~/.claude/tablero.json` este paso no se
-hace.
+el tablero la sigue mostrando en curso. Sin `personas` en `~/.claude/tablero.json`
+este paso no se hace.
 
 Si está instalado el repo `procesos`
 (<https://github.com/JuanFierro15/procesos>), los dos comandos se lanzan con
