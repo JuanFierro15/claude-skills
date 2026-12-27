@@ -132,11 +132,11 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
 - **El nivel va primero:** Opus decide si el bloque es alto, normal o ligero
   ([referencia/revision-pr.md](referencia/revision-pr.md), sección 1) y lo escribe
-  en el plan con el motivo. `criterios.md` empieza con una línea que lo dice. En
-  normal y ligero, copia debajo la regla de "Qué bloquea" de esa sección, para
-  que el verificador sepa qué caso raro es un detalle:
+  en el plan con el motivo. `criterios.md` empieza con una línea que lo dice, y
+  debajo copia la regla de "Qué bloquea" de esa sección, para que el verificador
+  sepa qué caso raro es un detalle:
   `Nivel: normal, porque <motivo>. Si crees que es más alto, dilo en el
-  resumen; si es alto, bloquea también los casos raros.`
+  resumen.`
 - Uno por ítem, con id al inicio de la línea: `- C1: <qué debe pasar>`. Los
   ids no se repiten. Debajo, con sangría, `Cómo comprobarlo: <prueba, comando o
   revisión>` cuando no sea obvio, y `No debe: <efecto que no puede pasar>`
@@ -592,9 +592,8 @@ Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
 las líneas `AVISO supervisor:` con `Monitor`):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones).
-  Los `detalles` baratos se arreglan en la misma entrega. Si el `resumen` sube
-  el nivel a alto, el PR sube también, y un caso raro que haya quedado en
-  `detalles` se arregla antes de seguir.
+  Los `detalles` baratos se arreglan en la misma entrega, y los casos raros se
+  evalúan ("Qué bloquea", en `revision-pr.md`). Si el `resumen` sube el nivel a alto, el PR sube también.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
     equivocado, corregirlo y relanzar. Si falló una prueba vieja que el
