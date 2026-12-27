@@ -145,6 +145,7 @@ export function separar(texto, ps = false) {
       else if (ps && texto.startsWith('<#', i)) { const fin = texto.indexOf('#>', i); i = fin < 0 ? texto.length : fin + 2; }
       else if (c === '#') { while (i < texto.length && texto[i] !== '\n') i++; }
       else if (c === '&' && texto[i + 1] === '>') { i++; redireccion(nivel, cierre); }
+      else if (!ps && texto.startsWith('|&', i)) { terminar('|'); i += 2; }
       else if (c === ';' || c === '&' || c === '|') {
         const operador = texto[i + 1] === c && c !== ';' ? c + c : c;
         terminar(operador);
@@ -262,6 +263,14 @@ function ramaDeGit(sub, args) {
   return sub === 'worktree' ? { rama: nombre, desde: sueltas[1] ?? null, actual: false } : { rama: nombre, desde: sueltas[0] ?? null, actual: true };
 }
 
+// La rama que `git fetch <remoto> <rama>` deja en FETCH_HEAD, o null si no se sabe. Con
+// otras opciones (`-a`, `--dry-run`), o si git rechaza el comando, sigue la de antes.
+const OPCION_FETCH = /^(?:-[qpn]+|--(?:quiet|prune|no-tags|depth=[1-9]\d*))$/;
+function ramaBajada(args) {
+  const [remoto, rama, ...otras] = args.filter((a) => !OPCION_FETCH.test(a));
+  return /^[\w.~/][\w.:/\\@~-]*$/.test(remoto ?? '') && !otras.length ? rama ?? null : null;
+}
+
 function accionDeGit(args, carpeta, irA) {
   let i = 0;
   for (; i < args.length; i++) {
@@ -272,6 +281,7 @@ function accionDeGit(args, carpeta, irA) {
     else if (typeof a !== 'string' || !a.startsWith('-')) break;
   }
   const sub = args[i], resto = args.slice(i + 1), creada = ramaDeGit(sub, resto);
+  if (sub === 'fetch') return { tipo: 'fetch', rama: i === 0 || (i === 2 && args[0] === '-C') ? ramaBajada(resto) : null, carpeta };
   if (!creada) {
     // Cambiar a otra rama no crea nada, pero la siguiente sale de ella.
     const cambia = (sub === 'switch' || sub === 'checkout') && resto.length === 1 && !resto[0]?.startsWith('-');
@@ -279,7 +289,7 @@ function accionDeGit(args, carpeta, irA) {
   }
   // Bajar la rama de otro con su mismo nombre, para revisarla, no es tomar la issue.
   const desde = typeof creada.desde === 'string' ? creada.desde.replace(/^(?:refs\/)?remotes\//, '') : null;
-  if (creada.rama && desde !== null && desde.replace(/^[^/]+\//, '') === creada.rama) return null;
+  if (creada.rama && desde !== null && desde.replace(/^[^/]+\//, '') === creada.rama) return creada.actual ? { tipo: 'cambio', rama: creada.rama, carpeta, creada: true } : null;
   return { tipo: 'rama', ...creada, desde, carpeta };
 }
 
@@ -314,6 +324,8 @@ export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal }
 
   function recorrer(texto, esPs, inicial, nivel) {
     let ambito = inicial;
+    // El `git fetch` de la orden anterior, con la rama que dejó en FETCH_HEAD.
+    let bajada = null;
     const pila = [];
     const valor = (partes) => {
       let t = '';
@@ -338,6 +350,9 @@ export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal }
     const hayCase = () => { for (const a of [ambito, ...pila]) Object.assign(a, { carpeta: null, compuesta: true, inicio: null }); };
     const ordenes = separar(texto, esPs);
     for (const [indice, orden] of ordenes.entries()) {
+      // Cualquier otra orden pudo cambiar FETCH_HEAD, y `a || >x && b` corre `b` sin `a`.
+      const anterior = ordenes[indice - 1]?.sigue === orden.previo ? bajada : null;
+      bajada = null;
       if (orden.abre) {
         if (!orden.sustitucion) empezarCadena(orden.previo);
         // `f()`: una función puede correr después, y en otra carpeta.
@@ -392,6 +407,7 @@ export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal }
         continue;
       }
       const args = palabras.map(valor), nombre = String(args.shift() ?? '').replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
+      if (previo === '|' && ['tail', 'head', 'grep', 'cat'].includes(nombre)) bajada = anterior;
       if (COMPUESTAS.has(nombre)) ambito.compuesta = true;
       if (nombre === 'case') hayCase();
       if (BUCLES.has(nombre)) ambito.bucles++;
@@ -416,7 +432,11 @@ export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal }
       if (nombre === 'git') {
         const conOtroGit = esPs || asignadas.some(([n]) => n.startsWith('GIT_')) || 'GIT_DIR' in ambito.variables || 'GIT_WORK_TREE' in ambito.variables;
         const a = accionDeGit(args, conOtroGit ? null : carpeta, conOtroGit ? () => null : irA);
-        if (a) acciones.push(a);
+        // Bajar la rama de otro por FETCH_HEAD tampoco es tomar la issue. Que el fetch la
+        // haya traído de verdad se comprueba después del comando.
+        const esBajada = previo === '&&' && a?.desde === 'FETCH_HEAD' && a.carpeta !== null && a.rama === anterior?.rama && a.carpeta === anterior.carpeta;
+        if (a?.tipo === 'fetch') bajada = a.rama === null || previo === '||' || previo === '|' ? null : a;
+        else if (a) acciones.push(esBajada ? { ...a, tipo: 'bajada' } : a);
         continue;
       }
       if (nombre === 'gh') { const a = accionDeGh(args, carpeta); if (a) acciones.push(a); }

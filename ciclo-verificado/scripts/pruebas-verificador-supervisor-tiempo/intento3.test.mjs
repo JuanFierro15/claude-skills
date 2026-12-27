@@ -111,18 +111,20 @@ test('C5 de punta a punta: la foto trae el archivo cambiado en diff.txt y el tur
   const veredicto = { veredicto: 'APROBADO', criterios: [{ id: 'C1', cumple: true, evidencia: 'ok' }], hallazgos: [], resumen: 'ok' };
   const escAgy = path.join(raiz, 'agy.json');
   const escCl = path.join(raiz, 'cl.json');
+  const revisando = path.join(raiz, 'revisando.flag');
   fs.writeFileSync(escAgy, JSON.stringify([
-    { escribir: { 'src/nuevo.js': 'export const n = 1;\n' }, stdoutParcial: 'linea parcial v3\n', esperarMs: 1500, salida: { conversation_id: 'ci', status: 'SUCCESS' } },
+    { escribir: { 'src/nuevo.js': 'export const n = 1;\n' }, stdoutParcial: 'linea parcial v3\n', esperarArchivo: revisando, esperarMs: 500, salida: { conversation_id: 'ci', status: 'SUCCESS' } },
     { salida: { conversation_id: 'cv', status: 'SUCCESS', structured_output: veredicto } },
   ]));
-  fs.writeFileSync(escCl, JSON.stringify([sup('continuar'), sup('extender')]));
+  fs.writeFileSync(escCl, JSON.stringify([sup('continuar'), { ...sup('extender'), avisarArchivo: revisando }]));
   const r = spawnSync(process.execPath, [RUTA_CICLO, bloque], {
     cwd: raiz, encoding: 'utf8', windowsHide: true,
     env: {
       ...process.env, CICLO_AGY: AGY_FALSO, AGY_FALSO_ESCENARIO: escAgy, CICLO_CLAUDE: CLAUDE_FALSO, CLAUDE_FALSO_ESCENARIO: escCl,
       CICLO_ESTADO_CUOTA: path.join(raiz, 'estado', 'cuota.json'), CICLO_PROCESOS_CMD: 'ninguno', CICLO_CUPO_NAN: path.join(raiz, 'sin-cupo.json'),
       CLAUDE_CONFIG_DIR: path.join(raiz, 'cl-cfg'), CICLO_AGY_CONVERSACIONES: path.join(raiz, 'agy-conv'),
-      CICLO_AVISO_TIEMPO_MS: '700', CICLO_TIMEOUT_AGY_MS: '6000',
+      // El aviso va despues de un turno corto con arranque lento.
+      CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000',
     },
   });
   assert.equal(r.status, 0, r.stderr);

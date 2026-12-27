@@ -105,6 +105,10 @@ async function escribirSalidaPartida(cfg) {
 }
 
 async function main() {
+  // Imita un PC cargado, donde el agente tarda en arrancar.
+  const arranqueMs = Number(process.env.FALSO_ARRANQUE_MS);
+  if (Number.isFinite(arranqueMs) && arranqueMs > 0) await esperar(arranqueMs);
+
   const escenarioPath = process.env.CLAUDE_FALSO_ESCENARIO;
   if (!escenarioPath) {
     process.stderr.write('claude-falso: falta la variable de entorno CLAUDE_FALSO_ESCENARIO\n');

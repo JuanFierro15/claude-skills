@@ -9,9 +9,9 @@ Adaptada de la skill `diagnosing-bugs` de Matt Pocock
 (github.com/mattpocock/skills, licencia MIT: ver [LICENCIA-ORIGEN.md](LICENCIA-ORIGEN.md)).
 
 Busca la causa; el arreglo lo hace otro. Según el `CLAUDE.md` global, depura
-Sonnet `high` (Opus, si se resiste) y el arreglo va como bloque del ciclo
-verificado, salvo que cueste menos hacerlo directamente. Esta skill entrega
-lo que ese bloque necesita.
+Sonnet `high`; si se resiste, Opus, y si tampoco la encuentra, Fable 5.2
+`high`. El arreglo va como bloque del ciclo verificado, salvo que cueste menos
+hacerlo directamente. Esta skill entrega lo que ese bloque necesita.
 
 ## Dónde se trabaja
 

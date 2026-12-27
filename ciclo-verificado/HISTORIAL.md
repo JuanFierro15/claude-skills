@@ -380,6 +380,12 @@ reglas de delegación y de cuotas está en
 
 ## Revisión del PR (`referencia/revision-pr.md`)
 
+- **El comando dice qué PR se revisa** (24-12-2026, decisión de Miguel, issue #109):
+  todos los PR decían «Revisa: Miguel» y Juan ya revisaba varios. Ese campo lo llena
+  solo la sincronización del tablero, así que no distingue a quien le toca de quien ya
+  empezó. El número no se saca del encargo: en 41 de 82 revisiones reales no se podía
+  leer antes de lanzar (la ruta iba en una variable o el archivo se creaba en el mismo
+  comando).
 - **Repos de planificación sin revisor** (decisión de Juan, 21-12-2026): los
   PR de `<proyecto>-planificacion` son planes y reportes, y cada
   actualización habría costado una revisión de minutos con cuota de Gemini.
@@ -442,6 +448,42 @@ reglas de delegación y de cuotas está en
   de Juan): el par sin NaN pasa de agy y Sonnet a Sonnet y Opus, el mismo del
   respaldo. Opus sale de la lista de revisores (antes podía revisar los PR de ese
   par, issue #53), porque ahora verifica sus bloques.
+- **DeepSeek revisa algunos PR de nivel alto en lugar de Carbon** (decisión de Juan,
+  27-12-2026). La cuota de Gemini alcanzaba para tres revisiones de Carbon hasta el
+  2 de enero y había seis en cola. Se midió con PR ya revisados, en el commit de
+  entonces y con el mismo encargo. DeepSeek dio dos vueltas a cada uno; los demás, una:
+
+  | Quién | `claude-skills` #126 (5 fallas) | `procesos` #24 (3) | Total de 8 |
+  |---|---|---|---|
+  | Carbon | 5 | 3 | 8 |
+  | Neon | 3 | 0 | 3 |
+  | Fable | 2 | 1 | 3 |
+  | DeepSeek, por vuelta | 3 y 2 | 0 y 0 | 3 y 2 |
+  | Opus | 2 | 0 | 2 |
+  | Sonnet | 1 | 0 | 1 |
+
+  La lista salió de Neon y Carbon, y eso los favorece. En dos guías que borran datos
+  (`plantilla-sitios` #60 y #62) no vio, en ninguna vuelta, el bloqueante de Carbon.
+  Por eso Carbon se queda con lo que borra datos o cierra procesos. A favor: halló fallas
+  ciertas que nadie había visto, como que repetir una migración dejaba la base sin su
+  candado de borrado. Los hallazgos nuevos que se comprobaron eran ciertos, aunque
+  uno ya era un límite escrito. Ya en uso, en la tercera ronda de un PR, dos de sus tres
+  bloqueantes eran falsos. En la prueba gastó de 1 a 9 M de tokens por revisión (0,5 % del
+  cupo en promedio) y tardó de 10 a 23 minutos; un encargo acotado tarda menos.
+- **Un caso raro no frena un PR en ningún nivel** (decisión de Juan, 27-12-2026). En
+  nivel alto bloqueaba todo lo que se reprodujera. El #132, que cambia los avisos del
+  tablero, llegó así a cinco rondas, y lo que señalaron las dos últimas ya no cambió el
+  código: comandos con varias creaciones de rama en los que una falla. El guion de
+  `claude-config` #51 también llevó cinco, y las últimas solo arreglaron avisos ante
+  órdenes mal puestas. Ahora bloquea lo
+  que falla en el uso normal o hace un daño grave, y cada bloqueante dice cuál de las dos.
+  La regla vale también para el verificador del ciclo, para no tener dos definiciones.
+  Los casos raros los evalúa quien orquesta, uno por uno, para no
+  perder el que sí valga una issue. Costo: puede quedar un error que casi nadie verá. Si uno molesta de verdad, se anota en
+  `escapes-del-ciclo.md` y se revisa la lista.
+- **Carbon solo en lo delicado** (decisión de Juan, 27-12-2026, horas después de la
+  anterior sobre DeepSeek): si en un PR de nivel alto que no es delicado DeepSeek no puede
+  revisar, revisa Neon solo y se fusiona. Antes entraba Carbon, y su cuota no alcanza.
 
 ## Poda del 10-12-2026
 

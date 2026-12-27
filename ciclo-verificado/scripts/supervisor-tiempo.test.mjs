@@ -639,9 +639,10 @@ describe('C4. --print-timeout 0s y supervisor sin vigia', () => {
   test('con supervisor, agy recibe --print-timeout 0s y el supervisor nunca corre con vigia', (t) => {
     const env = crearEntorno(t, { supervisor: {} });
     const r = correr(env, {
-      claude: [{ ...supContinuar(), esperarMs: 1100 }],
+      // El supervisor dura mas que el aviso: con vigia, lo recibiria.
+      claude: [{ ...supContinuar(), esperarMs: 2900 }],
       agy: [implAgy({ esperarMs: 20 }), verifAgy({ esperarMs: 20 })],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '700', CICLO_TIMEOUT_AGY_MS: '4000' },
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -1235,7 +1236,9 @@ describe('C7. tres extender seguidos', () => {
         }),
         verifAgy(),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '1600', CICLO_TIMEOUT_AGY_MS: '4400' },
+      // El agente escribe antes del primer aviso aun con arranque lento; los tres
+      // avisos suman mas que el limite.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '6900' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -1381,7 +1384,8 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
         implAgy({ esperarMs: 20 }),
         verifAgy({ esperarMs: 20 }),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -1620,14 +1624,16 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
         implOpencode({
           escribir: { 'src/a.js': 'v1-cortado' },
           stdoutParcial: evTool('echo paso-oc'),
-          esperarMs: 6000,
+          // Sigue trabajando cuando salta el segundo aviso.
+          esperarMs: 12000,
         }),
         // r1 impl relanzado (toca src/b.js)
         implOpencode({ escribir: { 'src/b.js': 'v1-relanzado' }, esperarMs: 20 }),
         // r1 verif -> APROBADO
         verifOpencode({ esperarMs: 20 }),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -1818,10 +1824,13 @@ describe('C11. fallas del supervisor en tiempo', () => {
     ];
     for (const [nombre, pasoTiempo, esperaConsumo] of casos) {
       const env = crearEntorno(t, { supervisor: {} });
+      const revisando = path.join(env.raiz, 'revisando.flag');
       const r = correr(env, {
-        claude: [supContinuar(), pasoTiempo],
-        agy: [implAgy({ esperarMs: 1400 }), verifAgy({ esperarMs: 20 })],
-        extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+        claude: [supContinuar(), { ...pasoTiempo, avisarArchivo: revisando }],
+        // El turno sigue hasta despues de que el supervisor responde.
+        agy: [implAgy({ esperarArchivo: revisando, esperarMs: 500 }), verifAgy({ esperarMs: 20 })],
+        // El aviso va despues de un turno corto con arranque lento.
+        extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
       });
       assert.equal(r.status, 0, `${nombre}: ${r.stderr}`);
       assert.equal(r.resultado.estado, 'APROBADO', nombre);
@@ -1843,8 +1852,10 @@ describe('C11. fallas del supervisor en tiempo', () => {
     fs.writeFileSync(path.join(env1.bloque, 'supervisor'), 'no carpeta\n', 'utf8');
     const r1 = correr(env1, {
       claude: [],
-      agy: [implAgy({ esperarMs: 1200 }), verifAgy({ esperarMs: 20 })],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '550', CICLO_TIMEOUT_AGY_MS: '5000' },
+      // Sigue trabajando cuando salta el aviso.
+      agy: [implAgy({ esperarMs: 3200 }), verifAgy({ esperarMs: 20 })],
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
     assert.equal(r1.status, 0, r1.stderr);
     assert.equal(r1.resultado.estado, 'APROBADO');
@@ -1870,7 +1881,7 @@ describe('C11. fallas del supervisor en tiempo', () => {
         }),
       ],
       agy: [implAgy({ esperarMs: 12000 }), verifAgy({ esperarMs: 20 })],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '550', CICLO_TIMEOUT_AGY_MS: '10000' },
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '10000' },
     });
     assert.equal(r2.status, 1, r2.stderr);
     assert.equal(r2.resultado.estado, 'ESCALADO');
@@ -1939,12 +1950,14 @@ describe('C12. dos turnos seguidos sin arrastrar estado', () => {
         }),
       ],
       agy: [
-        implAgy({ esperarMs: 6000 }),
+        // Sigue trabajando cuando salta el segundo aviso.
+        implAgy({ esperarMs: 12000 }),
         implAgy({ esperarMs: 20 }),
         verifAgy({ esperarMs: 6000 }),
         verifAgy({ esperarMs: 20 }),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '700', CICLO_TIMEOUT_AGY_MS: '5000' },
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -2171,7 +2184,8 @@ describe('C9 conversacion del turno relanzado', () => {
           { escribir: { 'src/a.js': 'v1' }, salida: { status: 'SUCCESS' }, esperarMs: 20 },
           verifAgy({ esperarMs: 20 }),
         ],
-        extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+        // El aviso va despues de un turno corto con arranque lento.
+        extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
       });
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.resultado.estado, 'APROBADO');
@@ -2506,4 +2520,49 @@ describe('B6.3c esperarTexto de agy-falso', () => {
     assert.equal(await cierre, 0);
     assert.equal(stderr, '');
   });
+});
+
+describe('FALSO_ARRANQUE_MS en los agentes falsos', () => {
+  // Cada espera que vence deja en stderr sus ms y si el falso ya habia anotado la llamada.
+  const ESPIA = `import fs from 'node:fs';
+    const original = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms) => original(() => {
+      process.stderr.write('espera ' + ms + ' ' + fs.existsSync(process.env.LLAMADAS_FALSO) + '\\n');
+      fn();
+    }, ms);`;
+
+  for (const [nombre, falso, variable] of [
+    ['agy', AGY_FALSO, 'AGY_FALSO_ESCENARIO'],
+    ['claude', CLAUDE_FALSO, 'CLAUDE_FALSO_ESCENARIO'],
+    ['opencode', OPENCODE_FALSO, 'OPENCODE_FALSO_ESCENARIO'],
+  ]) {
+    test(`${nombre}: con un numero mayor que 0 espera antes de todo; si no, no espera`, (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falso-arranque-'));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const casos = [[undefined, ''], ['', ''], ['abc', ''], ['-5', ''], ['0', ''], ['300', 'espera 300 false\n']];
+
+      for (const [i, [valor, stderr]] of casos.entries()) {
+        const escenario = path.join(dir, `${i}.json`);
+        fs.writeFileSync(escenario, JSON.stringify([{ salida: { status: 'SUCCESS' } }]), 'utf8');
+        const env = {
+          ...process.env,
+          [variable]: escenario,
+          LLAMADAS_FALSO: `${escenario}.llamadas.jsonl`,
+          AGY_FALSO_RETRASO_MS: '',
+          FALSO_ARRANQUE_MS: valor,
+        };
+        if (valor === undefined) delete env.FALSO_ARRANQUE_MS;
+        const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(ESPIA)}`, falso], {
+          cwd: dir,
+          encoding: 'utf8',
+          timeout: 10000,
+          windowsHide: true,
+          env,
+        });
+        assert.equal(r.status, 0, `valor=${valor}: ${r.stderr}`);
+        assert.equal(r.stderr, stderr, `valor=${valor}`);
+        assert.equal(fs.existsSync(env.LLAMADAS_FALSO), true, `valor=${valor}`);
+      }
+    });
+  }
 });

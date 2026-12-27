@@ -93,7 +93,9 @@ test('configuración dañada: avisa y no bloquea', () => {
   assert.match(antes('git switch -c fix/39-x', repoNuevo()).additionalContext, /no se pudo leer tablero\.json/);
   const url = 'https://github.com/users/a/projects/1';
   for (const [mala, mensaje] of [[{}, /falta la lista «tableros»/], [{ tableros: [] }, /falta la lista «tableros»/], [{ tableros: [{ url: 'https://github.com/equipo/app', repos: ['a/b'] }] }, /«url» debe ser/],
-    [{ tableros: [{ url, repos: ['app'] }] }, /«repos» debe ser/], [{ tableros: [{ url }] }, /«repos» debe ser/], [{ tableros: [{ url, repos: ['a/b'] }, { url, repos: ['a/b', 3] }] }, /«repos» debe ser/]]) {
+    [{ tableros: [{ url, repos: ['app'] }] }, /«repos» debe ser/], [{ tableros: [{ url }] }, /«repos» debe ser/], [{ tableros: [{ url, repos: ['a/b'] }, { url, repos: ['a/b', 3] }] }, /«repos» debe ser/],
+    ...[5, 'x', { enProceso: 5 }, { enProceso: '' }].map((columnas) => [{ tableros: [{ url, repos: ['a/b'], columnas }] }, /«columnas» debe ser/]),
+    ...[5, ''].flatMap((v) => [[{ tableros: [{ url, repos: ['a/b'], campo: v }] }, /«campo» debe ser/], [{ etiqueta: v, tableros: [{ url, repos: ['a/b'] }] }, /«etiqueta» debe ser/]])]) {
     assert.throws(() => validarConfig(mala), mensaje, JSON.stringify(mala));
   }
   assert.equal(validarConfig({ tableros: [{ url: 'https://github.com/orgs/a/projects/12/views/1', repos: ['a/b'], columnas: { enProceso: 'Doing' } }] }).tableros[0].numero, 12);
