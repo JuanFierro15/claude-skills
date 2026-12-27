@@ -6978,6 +6978,16 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(procesoSigueVivo(dummyPrueba), true);
   });
 
+  // Para llamar antes que a `crearEntorno`: si un `after` falla, node no corre los que
+  // siguen, y borrar la carpeta falla mientras un proceso trabaje en ella.
+  function cerrarAlTerminar(t) {
+    const procesos = [];
+    t.after(() => {
+      for (const { pids, marca } of procesos) for (const pid of pids()) matarProcesoDePrueba(pid, marca);
+    });
+    return (pids, marca) => procesos.push({ pids, marca });
+  }
+
   // Observador que entrega la foto final real, cambiada por `cambiar`: recibe un
   // proceso de la foto y devuelve como sale, o null para quitarlo.
   function crearObservadorQueCambia(raiz, cambiar) {
@@ -7000,12 +7010,14 @@ describe('Procesos que quedan vivos', () => {
   }
 
   test('#120: si el PID de un elegido ya es de otro proceso, no se cierra y se dice en el log; el que sigue igual si', async (t) => {
+    const cerrar = cerrarAlTerminar(t);
     const env = crearEntorno(t, { pasos: [] });
     const ajeno = crearScriptVivo(env.repo, 'ajeno.mjs');
     const propio = crearScriptVivo(env.repo, 'propio.mjs');
     const pidAjeno = lanzarProcesoVivo(ajeno, os.tmpdir());
-    t.after(() => matarProcesoDePrueba(pidAjeno, ajeno));
+    cerrar(() => [pidAjeno], ajeno);
     const pidPath = path.join(env.raiz, 'propio.pid');
+    cerrar(() => (fs.existsSync(pidPath) ? [pidDeArchivo(pidPath)] : []), propio);
     fs.writeFileSync(
       env.escenario,
       JSON.stringify([
@@ -7029,7 +7041,6 @@ describe('Procesos que quedan vivos', () => {
     const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: observador });
     assert.equal(res.status, 0, res.stderr);
     const pidPropio = pidDeArchivo(pidPath);
-    t.after(() => matarProcesoDePrueba(pidPropio, propio));
     assert.equal(procesoSigueVivo(pidAjeno), true, res.stderr);
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pidPropio), 3000), true, res.stderr);
     assert.deepEqual(res.resultado.procesosCerrados.map((p) => [p.turno, p.pid]), [['r0-implementador', pidPropio]]);
@@ -7083,22 +7094,12 @@ describe('Procesos que quedan vivos', () => {
   const leerLanzados = (datos) =>
     fs.existsSync(datos) ? fs.readFileSync(datos, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 
-  // Archivo para `datos`, fuera de `env.raiz`: esa carpeta se borra antes de que corra
-  // esta limpieza, y no se sabria que cerrar.
-  function crearDatosLanzados(t, vivo) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanzados-'));
-    const datos = path.join(dir, 'lanzados.jsonl');
-    t.after(() => {
-      for (const { pid } of leerLanzados(datos)) matarProcesoDePrueba(pid, vivo);
-      fs.rmSync(dir, { recursive: true, force: true });
-    });
-    return datos;
-  }
-
   test('#120: un proceso nacido entre el inicio del turno y su raiz no es de ella, aunque su padre tuviera el mismo PID', (t) => {
+    const cerrar = cerrarAlTerminar(t);
     const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
     const vivo = crearScriptVivo(env.raiz, 'vivo.mjs');
-    const datos = crearDatosLanzados(t, vivo);
+    const datos = path.join(env.raiz, 'lanzados.jsonl');
+    cerrar(() => leerLanzados(datos).map((l) => l.pid), vivo);
     const observador = crearObservadorQueCambia(
       env.raiz,
       `(p) => {
@@ -7123,9 +7124,11 @@ describe('Procesos que quedan vivos', () => {
   });
 
   test('#120: si la raiz no llega a arrancar, no se cierra nada', (t) => {
+    const cerrar = cerrarAlTerminar(t);
     const env = crearEntorno(t, { pasos: [] });
     const vivo = crearScriptVivo(env.repo, 'vivo.mjs');
-    const datos = crearDatosLanzados(t, vivo);
+    const datos = path.join(env.raiz, 'lanzados.jsonl');
+    cerrar(() => leerLanzados(datos).map((l) => l.pid), vivo);
     const observador = crearObservadorQueCambia(
       env.raiz,
       "(p) => (p.comando.includes('vivo.mjs') ? { ...p, ppid: 0, huerfano: true } : null)",
@@ -7143,13 +7146,14 @@ describe('Procesos que quedan vivos', () => {
   });
 
   test('#120: un elegido que no se pudo comprobar sigue vivo y se dice en el log', (t) => {
+    const cerrar = cerrarAlTerminar(t);
     const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
     // En Windows, el PID 4 es el sistema y no se deja abrir; en Linux, a la foto le faltan los ticks.
     let pid = 4;
     if (process.platform !== 'win32') {
       const script = crearScriptVivo(env.raiz, 'sin-ticks.mjs');
       pid = lanzarProcesoVivo(script, os.tmpdir());
-      t.after(() => matarProcesoDePrueba(pid, script));
+      cerrar(() => [pid], script);
     }
     const observador = crearObservadorQueCambia(
       env.raiz,

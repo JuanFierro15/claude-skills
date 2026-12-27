@@ -135,11 +135,12 @@ describe('cerrarElegidos en Windows si PowerShell falla', { skip: !EN_WINDOWS },
     assert.deepEqual(limites, [33_000, 39_000]);
   });
 
-  test('uno que no se deja abrir queda como vivo', () => {
-    // El PID 4 es el sistema: no se abre ni con permisos de administrador.
-    assert.deepEqual(cerrarElegidos([{ pid: 4, inicioMs: 1 }]), ['vivo']);
-    // Un PID que PowerShell no puede leer.
-    assert.deepEqual(cerrarElegidos([{ pid: 3_000_000_000, inicioMs: 1 }]), ['vivo']);
+  test('uno que no se deja abrir queda como vivo, y el que le sigue se cierra', async (t) => {
+    const [normal] = await foto(lanzar(t).pid);
+    // El PID 4 es el sistema: no se abre ni con permisos de administrador. El otro es
+    // un PID que PowerShell no puede leer.
+    const elegidos = [{ pid: 4, inicioMs: 1 }, { pid: 3_000_000_000, inicioMs: 1 }, normal];
+    assert.deepEqual(cerrarElegidos(elegidos), ['vivo', 'vivo', 'cerrado']);
   });
 
   test('uno que no se deja abrir pero si da su hora de inicio tambien queda como vivo', (t) => {
