@@ -123,16 +123,31 @@ Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
    En la tercera ronda de cualquier PR, si al tachar al supervisor no queda
    nadie, el PR espera a que se renueve la cuota de Gemini.
 
-DeepSeek y GLM no están en la lista: escriben y verifican el código en el
-ciclo. Y al revés: los modelos de Gemini, con agy, solo revisan PR, nunca
-implementan ni verifican bloques, tampoco con Miguel (decisión de Juan).
+**DeepSeek en lugar de Carbon** (decisión de Juan). En un PR de nivel alto, el
+segundo revisor es DeepSeek `#high`, junto a Neon, si se cumplen las dos:
+
+- **no implementó ni verificó nada del PR** en el ciclo, ni propuso su diseño. Con
+  DeepSeek en el par de cualquier bloque del PR, el segundo es Carbon;
+- **un error del PR no puede** dañar, borrar ni mostrar datos, cerrar procesos,
+  publicar algo ni abrir un hueco de seguridad. Tampoco es un texto legal ni una guía
+  con comandos que alguien va a correr.
+
+En la duda, Carbon. DeepSeek encuentra menos: 3 de 8 fallas conocidas, contra 8 de
+Carbon, y ninguna de las dos de guías (`HISTORIAL.md`, 27-12-2026). Suele acertar en
+lo que señala, pero cada hallazgo se reproduce antes de corregir, como siempre. Quien no
+tiene NaN sigue con Neon y Carbon.
+
+GLM no revisa PR: verifica el código en el ciclo. Y los modelos de Gemini, con agy,
+solo revisan PR, nunca implementan ni verifican bloques, tampoco con Miguel (decisión
+de Juan).
 
 **Lo que da en los casos comunes:**
 
 | PR | Normal o ligero | Alto | Normal o ligero, sin cuota de Gemini |
 |---|---|---|---|
 | Con bloques de DeepSeek y GLM | Neon | Neon y Carbon | Sonnet |
-| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) o verificados por Sonnet | Neon | Neon y Carbon | Espera |
+| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) | Neon | Neon y Carbon, o Neon y DeepSeek si cumple lo de arriba | Espera |
+| Con bloques de DeepSeek verificados por Sonnet | Neon | Neon y Carbon | Espera |
 
 Sin cuota de Gemini, los de nivel alto siempre esperan, y también la
 tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
@@ -252,6 +267,12 @@ REVISA_PR=<dueño>/<repo>#<n> agy -p "[MODO EJECUTOR] Lee el archivo <ruta absol
 - `--mode plan` lo deja en solo lectura. Nunca
   `--dangerously-skip-permissions`.
 - El veredicto está en el campo `response` del JSON, y los tokens en `usage`.
+
+**DeepSeek**, con OpenCode de solo lectura: niega editar, la terminal, la web y las
+carpetas de fuera, así que el diff, el texto del PR y los mensajes de commit van en
+archivos junto al encargo. El guion y el cupo que gasta están en
+`~/.claude/referencias/lanzar-agentes.md`. El gancho del tablero no ve OpenCode: la
+revisión se anota a mano.
 
 **Sonnet**, con el encargo dentro del checkout:
 

@@ -439,6 +439,27 @@ reglas de delegación y de cuotas está en
   de Juan): el par sin NaN pasa de agy y Sonnet a Sonnet y Opus, el mismo del
   respaldo. Opus sale de la lista de revisores (antes podía revisar los PR de ese
   par, issue #53), porque ahora verifica sus bloques.
+- **DeepSeek revisa algunos PR de nivel alto en lugar de Carbon** (decisión de Juan,
+  27-12-2026). La cuota de Gemini alcanzaba para tres revisiones de Carbon hasta el
+  2 de enero y había seis en cola. Se midió con PR ya revisados, en el commit de
+  entonces y con el mismo encargo. DeepSeek dio dos vueltas a cada uno; los demás, una:
+
+  | Quién | `claude-skills` #126 (5 fallas) | `procesos` #24 (3) | Total de 8 |
+  |---|---|---|---|
+  | Carbon | 5 | 3 | 8 |
+  | Neon | 3 | 0 | 3 |
+  | Fable | 2 | 1 | 3 |
+  | DeepSeek, por vuelta | 3 y 2 | 0 y 0 | 3 y 2 |
+  | Opus | 2 | 0 | 2 |
+  | Sonnet | 1 | 0 | 1 |
+
+  La lista salió de Neon y Carbon, y eso los favorece. En dos guías que borran datos
+  (`plantilla-sitios` #60 y #62) no vio, en ninguna vuelta, el bloqueante de Carbon.
+  Por eso Carbon se queda con lo que borra datos o cierra procesos. A favor: halló fallas
+  ciertas que nadie había visto, como que repetir una migración dejaba la base sin su
+  candado de borrado. De los hallazgos que se comprobaron, uno era falso y otro ya era
+  un límite escrito. Gasta de 1 a 9 M de tokens por revisión (0,5 % del cupo en
+  promedio) y tarda de 3 a 23 minutos.
 
 ## Poda del 10-12-2026
 
