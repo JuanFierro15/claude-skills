@@ -71,8 +71,8 @@ for (const agente of AGENTES) {
     assert.deepEqual(r.esperas.map((e) => e.ms), [1]);
   });
 
-  test(`${agente.nombre}: sin la variable, vacia, con texto, negativa o en 0 no espera nada`, (t) => {
-    for (const valor of [undefined, '', '   ', 'abc', '700ms', 'NaN', '-1', '-1500', '0', '-0']) {
+  test(`${agente.nombre}: sin la variable, vacia, con texto, negativa, en 0 o infinita no espera nada`, (t) => {
+    for (const valor of [undefined, '', '   ', 'abc', '700ms', 'NaN', '-1', '-1500', '0', '-0', 'Infinity', '1e309']) {
       const r = correr(t, agente, { valor });
       assert.equal(r.status, 0, `${valor}: ${r.stderr}`);
       assert.deepEqual(r.esperas, [], `valor ${JSON.stringify(valor)}`);

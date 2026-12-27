@@ -113,7 +113,7 @@ test('C5 de punta a punta: la foto trae el archivo cambiado en diff.txt y el tur
   const escCl = path.join(raiz, 'cl.json');
   const revisando = path.join(raiz, 'revisando.flag');
   fs.writeFileSync(escAgy, JSON.stringify([
-    { escribir: { 'src/nuevo.js': 'export const n = 1;\n' }, stdoutParcial: 'linea parcial v3\n', esperarArchivo: revisando, salida: { conversation_id: 'ci', status: 'SUCCESS' } },
+    { escribir: { 'src/nuevo.js': 'export const n = 1;\n' }, stdoutParcial: 'linea parcial v3\n', esperarArchivo: revisando, esperarMs: 500, salida: { conversation_id: 'ci', status: 'SUCCESS' } },
     { salida: { conversation_id: 'cv', status: 'SUCCESS', structured_output: veredicto } },
   ]));
   fs.writeFileSync(escCl, JSON.stringify([sup('continuar'), { ...sup('extender'), avisarArchivo: revisando }]));

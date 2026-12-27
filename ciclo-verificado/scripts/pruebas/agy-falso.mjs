@@ -215,7 +215,7 @@ function responderUsage() {
 async function main() {
   // Imita un PC cargado, donde el agente tarda en arrancar.
   const arranqueMs = Number(process.env.FALSO_ARRANQUE_MS);
-  if (arranqueMs > 0) await esperar(arranqueMs);
+  if (Number.isFinite(arranqueMs) && arranqueMs > 0) await esperar(arranqueMs);
 
   if (process.argv[2] === 'usage') {
     responderUsage();
