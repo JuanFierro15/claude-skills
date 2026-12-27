@@ -401,6 +401,7 @@ test('el diferencial falla si se vuelve a esconder un evento que main informa', 
   copiar('ciclo.test.mjs');
   copiar('pruebas/auditoria-main.mjs');
   copiar('pruebas/pid-fijo.mjs');
+  copiar('pruebas/cerrar-procesos.mjs');
   fs.mkdirSync(path.join(sandbox, 'plantillas'), { recursive: true });
   fs.copyFileSync(
     path.join(DIR_SCRIPTS, '..', 'plantillas', 'verificador.md'),
