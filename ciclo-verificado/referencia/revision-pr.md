@@ -93,8 +93,20 @@ un hallazgo que se reproduce bloquea solo si es una de estas:
 
 Lo demás es un **caso raro**, y es un detalle: una orden mal escrita que nadie usaría,
 una falla que pide dos o más casualidades a la vez, un mensaje confuso en una situación
-que no se va a dar. No se le agrega código ni pruebas. Si alguien se lo puede encontrar,
-se escribe como límite en una frase; si no, se deja. No abre una issue.
+que no se va a dar. El revisor los anota aparte, bajo «Casos raros», y no frenan el PR.
+
+**Quien orquesta evalúa cada caso raro** (la coordinadora, si hay) y decide una de tres,
+según qué tan fácil es que pase, qué consecuencia tiene y cuánto cuesta:
+
+- **Dejarlo.** Es lo normal. Si alguien se lo puede encontrar, se escribe como límite en
+  una frase.
+- **Abrir una issue,** si basta un descuido común para que pase, o si la consecuencia
+  molesta de verdad, y el arreglo cuesta poco para lo que evita.
+- **Corregirlo en el mismo PR,** solo si además son pocas líneas y no pide otra ronda, o
+  si al mirarlo resulta que sí pasa en el uso normal o hace un daño grave: entonces era un
+  bloqueante, se corrige y se vuelve a revisar.
+
+A Juan se le cuenta en una línea lo que se decidió con cada uno.
 
 **Cada bloqueante dice cuándo pasa en el uso normal, qué daño grave hace o qué criterio
 o regla no cumple.** Si no lo dice, es un detalle. Lo clasifica quien revisa: si Opus no
@@ -213,8 +225,8 @@ lo puedes subir.
 ## Respuesta
 
 `APROBADO` o `CAMBIOS NECESARIOS` en la primera línea. Después, los hallazgos
-con `archivo:línea` y un caso concreto cada uno, separando bloqueantes de
-detalles. <copiar "Qué bloquea" completo, en los tres niveles>
+con `archivo:línea` y un caso concreto cada uno, separando bloqueantes, detalles
+y casos raros. <copiar "Qué bloquea" completo, en los tres niveles>
 ```
 
 El punto 4 sale de
@@ -382,7 +394,7 @@ aprobar igual.
 ## 6. Cuándo se fusiona
 
 Solo con `APROBADO`, sin bloqueantes y con la suite completa en verde sobre el
-último commit. Opus arregla los detalles baratos, menos los casos raros
+último commit. Opus arregla los detalles baratos, evalúa los casos raros
 (sección 1), hace push, espera ese verde y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
 comando), según quién revisó:
 

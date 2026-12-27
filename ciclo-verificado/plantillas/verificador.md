@@ -162,6 +162,6 @@ Responde con el formato JSON pedido:
   arriba declara bloqueante y todo lo que incumple un criterio, rompe algo o
   es un riesgo; de lo demás, es un detalle lo que no cambia el
   comportamiento. Un caso raro, como lo definen los criterios, también es un
-  detalle, en cualquier nivel.
+  detalle, en cualquier nivel: su `descripcion` empieza por `Caso raro:`.
 - `resumen`: una o dos frases. Si crees que el nivel es más alto que el de los
   criterios, empieza por ahí: `Nivel: alto, porque <motivo>`.

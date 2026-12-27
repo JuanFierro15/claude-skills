@@ -592,8 +592,8 @@ Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
 las líneas `AVISO supervisor:` con `Monitor`):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones).
-  Los `detalles` baratos se arreglan en la misma entrega, menos los casos raros,
-  que no se parchan. Si el `resumen` sube el nivel a alto, el PR sube también.
+  Los `detalles` baratos se arreglan en la misma entrega, y los casos raros se
+  evalúan ("Qué bloquea", en `revision-pr.md`). Si el `resumen` sube el nivel a alto, el PR sube también.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
     equivocado, corregirlo y relanzar. Si falló una prueba vieja que el

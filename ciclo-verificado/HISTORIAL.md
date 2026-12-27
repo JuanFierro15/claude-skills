@@ -469,7 +469,8 @@ reglas de delegación y de cuotas está en
   órdenes mal puestas. Ahora bloquea lo
   que falla en el uso normal o hace un daño grave, y cada bloqueante dice cuál de las dos.
   La regla vale también para el verificador del ciclo, para no tener dos definiciones.
-  Costo: puede quedar un error que casi nadie verá. Si uno molesta de verdad, se anota en
+  Los casos raros los evalúa quien orquesta, uno por uno, para no
+  perder el que sí valga una issue. Costo: puede quedar un error que casi nadie verá. Si uno molesta de verdad, se anota en
   `escapes-del-ciclo.md` y se revisa la lista.
 - **Carbon solo en lo delicado** (decisión de Juan, 27-12-2026, horas después de la
   anterior sobre DeepSeek): si en un PR de nivel alto que no es delicado DeepSeek no puede
