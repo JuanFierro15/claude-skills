@@ -6,7 +6,7 @@ import { REGEX_CUOTA, REGEX_CUOTA_CLAUDE, RUTA_ESQUEMA_VEREDICTO, TEXTO_MODO_EJE
 import { LIMITE_PREGUNTAS_RONDA, PROMPT_SIN_MAS_PREGUNTAS, PROMPT_SIN_RESPUESTA, TEXTO_PREGUNTAR, agregarAclaracionMd, escribirConsulta, esperarRespuesta, leerPregunta, notaSinRespuesta, promptRespuesta, seccionAclaracionesMd, siguienteConsulta } from './lib/preguntas.mjs';
 import { calcularRutaExcluidaBloque, coincideAlgunGlob, diferenciaInstantaneas, ejecutarGit, estaEnCarpeta, leerHead, tomarInstantanea } from './lib/archivos.mjs';
 import { detectarSenales, formatearSenalesMd } from './lib/senales.mjs';
-import { ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, matarArbolPid, observacionProcesosDesactivada, resolverAvisoTiempoMs, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
+import { cerrarElegidos, ejecutarProcesoConLimite, elegirProcesosACerrar, iniciarObservadorProcesos, observacionProcesosDesactivada, resolverAvisoTiempoMs, resolverLimiteMs, resolverPollProcesosMs } from './lib/procesos.mjs';
 import { decidirVeredicto, generarHallazgosMd, generarReverificacionMd, parsearSalidaAgy, validarVeredicto, validarVeredictoParcial } from './lib/veredicto.mjs';
 import { contenidoConfigOpencode, ejecutarMotor, extraerConsumo, normalizarSalidaClaude, normalizarSalidaOpencode, parsearEventosOpencode, resumenAccionesNegadas, resumirEventosOpencode, sinCuotaOpencode, textoParaCuotaAgy } from './lib/motores.mjs';
 import { etiquetasPar, leerRutaPermisosAgy, recargarEncargo, validarYLeerConfiguracion } from './lib/config.mjs';
@@ -85,6 +85,7 @@ async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
       timedOut: res.timedOut,
       pid: res.pid ?? null,
       finMs: res.finMs ?? null,
+      lanzadoMs: res.lanzadoMs,
     };
   }
   return {
@@ -93,6 +94,7 @@ async function ejecutarComandoPrueba(comando, cwd, timeoutMinutos) {
     timedOut: res.timedOut,
     pid: res.pid ?? null,
     finMs: res.finMs ?? null,
+    lanzadoMs: res.lanzadoMs,
   };
 }
 
@@ -737,6 +739,11 @@ export async function main() {
 
     const cerrarProcesosDeTurno = async ({ observador, raizPid, desdeMs, hastaMs, turno }) => {
       if (observador?.desactivado) return;
+      if (!Number.isInteger(raizPid)) {
+        // La raiz no llego a arrancar: nada de lo que haya es de este turno.
+        await observador?.detener?.();
+        return;
+      }
       let finales = null;
       let motivo = observador?.motivo?.() ?? '';
       try {
@@ -753,13 +760,21 @@ export async function main() {
       const seleccion = elegirProcesosACerrar({
         vistos: observador?.vistos ?? [],
         finales,
-        raizPid: Number.isInteger(raizPid) ? raizPid : null,
+        raizPid,
         desdeMs,
         hastaMs,
         repo: cfg.repo,
       });
-      for (const proceso of seleccion) {
-        matarArbolPid(proceso.pid);
+      const estados = cerrarElegidos(seleccion);
+      for (const [i, proceso] of seleccion.entries()) {
+        if (estados[i] !== 'cerrado') {
+          const causa =
+            estados[i] === 'termino'
+              ? 'ya termino'
+              : 'no se pudo comprobar que fuera el mismo o no se dejo cerrar; puede seguir vivo';
+          log(`procesos: ${turno} no cerre PID ${proceso.pid} (${proceso.nombre}): ${causa}`);
+          continue;
+        }
         const registro = {
           turno,
           pid: proceso.pid,
@@ -1326,7 +1341,8 @@ export async function main() {
         await cerrarProcesosDeTurno({
           observador,
           raizPid: proc?.pid ?? null,
-          desdeMs: inicioTurno,
+          // Lo que nacio antes que la raiz no es del turno.
+          desdeMs: proc?.lanzadoMs,
           hastaMs,
           turno: logBase,
         });
@@ -2347,7 +2363,6 @@ export async function main() {
 
       if (decision === 'APROBADO') {
         log(`r${k} prueba: ejecutando ${cfg.comandoPrueba}`);
-        const inicioPrueba = Date.now();
         const observadorPrueba = iniciarObservadorProcesos(resolverPollProcesosMs());
         let resPrueba;
         try {
@@ -2360,7 +2375,8 @@ export async function main() {
           await cerrarProcesosDeTurno({
             observador: observadorPrueba,
             raizPid: resPrueba?.pid ?? null,
-            desdeMs: inicioPrueba,
+            // Lo que nacio antes que la raiz no es de la prueba.
+            desdeMs: resPrueba?.lanzadoMs,
             hastaMs,
             turno: `r${k}-prueba`,
           });

@@ -307,6 +307,27 @@ describe('Observador de Unix: el campo huerfano', () => {
     }
   });
 
+  test('los ticks de /proc van solo en la foto final, tambien si la hora sale de etimes', async (t) => {
+    for (const conUptime of [true, false]) {
+      const entorno = crearEntorno(t, { ahoraMs: 2_000_000_000_000 });
+      if (conUptime) fs.writeFileSync(path.join(entorno.procRaiz, 'uptime'), '1000.00 0\n');
+      const pid = 9_100_001;
+      fs.mkdirSync(path.join(entorno.procRaiz, String(pid)));
+      fs.writeFileSync(path.join(entorno.procRaiz, String(pid), 'stat'), `${pid} (node) S 1 ${'0 '.repeat(17)}1500 0 0\n`);
+      entorno.salidaPs([`${pid} 1 5 node node a.js`]);
+      const observador = lanzarObservador(t, entorno);
+      await observador.esperarPasada();
+      assert.deepEqual((await observador.terminar()).map((p) => p.ticks), [1500]);
+      for (const pasada of observador.pasadas()) assert.deepEqual(pasada.map((p) => 'ticks' in p), [false]);
+    }
+  });
+
+  test('sin stat y con etimes, el proceso sale en la foto con ticks null', async (t) => {
+    const entorno = crearEntorno(t);
+    entorno.salidaPs(['9100001 1 5 node node a.js']);
+    assert.deepEqual((await fotoFinal(t, entorno)).map((p) => p.ticks), [null]);
+  });
+
   test('vale un subrecolector, y entonces el PID 1 no cuenta', async (t) => {
     const entorno = crearEntorno(t, { recolector: 4321 });
     for (const pid of [9_100_001, 9_100_002]) entorno.environ(pid, `${MARCA}=1\0`);

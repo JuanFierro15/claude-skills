@@ -313,6 +313,15 @@ reglas de delegación y de cuotas está en
   55 intentos escaparon 7 hijos y el observador eligió a los 7. De las
   consultas que corren sin él, el único hijo largo es el `opencode` que lee la
   llave de NaN: sin su padre terminó solo en menos de 1,2 s, dos de dos.
+- **Cerrar comprobando la identidad** (27-12-2026, issue #120): el ciclo cerraba
+  por PID, uno por uno, y si un elegido terminaba antes de su turno podía cerrar a
+  quien recibiera su PID. Se conservó `taskkill /T`: con la reutilización
+  forzada, una vez, no cerró al hijo del dueño anterior. Cuesta entre 0,2 y 0,6 s
+  más por turno, solo si hay algo que cerrar (medido con 1, 3 y 8 procesos).
+- **El turno cuenta desde que se lanza la raíz** (27-12-2026, issue #120): antes
+  contaba desde unos 70 ms antes, y en ese hueco cabía un hijo ajeno. No se restó
+  un margen a esa hora: la raíz nació después en 72 de 72 lanzamientos, y si
+  fallara, quedaría vivo uno propio.
 
 ## agy (`referencia/agy.md`)
 

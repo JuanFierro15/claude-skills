@@ -85,6 +85,7 @@ export function parsearListaProcesos(salida) {
       vistoMs: vistoMsValido(proceso.vistoMs),
       ...(typeof proceso.huerfano === 'boolean' ? { huerfano: proceso.huerfano } : {}),
       ...(proceso.inicioExacto === true ? { inicioExacto: true } : {}),
+      ...(Number.isSafeInteger(proceso.ticks) ? { ticks: proceso.ticks } : {}),
     });
   }
   return procesos;
@@ -467,10 +468,14 @@ function estaQuieto(proceso) {
  * lista o entre la ultima y el SIGKILL no se distingue, y la raiz se reconoce
  * desde la primera lista. Queda vivo lo que no se comprobo antes del tope (si no
  * hubo ninguna lista, todo menos la raiz) y lo que la lista no puede leer.
+ *
+ * Con `inicioRaiz` (el `inicio` de una lista anterior) la raiz tambien tiene que
+ * comprobarse: si es otro proceso, o si no hubo ninguna lista, no se cierra.
+ * Devuelve los que cerro, cada uno con su `pid` e `inicio`.
  */
-export function matarArbolUnix(raizPid, sistema = {}) {
+export function matarArbolUnix(raizPid, sistema = {}, inicioRaiz = undefined) {
   const { listar, senal, ahora, pausa, pidPropio } = { ...SISTEMA_UNIX, ...sistema };
-  if (!Number.isInteger(raizPid) || raizPid <= 0 || raizPid === pidPropio) return;
+  if (!Number.isInteger(raizPid) || raizPid <= 0 || raizPid === pidPropio) return [];
   // Una senal que falla (ya termino, es de otro usuario) no frena a las demas.
   const enviar = (pid, nombre) => {
     try {
@@ -480,11 +485,11 @@ export function matarArbolUnix(raizPid, sistema = {}) {
       return err?.code;
     }
   };
-  if (enviar(raizPid, 'SIGSTOP') === 'ESRCH') return;
+  if (enviar(raizPid, 'SIGSTOP') === 'ESRCH') return [];
 
   // Lo que sigue siendo del arbol, con la raiz primero. `comprobado`: salio en una
   // lista posterior a su SIGSTOP.
-  const congelados = new Map([[raizPid, { inicio: undefined, comprobado: false }]]);
+  const congelados = new Map([[raizPid, { inicio: inicioRaiz, comprobado: false }]]);
   const excluidos = new Set([pidPropio]);
   try {
     const limite = ahora() + TOPE_CIERRE_UNIX_MS - MARGEN_CIERRE_UNIX_MS;
@@ -500,7 +505,7 @@ export function matarArbolUnix(raizPid, sistema = {}) {
       let quieto = true;
       for (const [pid, congelado] of congelados) {
         const actual = porPid.get(pid);
-        // Solo la raiz llega sin `inicio`: es el de la primera lista.
+        // Solo la raiz puede llegar sin `inicio`: es el de la primera lista.
         congelado.inicio ??= actual?.inicio;
         if (actual && actual.inicio === congelado.inicio) {
           congelado.comprobado = true;
@@ -532,13 +537,15 @@ export function matarArbolUnix(raizPid, sistema = {}) {
 
   // De los hijos a la raiz: al morir un padre, el sistema puede despertar a los
   // hijos detenidos que queden en un grupo huerfano. Sin ninguna lista, solo
-  // esta la raiz y se cierra sin comprobar.
+  // esta la raiz y se cierra sin comprobar, salvo que se esperara un `inicio`.
   const sinComprobar = [];
+  const cerrados = [];
   for (const [pid, { inicio, comprobado }] of [...congelados].reverse()) {
-    if (comprobado || inicio === undefined) enviar(pid, 'SIGKILL');
-    else sinComprobar.push(pid);
+    if (!comprobado && inicio !== undefined) sinComprobar.push(pid);
+    else if (enviar(pid, 'SIGKILL') === undefined) cerrados.push({ pid, inicio });
   }
   for (const pid of sinComprobar) enviar(pid, 'SIGCONT');
+  return cerrados;
 }
 
 export function matarArbolPid(pid) {
@@ -554,6 +561,110 @@ export function matarArbolProceso(child) {
   if (!child || child.pid === undefined) return;
   if (child.exitCode !== null || child.signalCode !== null) return;
   matarArbolPid(child.pid);
+}
+
+// Recibe por stdin una linea "<pid> <inicioMs>" por proceso y contesta cada una con
+// `cerrado` o `termino` delante; sin respuesta, no se sabe o sigue vivo. Primero abre
+// y comprueba todos: mientras un proceso esta abierto, Windows no le da su PID a otro.
+// Sin permiso, Handle devuelve $null sin lanzar, y StartTime abriria otro.
+const SCRIPT_CERRAR_ELEGIDOS = [
+  '$abiertos = @()',
+  '$dudosos = @()',
+  "foreach ($linea in ([Console]::In.ReadToEnd() -split '\\n')) {",
+  '  $linea = $linea.Trim()',
+  '  if (-not $linea) { continue }',
+  "  $partes = $linea -split ' '",
+  '  try { $p = [Diagnostics.Process]::GetProcessById([int]$partes[0]) }',
+  '  catch [ArgumentException] { [Console]::Out.WriteLine("termino $linea"); continue }',
+  '  catch { continue }',
+  '  try {',
+  '    $abierto = $p.Handle',
+  '    if ($null -eq $abierto -or $null -eq $p.StartTime) { $dudosos += $linea; continue }',
+  '    $inicio = ([datetimeoffset]$p.StartTime).ToUnixTimeMilliseconds()',
+  '    if ([string]$inicio -ceq $partes[1] -and -not $p.HasExited) { $abiertos += [pscustomobject]@{ p = $p; linea = $linea } }',
+  '    else { [Console]::Out.WriteLine("termino $linea") }',
+  '  } catch {}',
+  '}',
+  'foreach ($a in $abiertos) {',
+  '  if (-not $a.p.HasExited) { taskkill.exe /PID $a.p.Id /T /F 2>&1 | Out-Null }',
+  '  if ($a.p.WaitForExit(2000)) { [Console]::Out.WriteLine("cerrado $($a.linea)") }',
+  '}',
+  '# El que no se dejo abrir pudo terminar mientras tanto.',
+  'foreach ($linea in $dudosos) {',
+  "  try { $null = [Diagnostics.Process]::GetProcessById([int]($linea -split ' ')[0]) }",
+  '  catch [ArgumentException] { [Console]::Out.WriteLine("termino $linea") }',
+  '  catch {}',
+  '}',
+].join('\n');
+
+// Arrancar PowerShell y, por cada proceso, `taskkill` y la espera a que termine.
+const limiteCerrarElegidosMs = (cuantos) => 30000 + 3000 * cuantos;
+
+function cerrarElegidosWindows(elegidos, ejecutar) {
+  const linea = ({ pid, inicioMs }) => `${pid} ${inicioMs}`;
+  const res = ejecutar('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SCRIPT_CERRAR_ELEGIDOS], {
+    input: elegidos.map((proceso) => `${linea(proceso)}\n`).join(''),
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    timeout: limiteCerrarElegidosMs(elegidos.length),
+  });
+  // Si se corto a la mitad, lo que alcanzo a contestar vale.
+  const respuestas = new Set((res.stdout ?? '').split(/\r?\n/));
+  return elegidos.map((proceso) => {
+    if (respuestas.has(`cerrado ${linea(proceso)}`)) return 'cerrado';
+    return respuestas.has(`termino ${linea(proceso)}`) ? 'termino' : 'vivo';
+  });
+}
+
+// `ps` da el inicio en segundos y `etimes` tambien: entre los dos pueden diferir 2 s y
+// lo que tarda `ps`.
+const TOLERANCIA_LSTART_MS = 3000;
+
+// Si `actual`, de una lista de Unix, es el proceso de la foto. null si no hay con que
+// compararlos.
+function esElDeLaFoto(actual, proceso) {
+  if (typeof actual.inicio === 'number') {
+    return Number.isSafeInteger(proceso.ticks) ? actual.inicio === proceso.ticks : null;
+  }
+  const inicioMs = Date.parse(actual.inicio);
+  return Number.isNaN(inicioMs) ? null : Math.abs(inicioMs - proceso.inicioMs) <= TOLERANCIA_LSTART_MS;
+}
+
+function cerrarElegidosUnix(elegidos, sistema) {
+  const listar = sistema.listar ?? SISTEMA_UNIX.listar;
+  const cerrados = [];
+  const yaCerrado = (proceso) => cerrados.some((c) => c.pid === proceso.pid && esElDeLaFoto(c, proceso) === true);
+  const buscar = (proceso) => {
+    const lista = listar(TIMEOUT_PS_MS);
+    if (lista === null) return { mismo: null };
+    // Un zombi ya termino: solo falta que lo recojan.
+    const actual = lista.find((p) => p.pid === proceso.pid && !p.estado.startsWith('Z'));
+    return { actual, mismo: actual === undefined ? false : esElDeLaFoto(actual, proceso) };
+  };
+  return elegidos.map((proceso) => {
+    // Cayo con el arbol de otro elegido.
+    if (yaCerrado(proceso)) return 'cerrado';
+    const antes = buscar(proceso);
+    if (antes.mismo === false) return 'termino';
+    if (antes.mismo === null) return 'vivo';
+    cerrados.push(...matarArbolUnix(proceso.pid, sistema, antes.actual.inicio));
+    if (yaCerrado(proceso)) return 'cerrado';
+    return buscar(proceso).mismo === false ? 'termino' : 'vivo';
+  });
+}
+
+/**
+ * Cierra cada elegido de la foto final, con sus hijos, solo si el que tiene ahora ese
+ * PID es el mismo proceso. Devuelve, en el mismo orden, `cerrado`, `termino` (ya no
+ * existe: el PID esta libre o es de otro) o `vivo` (no se pudo comprobar o no se dejo
+ * cerrar). `sistema` y `ejecutar` son para las pruebas.
+ */
+export function cerrarElegidos(elegidos, { sistema = {}, ejecutar = spawnSync } = {}) {
+  if (elegidos.length === 0) return [];
+  return process.platform === 'win32'
+    ? cerrarElegidosWindows(elegidos, ejecutar)
+    : cerrarElegidosUnix(elegidos, sistema);
 }
 
 function escaparComillasSimplesPowerShell(texto) {
@@ -693,11 +804,9 @@ function resolverReloj() {
   }
 }
 const reloj = resolverReloj();
-function inicioDesdeProc(pid) {
+function ticksDesdeProc(pid) {
   try {
-    const ticks = starttimeDeStat(fs.readFileSync(procRaiz + '/' + pid + '/stat', 'utf8'));
-    if (ticks === null) return null;
-    return inicioMsDesdeTicks(ticks, reloj.bootMs, reloj.tickMs);
+    return starttimeDeStat(fs.readFileSync(procRaiz + '/' + pid + '/stat', 'utf8'));
   } catch {
     return null;
   }
@@ -742,12 +851,13 @@ function lista(esFinal) {
   for (const linea of salida.split(/\r?\n/)) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(linea);
     if (!m) continue;
+    const ticks = ticksDesdeProc(m[1]);
     let inicioMs;
     if (reloj === null) {
       inicioMs = ahora - Number(m[3]) * 1000;
     } else {
-      inicioMs = inicioDesdeProc(m[1]);
-      if (inicioMs === null) continue;
+      if (ticks === null) continue;
+      inicioMs = inicioMsDesdeTicks(ticks, reloj.bootMs, reloj.tickMs);
     }
     const ppid = Number(m[2]);
     procesos.push({
@@ -757,7 +867,7 @@ function lista(esFinal) {
       comando: m[5],
       inicioMs,
       vistoMs,
-      ...(esFinal ? { huerfano: ppid === recolector && tieneMarca(m[1]), inicioExacto: reloj !== null } : {}),
+      ...(esFinal ? { huerfano: ppid === recolector && tieneMarca(m[1]), inicioExacto: reloj !== null, ticks } : {}),
     });
   }
   return procesos;
@@ -1030,13 +1140,16 @@ export function ejecutarProcesoConLimite({ cmd, args, shell = false, cwd, limite
     const avisoMs = conVigia ? Math.min(Math.max(1, Math.floor(vigia.avisoMs)), 2147483647) : 0;
     const campoCortado = conVigia ? { cortado: false } : {};
 
+    // La raiz y todo lo que lance nacen despues de esta hora.
+    const lanzadoMs = Date.now();
+
     const finalizar = (resultado) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(avisoTimer);
       clearTimeout(forceTimer);
-      resolve(resultado);
+      resolve({ ...resultado, lanzadoMs });
     };
 
     let child;

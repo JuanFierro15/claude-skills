@@ -773,9 +773,12 @@ demás motores no cambian.
 4. Al terminar cada turno, y la prueba final, cierra lo que quedó vivo:
    - Un observador (un solo PowerShell por turno) anota los procesos que
      nacen durante el turno y la hora (`vistoMs`) en que los vio vivos.
-   - Al terminar, cierra con `taskkill /T` los descendientes del agente y
-     los huérfanos de ese repositorio: los que nombran una ruta del repo o
-     son navegadores headless. Nunca el script ni sus ancestros.
+   - Al terminar, cierra con su árbol los descendientes del agente y los
+     huérfanos de ese repositorio: los que nombran una ruta del repo o son
+     navegadores headless. Nunca el script ni sus ancestros.
+   - El turno cuenta desde `lanzadoMs`, la hora tomada justo antes de lanzar
+     la raíz: lo que nació antes no es suyo (issue #120). Si la raíz no llegó
+     a arrancar, no se cierra nada.
    - Un padre solo enlaza con su hijo si se vio vivo cuando el hijo nació
      (`vistoMs` mayor o igual que el inicio del hijo) o si está en la foto
      final. Si no se sabe, no se enlaza y la cadena se corta, para no cerrar
@@ -785,7 +788,16 @@ demás motores no cambian.
      hora válida, no se enlaza. Si las listas muestran una instancia más
      nueva de la raíz que no es la del script, el hijo no es de la raíz.
      Tampoco lo es si nació antes que la raíz verdadera.
-   - Cada cierre queda en `procesosCerrados` y en el log.
+   - Justo antes de cerrar, `cerrarElegidos` comprueba que el PID siga siendo
+     del proceso de la foto (issue #120). En Windows, un PowerShell abre todos
+     los elegidos, compara la hora de inicio exacta en ms y corre
+     `taskkill /T` sin soltarlos: mientras están abiertos, su PID no pasa a
+     otro. En Linux se comparan los `ticks` de `/proc/<pid>/stat`, que vienen
+     en la foto final, y otra vez con el proceso ya congelado. En macOS, la
+     hora de `ps`, con 3 s de tolerancia.
+   - Cada cierre queda en `procesosCerrados` y en el log. Un elegido que no
+     se cerró deja solo una línea en el log: `ya termino` (no existe, o su PID
+     es de otro) o que no se pudo comprobar o cerrar y puede seguir vivo.
 
    Huérfanos en Linux (issue #107): al morir un proceso, sus hijos pasan a
    colgar de otro vivo, el PID 1 o un subrecolector, y su `ppid` ya no dice
@@ -827,6 +839,10 @@ demás motores no cambian.
      consultas sin observador (cuota de Gemini, llave de NaN, supervisor) solo
      usan `taskkill` si vencen por tiempo, y en lo medido lo que lanzan termina
      solo.
+   - Entre `lanzadoMs` y el nacimiento de la raíz pasan unos ms (de 4 a 7,
+     medido en Windows). Un proceso ajeno que nazca ahí, de un padre cuyo PID
+     recibe la raíz enseguida, todavía cuenta como suyo.
+   - En macOS el cierre solo se probó con un `ps` falso.
    - En Linux, un proceso que borra su entorno (`env -i`) pierde la marca, y
      queda vivo si tampoco se le vio con su padre.
    - Si no se averigua quién recoge a los huérfanos, no hay aviso (issue #123).
@@ -837,7 +853,7 @@ demás motores no cambian.
    la issue #40). En Linux, el `ppid`, el nombre y el comando salen de `ps`
    y la hora de `/proc`: si un PID muere y se reutiliza entre las dos
    lecturas (milisegundos), el proceso nuevo podría quedar con el `ppid` del
-   viejo. Linux asigna los PID en orden, así que no se controla. El reloj se
+   viejo, y sus `ticks` pasarían la comprobación del cierre. Linux asigna los PID en orden, así que no se controla. El reloj se
    calcula una sola vez, así que si el reloj de pared salta durante el turno
    (NTP, suspensión), las horas de inicio quedan corridas en ese salto
    respecto de `Date.now()`.
