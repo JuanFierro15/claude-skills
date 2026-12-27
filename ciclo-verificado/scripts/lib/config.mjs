@@ -179,16 +179,16 @@ function parsearPermisosAgy(valor, bloqueDir) {
 
 /**
  * Valida el campo opcional `supervisor` de ciclo.json: null/ausente o un objeto
- * con `modelo`, `effort` y `permisosEnVivo` opcionales (por defecto sonnet y medium).
+ * con `modelo`, `effort`, `permisosEnVivo` y `revisionPrevia` opcionales (por
+ * defecto sonnet y medium). `revisionPrevia` solo sale cuando es false.
  */
 function parsearSupervisor(valor) {
   if (valor === undefined || valor === null) return { ok: true, supervisor: null };
   if (!esObjetoPlano(valor)) {
     return { ok: false, motivo: 'configuracion: supervisor debe ser un objeto o null' };
   }
-  const clavesExtra = Object.keys(valor).filter(
-    (clave) => clave !== 'modelo' && clave !== 'effort' && clave !== 'permisosEnVivo',
-  );
+  const claves = ['modelo', 'effort', 'permisosEnVivo', 'revisionPrevia'];
+  const clavesExtra = Object.keys(valor).filter((clave) => !claves.includes(clave));
   if (clavesExtra.length > 0) {
     return { ok: false, motivo: `configuracion: supervisor no acepta la clave ${clavesExtra[0]}` };
   }
@@ -219,9 +219,17 @@ function parsearSupervisor(valor) {
     }
     permisosEnVivo = valor.permisosEnVivo;
   }
+  if (valor.revisionPrevia !== undefined && typeof valor.revisionPrevia !== 'boolean') {
+    return { ok: false, motivo: 'configuracion: supervisor.revisionPrevia debe ser booleano' };
+  }
   return {
     ok: true,
-    supervisor: permisosEnVivo ? { modelo, effort, permisosEnVivo: true } : { modelo, effort },
+    supervisor: {
+      modelo,
+      effort,
+      ...(permisosEnVivo ? { permisosEnVivo: true } : {}),
+      ...(valor.revisionPrevia === false ? { revisionPrevia: false } : {}),
+    },
   };
 }
 

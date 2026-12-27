@@ -103,6 +103,33 @@ reglas de delegación y de cuotas está en
 - **La foto lleva el prompt del turno:** el script le pasa al agente la ruta
   de `instruccion.md`, no su contenido; sin ese dato, Haiku creyó que la
   tarea iba en el prompt.
+- **La revisión previa ve las pruebas que ya existen** (25-12-2026, issue #101).
+  En los 8 bloques reales con supervisor no halló ninguno de los 5 choques entre
+  la tarea y una prueba vieja: la foto no traía las pruebas. Comparar a secas las
+  rutas del encargo con `permitidos` no servía de freno: marcaba 147 de 182
+  bloques sanos.
+  - **Medida, fijada antes de programar,** con un prototipo sobre encargos reales:
+    8 con choque y 10 sanos, 3 de los choques para ajustar la plantilla y 5
+    reservados. En dos repeticiones halló 16 de 16 choques, frenó 0 de 20 sanos y
+    no dio veredictos inválidos. Sin el material halló 1 de 8.
+  - **Costo:** 0,36 USD y 56 s de mediana por bloque (0,72 USD y 94 s el peor);
+    antes, 0,13 USD y 20 s. Los reservados, con más pruebas, 0,52 USD.
+  - **Caché de 5 minutos:** con la de una hora la mediana era de 0,54 USD, y el
+    86 % era escribir en la caché un material que nadie vuelve a leer.
+  - **Decide el script, no el modelo:** el modelo entrega listas con citas
+    literales y el script las comprueba. Así un `continuar` que no miró una prueba
+    no cuenta como revisión, y una cita inventada no frena un bloque.
+  - **Solo frena lo que el control de archivos mira:** las rutas ignoradas por git o
+    por `ignorar`, las de `pruebasVerificador`, las de la carpeta del bloque y las de
+    fuera del repositorio frenaban bloques sanos en las pruebas del cambio.
+  - **Las rutas del veredicto se toman tal cual** (26-12-2026, revisión del PR #117).
+    Traducir la de una copia (quitar `material/` y `.txt`) confundía archivos del
+    repositorio que se llaman así: frenaba bloques sanos y dejaba pasar otros. No hacía
+    falta: en las 44 respuestas de la medida, las 832 rutas vinieron exactas.
+  - **Una sola función lee las rutas** (26-12-2026, revisión del PR #117). Tres rondas
+    seguidas encontraron la misma falla: el encargo, el veredicto y el control de
+    archivos normalizaban cada uno a su manera, y una ruta escrita de dos formas
+    frenaba un bloque sano o invalidaba el veredicto.
 
 ## Criterios (sección 1)
 
@@ -271,6 +298,21 @@ reglas de delegación y de cuotas está en
   margen en las comparaciones: corrige los tres casos en la fuente y no
   toca las reglas de enlace que comparte Windows. Un margen tampoco
   separaba dos instancias del mismo segundo. macOS sigue con `etimes`.
+- **Huérfanos en Linux: marca y recolector** (26-12-2026, issue #107): el
+  ciclo no cerraba en Linux lo que dejaba un turno, porque el `ppid` de un
+  huérfano es el de un proceso vivo. Tomar por huérfano a todo hijo del PID 1
+  no servía: también lo son los servicios, y en un contenedor el PID 1 puede
+  ser el supervisor de otros. Tampoco bastaba la marca heredada en el entorno:
+  un servicio ajeno arrancado desde el turno la hereda y se la pasa a hijos
+  que siguen teniendo padre. Por eso se piden las dos. Con Chromium real, el
+  proceso principal conserva la marca.
+- **El primer padre, solo con la hora exacta** (26-12-2026, issue #107): con
+  `etimes`, dos procesos con el mismo PID pueden traer la misma hora, y usar
+  el primer padre cerraba uno ajeno más. En la duda se deja vivo.
+- **Sin segunda pasada de `taskkill` en Windows** (26-12-2026, issue #106): en
+  55 intentos escaparon 7 hijos y el observador eligió a los 7. De las
+  consultas que corren sin él, el único hijo largo es el `opencode` que lee la
+  llave de NaN: sin su padre terminó solo en menos de 1,2 s, dos de dos.
 
 ## agy (`referencia/agy.md`)
 

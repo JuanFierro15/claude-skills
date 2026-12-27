@@ -17,6 +17,9 @@ import {
   scriptObservadorUnix,
   elegirProcesosACerrar,
 } from '../lib/procesos.mjs';
+import { fijarPidPropio } from '../pruebas/pid-fijo.mjs';
+
+fijarPidPropio();
 
 const PS_FALSO = fileURLToPath(new URL('../pruebas/ps-falso.mjs', import.meta.url));
 const CAMPOS = 'S 1 1 1 0 -1 4194560 0 0 0 0 1 2 0 0 20 0 1 0';
@@ -146,7 +149,7 @@ describe('Verificador etimes-unix: script entero', () => {
   test('bootMs se calcula una vez: cambiar uptime entre pasadas no mueve inicioMs', async () => {
     await con({}, async (e) => {
       e.stat(501, stat(501, 'node', 1500));
-      e.ps(1, ['501 1 node node a.js 3']);
+      e.ps(1, ['501 1 3 node node a.js']);
       const r = await observar(e, {
         pasadas: 3,
         entreMedio: () => fs.writeFileSync(path.join(e.proc, 'uptime'), '9999.00 0\n'),
@@ -158,7 +161,7 @@ describe('Verificador etimes-unix: script entero', () => {
   test('si uptime desaparece despues de arrancar, sigue en modo /proc (no mezcla fuentes)', async () => {
     await con({}, async (e) => {
       e.stat(501, stat(501, 'node', 1500));
-      e.ps(1, ['501 1 node node a.js 3', '502 1 node node b.js 3']);
+      e.ps(1, ['501 1 3 node node a.js', '502 1 3 node node b.js']);
       const r = await observar(e, {
         pasadas: 3,
         entreMedio: () => fs.rmSync(path.join(e.proc, 'uptime'), { force: true }),
@@ -175,7 +178,7 @@ describe('Verificador etimes-unix: script entero', () => {
       e.stat(7, stat(7, 'init x', 10));
       e.stat(42, stat(42, 'bash', 20));
       e.stat(65535, stat(65535, 'a) b', 30));
-      e.ps(1, ['    7     1 init /sbin/init splash    900', '   42     7 bash -bash   12', '65535    42 a) b   /bin/x --y   0']);
+      e.ps(1, ['    7     1 900 init /sbin/init splash', '   42     7 12 bash -bash', '65535    42 0 a) b   /bin/x --y']);
       const r = await observar(e, { pasadas: 1 });
       assert.deepEqual(
         r.final.map((p) => [p.pid, p.ppid, p.inicioMs]),
@@ -192,7 +195,7 @@ describe('Verificador etimes-unix: script entero', () => {
     await con({}, async (e) => {
       e.stat(501, '');
       e.stat(502, stat(502, 'node', 0));
-      e.ps(1, ['501 1 node a 3', '502 1 node b 3']);
+      e.ps(1, ['501 1 3 node a', '502 1 3 node b']);
       const r = await observar(e, { pasadas: 1 });
       assert.deepEqual(r.final.map((p) => [p.pid, p.inicioMs]), [[502, 1_999_999_990_010]]);
     });
@@ -200,7 +203,7 @@ describe('Verificador etimes-unix: script entero', () => {
 
   test('el stat que vuelve a aparecer entra de nuevo con su hora de /proc', async () => {
     await con({}, async (e) => {
-      e.ps(1, ['501 1 node a 3']);
+      e.ps(1, ['501 1 3 node a']);
       const r = await observar(e, { pasadas: 3, entreMedio: () => e.stat(501, stat(501, 'node', 1500)) });
       assert.deepEqual(r.pasadas[0], []);
       assert.deepEqual(r.final.map((p) => p.inicioMs), [2_000_000_005_010]);
@@ -210,7 +213,7 @@ describe('Verificador etimes-unix: script entero', () => {
   test('clkTck numerico 250 en el JSON tambien sirve', async () => {
     await con({ clkTck: 250 }, async (e) => {
       e.stat(501, stat(501, 'node', 1000));
-      e.ps(1, ['501 1 node a 3']);
+      e.ps(1, ['501 1 3 node a']);
       const r = await observar(e, { pasadas: 1 });
       // boot = 2e12 - 4000; inicio = boot + 1001 * 4
       assert.deepEqual(r.final.map((p) => p.inicioMs), [2_000_000_000_004]);
@@ -220,7 +223,7 @@ describe('Verificador etimes-unix: script entero', () => {
   test('sin ahoraMs usa Date.now del observador', async () => {
     await con({ ahoraMs: 'omitir', self: stat(1, 'node', 5000) }, async (e) => {
       e.stat(501, stat(501, 'node', 5000));
-      e.ps(1, ['501 1 node a 99999']);
+      e.ps(1, ['501 1 99999 node a']);
       const antes = Date.now();
       const r = await observar(e, { pasadas: 1 });
       const despues = Date.now();
@@ -233,7 +236,7 @@ describe('Verificador etimes-unix: script entero', () => {
   test('variable vacia: no lee el JSON de prueba', async () => {
     await con({}, async (e) => {
       e.stat(501, stat(501, 'node', 1500));
-      e.ps(1, ['501 1 node a 3']);
+      e.ps(1, ['501 1 3 node a']);
       fs.writeFileSync(e.config, 'esto no es json');
       const hijo = spawn(process.execPath, ['-e', scriptObservadorUnix(), e.trigger, '100'], {
         env: { ...process.env, CICLO_OBSERVADOR_UNIX_PRUEBA: '' },
@@ -250,7 +253,8 @@ describe('Verificador etimes-unix: script entero', () => {
         fs.writeFileSync(e.trigger, 'fin');
         const codigo = await cerro;
         assert.equal(codigo, 0, err);
-        assert.equal(salida.includes('501'), false);
+        // Por el comando: en la lista real, `501` sale tambien dentro de horas y PID ajenos.
+        assert.equal(salida.includes('"nombre":"node","comando":"a"'), false);
         assert.equal(fs.existsSync(path.join(e.dir, 'ps-contador.txt')), false);
       } finally {
         if (hijo.exitCode === null) hijo.kill('SIGKILL');
@@ -262,8 +266,8 @@ describe('Verificador etimes-unix: script entero', () => {
     await con({ clkTck: '250' }, async (e) => {
       e.stat(700, stat(700, 'node', 3000));
       e.stat(701, stat(701, 'sleep', 3000));
-      e.ps(1, ['700 100 node node viejo.js 0']);
-      e.ps(2, ['700 1 node node nuevo.js 0', '701 700 sleep sleep 5 0']);
+      e.ps(1, ['700 100 0 node node viejo.js']);
+      e.ps(2, ['700 1 0 node node nuevo.js', '701 700 0 sleep sleep 5']);
       const r = await observar(e, { pasadas: 2, pollMs: 400, entreMedio: () => e.stat(700, stat(700, 'node', 3001)) });
       const vieja = r.pasadas[0].find((p) => p.pid === 700);
       const nueva = r.final.find((p) => p.pid === 700);
@@ -280,7 +284,7 @@ describe('Verificador etimes-unix: script entero', () => {
   test('repetir: dos observadores sobre el mismo /proc dan las mismas horas', async () => {
     await con({}, async (e) => {
       e.stat(501, stat(501, 'node', 1500));
-      e.ps(1, ['501 1 node a 3']);
+      e.ps(1, ['501 1 3 node a']);
       const r1 = await observar(e, { pasadas: 1 });
       fs.rmSync(e.trigger);
       fs.rmSync(path.join(e.dir, 'ps-contador.txt'));

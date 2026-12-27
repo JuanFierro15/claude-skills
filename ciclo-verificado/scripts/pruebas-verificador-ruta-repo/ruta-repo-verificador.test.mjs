@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, test } from 'node:test';
 
 import { elegirProcesosACerrar } from '../ciclo.mjs';
+import { fijarPidPropio } from '../pruebas/pid-fijo.mjs';
+
+fijarPidPropio();
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 // ciclo.mjs y sus modulos de lib/, en orden fijo y separados por una marca de
