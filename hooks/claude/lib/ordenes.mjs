@@ -263,9 +263,8 @@ function ramaDeGit(sub, args) {
   return sub === 'worktree' ? { rama: nombre, desde: sueltas[1] ?? null, actual: false } : { rama: nombre, desde: sueltas[0] ?? null, actual: true };
 }
 
-// La rama que `git fetch <remoto> <rama>` deja en FETCH_HEAD, o null si no se sabe. Si el
-// fetch falla no queda ninguna, pero con otras opciones (`-a`, `--dry-run`), o si git
-// rechaza el comando, sigue la de antes.
+// La rama que `git fetch <remoto> <rama>` deja en FETCH_HEAD, o null si no se sabe. Con
+// otras opciones (`-a`, `--dry-run`), o si git rechaza el comando, sigue la de antes.
 const OPCION_FETCH = /^(?:-[qpn]+|--(?:quiet|prune|no-tags|depth=[1-9]\d{0,5}))$/;
 function ramaBajada(args) {
   const [remoto, rama, ...otras] = args.filter((a) => !OPCION_FETCH.test(a));
@@ -433,10 +432,11 @@ export function analizar(comando, cwd, { ps = false, esCarpeta = esCarpetaReal }
       if (nombre === 'git') {
         const conOtroGit = esPs || asignadas.some(([n]) => n.startsWith('GIT_')) || 'GIT_DIR' in ambito.variables || 'GIT_WORK_TREE' in ambito.variables;
         const a = accionDeGit(args, conOtroGit ? null : carpeta, conOtroGit ? () => null : irA);
-        // Bajar la rama de otro por FETCH_HEAD tampoco es tomar la issue.
+        // Bajar la rama de otro por FETCH_HEAD tampoco es tomar la issue. Que el fetch la
+        // haya traído de verdad se comprueba después del comando.
         const esBajada = previo === '&&' && a?.desde === 'FETCH_HEAD' && a.carpeta !== null && a.rama === anterior?.rama && a.carpeta === anterior.carpeta;
         if (a?.tipo === 'fetch') bajada = a.rama === null || previo === '||' || previo === '|' ? null : a;
-        else if (a && !esBajada) acciones.push(a);
+        else if (a) acciones.push(esBajada ? { ...a, tipo: 'bajada' } : a);
         continue;
       }
       if (nombre === 'gh') { const a = accionDeGh(args, carpeta); if (a) acciones.push(a); }

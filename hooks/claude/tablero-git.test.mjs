@@ -13,7 +13,8 @@ for (const quien of ['AUTHOR', 'COMMITTER']) Object.assign(process.env, { [`GIT_
 const BASH = process.platform === 'win32' ? resolve(git(RAIZ, '--exec-path'), '../../../bin/bash.exe') : 'bash';
 
 const C = 'git switch -c fix/39-x', DE_FETCH = `${C} FETCH_HEAD`;
-// [comando, si empieza la rama de una issue en el repositorio]. `copia` es un remoto
+// [comando, si empieza la rama de una issue en el repositorio, si solo lo sabe después
+// y avisa]. `copia` es un remoto
 // que ya tiene fix/39-x, y fix/24-x existe en local desde ayer. `otro` no está en el tablero.
 const CASOS = [
   [C, true],
@@ -27,6 +28,10 @@ const CASOS = [
   [`git fetch copia main; git fetch --depth=0 copia fix/39-x | tail -1 && ${DE_FETCH}`, true],
   [`git fetch copia fix/39-x && ${DE_FETCH}`, false],
   [`git fetch copia fix/39-x 2>&1 | tail -1 && ${DE_FETCH}`, false],
+  ['git fetch copia fix/39-x && git worktree add -b fix/39-x ../bajada FETCH_HEAD', false],
+  // El fetch no corre, y FETCH_HEAD sigue en main.
+  [`git fetch copia main; git fetch copia fix/39-x >no/existe | tail -1 && ${DE_FETCH}`, true, true],
+  [`git fetch copia main; ! git fetch copia fix/39-x >no/existe && ${DE_FETCH}`, true, true],
 ];
 
 const otro = repoNuevo('https://github.com/otros/cosa.git'), copia = repoNuevo(null);
@@ -35,8 +40,8 @@ git(copia, 'commit', '-q', '--allow-empty', '-m', 'de otra persona');
 const AJENA = git(copia, 'rev-parse', 'fix/39-x');
 const AYER = { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() - 864e5).toISOString() };
 
-for (const [plantilla, empieza] of CASOS) {
-  test(`${empieza ? 'empieza la rama' : 'no la empieza'}: ${plantilla}`, () => {
+for (const [plantilla, empieza, avisa = false] of CASOS) {
+  test(`${avisa ? 'la empieza y solo avisa' : empieza ? 'empieza la rama' : 'no la empieza'}: ${plantilla}`, () => {
     const repo = repoNuevo();
     git(repo, 'remote', 'add', 'copia', copia);
     assert.equal(spawnSync('git', ['-C', repo, 'branch', 'fix/24-x'], { env: AYER, windowsHide: true }).status, 0);
@@ -50,12 +55,14 @@ for (const [plantilla, empieza] of CASOS) {
     antes(comando, repo);
     const r = spawnSync(BASH, ['-c', comando], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 30000 });
     assert.equal(r.error, undefined);
-    despues(comando, repo, r.stdout);
+    const aviso = despues(comando, repo, r.stdout)?.additionalContext ?? '';
     const tomadas = Object.entries(estado().issues).filter(([, i]) => i.asignados.length).map(([n]) => n);
 
     // Lo que hizo git: hay una rama nueva y no es la de la otra persona.
     const punta = spawnSync('git', ['-C', repo, 'rev-parse', '-q', '--verify', 'refs/heads/fix/39-x'], { encoding: 'utf8', windowsHide: true }).stdout.trim();
     assert.equal(punta !== '' && punta !== AJENA, empieza, `git no hizo lo esperado: ${r.stderr}`);
-    assert.deepEqual({ frena, tomadas }, { frena: empieza, tomadas: empieza ? ['39'] : [] });
+    const actua = empieza && !avisa;
+    assert.deepEqual({ frena, tomadas }, { frena: actua, tomadas: actua ? ['39'] : [] });
+    assert.equal(/No se comprobó que fix\/39-x sea la rama que bajaste.* No se tocó #39\./.test(aviso), avisa, aviso);
   });
 }

@@ -13,7 +13,7 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { analizar, issuesDeRama } from './lib/ordenes.mjs';
@@ -579,15 +579,22 @@ function antes(entrada, medio) {
   return avisos.length ? { aviso: avisos.join('\n') } : null;
 }
 
+// Si la rama ya existía y cuándo nació, para saber después si es otra.
+function comoEstaba({ carpeta, rama }) {
+  const existia = rama !== null && existeRama(carpeta, rama);
+  return { existia, nacio: existia ? inicioDe(carpeta, rama) : null };
+}
+
 // Lo que el comando hará con ramas, issues y PR: { bloqueo } o { utiles, avisos }.
 function antesDeRamas(acciones, config, medio) {
   const porRepo = new Map(), utiles = [], enCarpeta = new Map();
   for (const a of acciones) {
     // `git checkout <archivo>` se escribe igual que un cambio de rama.
     if (a.tipo === 'cambio') { if (a.rama === null || existeRama(a.carpeta, a.rama)) enCarpeta.set(a.carpeta, a.rama); continue; }
+    if (a.tipo === 'bajada' && !issuesDeRama(a.rama).length) continue;
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
-      if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo });
+      if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo, ...(a.tipo === 'bajada' && comoEstaba(a)) });
       continue;
     }
     const repo = repoEn(a.carpeta);
@@ -601,11 +608,11 @@ function antesDeRamas(acciones, config, medio) {
     // La rama en la que estará la carpeta cuando le toque a esta orden.
     const previa = enCarpeta.has(a.carpeta) ? enCarpeta.get(a.carpeta) : ramaActual(a.carpeta);
     if (a.actual) enCarpeta.set(a.carpeta, a.rama);
-    const existia = a.rama !== null && existeRama(a.carpeta, a.rama);
-    utiles.push({ ...a, antes: previa, existia, nacio: existia ? inicioDe(a.carpeta, a.rama) : null });
+    const estaba = comoEstaba(a);
+    utiles.push({ ...a, antes: previa, ...estaba });
     // Una que ya existía no empieza la issue. Si el comando la borra y la crea otra vez,
     // se mira después.
-    if (!existia && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
+    if (!estaba.existia && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
   }
 
   const consultar = crearConsulta(medio, LIMITE_ANTES_MS), avisos = [];
@@ -673,6 +680,22 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
     fallas.push(...r.fallas);
   }
   return { lineas, fallas };
+}
+
+// FETCH_HEAD dice de qué rama es cada commit que trajo el último fetch. Si no es la que se
+// creó, el fetch falló y la rama salió de lo que había antes.
+function despuesDeBajar(acciones, inicio) {
+  const lineas = [];
+  for (const a of acciones) {
+    const { carpeta, rama, repo } = a;
+    const punta = gitEn(carpeta, 'rev-parse', '-q', '--verify', `refs/heads/${rama}`);
+    if (!repo || !punta || (a.existia && !esNueva(a, inicio))) continue;
+    let traidas = '';
+    try { traidas = readFileSync(resolve(carpeta, gitEn(carpeta, 'rev-parse', '--git-path', 'FETCH_HEAD')), 'utf8'); } catch { /* sin él no se comprueba */ }
+    if (traidas.split('\n').some((l) => l.startsWith(punta) && l.includes(`\tbranch '${rama}' of `))) continue;
+    lineas.push(`No se comprobó que ${rama} sea la rama que bajaste: no coincide con FETCH_HEAD. No se tocó ${lista(issuesDeRama(rama))}. Si la estás empezando, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
+  }
+  return { lineas, fallas: [] };
 }
 
 function despuesDeIssues(texto, config, consultar) {
@@ -825,6 +848,7 @@ function despues(entrada, medio) {
   if (nota.ps) return recordar(nota.acciones, texto, config, fallido);
   const consultar = crearConsulta(medio, LIMITE_DESPUES_MS);
   const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), nota.inicio, config, consultar)];
+  partes.push(despuesDeBajar(nota.acciones.filter((a) => a.tipo === 'bajada'), nota.inicio));
   // Si el comando falló y no hay enlace, lo normal es que no se haya creado nada.
   if (nota.acciones.some((a) => a.tipo === 'issue') && !(fallido && !enlaces(texto, 'issues').size)) partes.push(despuesDeIssues(texto, config, consultar));
   if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar, nota.acciones));

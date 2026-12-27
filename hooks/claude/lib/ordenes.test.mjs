@@ -108,6 +108,8 @@ test('con FETCH_HEAD, si no se sabe que trae esa misma rama, es empezarla', () =
     ...['-a', '--append', '--dry-run', '--no-write-fetch-head', '--depth=0', '--depth=x', '--depth=1x', '--depth=9999999', '--depth 1', '-qa', '--x-q', '--quieta'].map((o) => `git fetch ${o} origin fix/39-x | cat && ${DESDE_FETCH}`),
     // En otra carpeta es otro FETCH_HEAD.
     `git -C ../b fetch origin fix/39-x && ${DESDE_FETCH}`]) assert.deepEqual(ramas(c), ['fix/39-x'], c);
+  // La bajada también sale, para comprobarla después del comando.
+  assert.deepEqual(analizar(`${BAJAR} && ${DESDE_FETCH}`, BASE).map((a) => [a.tipo, a.rama, a.carpeta]), [['bajada', 'fix/39-x', BASE]]);
   assert.deepEqual(ramas(`${BAJAR} && git switch -c fix/39-y FETCH_HEAD`), ['fix/39-y']);
   for (const c of ['git switch -c fix/39-x', 'git switch -c fix/39-x main']) assert.deepEqual(ramas(`${BAJAR} && ${c}`), ['fix/39-x'], c);
   assert.deepEqual(ramas('git fetch origin "$a" && git switch -c "$b" FETCH_HEAD'), [null]);

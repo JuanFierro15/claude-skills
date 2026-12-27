@@ -396,9 +396,9 @@ desde donde se lance, si algún tablero tiene `personas`.
   `git fetch <remoto> fix/39-x && git switch -c fix/39-x FETCH_HEAD`. El `fetch`
   admite `-q`, `-p`, `-n`, `--depth=<n>` y una tubería a `tail`, `head`, `grep` o
   `cat`. De otra forma (con `;`, con otra orden en el medio, con `pull/<n>/head`)
-  cuenta como empezar la rama. No se entera si el `fetch` no corre porque falla su
-  redirección y va con una tubería, ni si hay una redirección suelta en el medio
-  (`&& >x ...`).
+  cuenta como empezar la rama. Después del comando mira que la rama creada sea la
+  que quedó en `FETCH_HEAD`. Si no lo es (el `fetch` falló y quedó lo de antes, o el
+  mismo comando siguió con un commit u otro `fetch`), avisa y no toca nada.
 - Con `git switch --orphan` o `git checkout --orphan` no toma la issue ni avisa, salvo
   que el mismo comando haga el primer commit: antes de él la rama no existe.
 - Frena también si la issue es de otra persona y el comando no llegaría a crear la
@@ -413,9 +413,10 @@ desde donde se lance, si algún tablero tiene `personas`.
   `find -exec`, `coproc`, `time -p`, `exec -a` o de `env` o `timeout` con
   opciones; dentro de `trap '...' EXIT` o de un `$( )` que está en un heredoc, en
   `$(( ))` o en `${x:-...}`; en lo que `bash` recibe por la entrada; con la orden
-  completa en una variable (`g="git switch"; $g -c ...`), entre llaves o con
-  comillas a mitad de palabra (`gi"t"`); ni con `git --attr-source <x>` o
-  `--config-env <x>`. Tampoco si la crea un `git fetch <remoto> main:fix/39-x`.
+  completa en una variable (`g="git switch"; $g -c ...`), con llaves que se
+  expanden (`{git,switch} -c ...`) o con comillas a mitad de palabra (`gi"t"`);
+  ni con `git --attr-source <x>` o `--config-env <x>`. Tampoco si la crea un `git
+  fetch <remoto> main:fix/39-x`.
 - Una rama nueva no saca la tarjeta de «En revisión». Tampoco se devuelve nada
   al abandonar una issue: la etiqueta, la asignación y la tarjeta se quitan a
   mano.

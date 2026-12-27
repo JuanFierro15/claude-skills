@@ -2,7 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { procesar } from './tablero.mjs';
 import { ENV, RAIZ, antes, correr, despues, estado, ghFalso, git, issue, leer, llamadas, notas, ponerEstado, repoNuevo, tomar } from './pruebas/entorno-tablero.mjs';
@@ -158,6 +158,36 @@ test('borrar la rama y crearla otra vez toma la issue', () => {
   git(repo, 'branch', '-D', 'fix/39-x');
   git(repo, '-c', 'user.name=x', '-c', 'user.email=x@x', 'switch', '-c', 'fix/39-x');
   assert.match(despues(c, repo).additionalContext, /#39 tomada/);
+});
+
+test('bajar una rama con FETCH_HEAD: solo avisa si es de una issue del tablero y no coincide', () => {
+  const copia = repoNuevo(null), commit = ['-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-q', '--allow-empty', '-m'];
+  for (const r of ['fix/39-x', 'fix/sin-numero']) git(copia, 'branch', r);
+  const bajar = (rama, repo, { crear = true, despuesDe = () => {} } = {}) => {
+    const c = `git fetch copia ${rama} && git switch -c ${rama} FETCH_HEAD`;
+    assert.equal(antes(c, repo), null);
+    git(repo, 'fetch', '-q', copia, rama);
+    if (crear) git(repo, 'switch', '-q', '-c', rama, 'FETCH_HEAD');
+    despuesDe(repo);
+    return despues(c, repo)?.additionalContext ?? null;
+  };
+  const otroCommit = (repo) => git(repo, ...commit, 'b'), sinFetchHead = (repo) => rmSync(join(repo, '.git', 'FETCH_HEAD'));
+  assert.equal(bajar('fix/39-x', repoNuevo()), null);
+  for (const despuesDe of [otroCommit, sinFetchHead]) assert.match(bajar('fix/39-x', repoNuevo(), { despuesDe }), /No se comprobó que fix\/39-x .*No se tocó #39\./);
+  // El mismo commit, pero traído de otra rama.
+  assert.match(bajar('fix/39-x', repoNuevo(), { despuesDe: (repo) => git(repo, 'fetch', '-q', copia, 'main') }), /No se comprobó/);
+  assert.equal(bajar('fix/39-x', repoNuevo(), { crear: false }), null, 'no se creó');
+  assert.equal(bajar('fix/sin-numero', repoNuevo(), { despuesDe: otroCommit }), null);
+  assert.equal(bajar('fix/39-x', repoNuevo('https://github.com/otros/cosa.git'), { despuesDe: otroCommit }), null);
+  assert.equal(bajar('fix/39-x', repoNuevo(null), { despuesDe: otroCommit }), null, 'sin origin');
+  const conRama = repoNuevo();
+  ramaVieja(conRama, 'fix/39-x');
+  git(copia, ...commit, 'c');
+  git(copia, 'branch', '-f', 'fix/39-x', 'main');
+  assert.equal(bajar('fix/39-x', conRama, { crear: false }), null, 'ya existía');
+  const borrada = (repo) => { git(repo, 'branch', '-D', 'fix/39-x'); git(repo, ...commit, 'd'); git(repo, '-c', 'user.name=x', '-c', 'user.email=x@x', 'branch', 'fix/39-x'); };
+  assert.match(bajar('fix/39-x', conRama, { crear: false, despuesDe: borrada }), /No se comprobó/, 'borrada y creada otra vez');
+  assert.deepEqual([llamadas(), notas(), estado().issues[39]], [[], [], issue(39)]);
 });
 
 test('main y master no llevan número y no se recuerda', () => {
