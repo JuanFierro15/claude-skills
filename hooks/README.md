@@ -404,12 +404,12 @@ desde donde se lance, si algún tablero tiene `personas`.
   comando siguió con un commit u otro `fetch`), avisa y no toca nada. No mira si está
   al día: si el `fetch` falló y `FETCH_HEAD` ya tenía esa misma rama, nace en el commit
   viejo y no avisa.
-- Con el nombre en una variable, solo cuenta la rama que nace con el comando; sin
-  historial de ramas no se entera. Si la variable está vacía y antes, en el mismo
-  comando, `git checkout fix/39-x` o `git switch --track origin/fix/39-x` bajó la rama
-  de otra persona, toma su issue si está libre.
-- Si una orden no llega a crear su rama y el comando sigue con `;`, puede faltar el
-  aviso de que la siguiente no lleva número.
+- Un nombre que no se lee en el comando (`x=$(...)`, o una variable sin definir) se
+  mira después, y solo cuenta si la rama nació con el comando; sin historial de ramas
+  no se entera.
+- Si un comando crea o baja más de una rama y una de esas órdenes falla, puede
+  equivocarse con las otras: no tomar su issue, no avisar, o tomar la de la rama en la
+  que quedó la carpeta, si está libre. Si es de otra persona, no la toca.
 - Con `git switch --orphan` o `git checkout --orphan` frena igual si la issue es de
   otra persona, pero después no la toma ni avisa, salvo que el mismo comando haga el
   primer commit: antes de él la rama no existe.

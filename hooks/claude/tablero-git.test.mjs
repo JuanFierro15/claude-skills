@@ -8,6 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { RAIZ, antes, despues, estado, git, issue, ponerEstado, repoNuevo } from './pruebas/entorno-tablero.mjs';
 
 for (const quien of ['AUTHOR', 'COMMITTER']) Object.assign(process.env, { [`GIT_${quien}_NAME`]: 'x', [`GIT_${quien}_EMAIL`]: 'x@x' });
+// Los comandos la usan sin definir.
+delete process.env.x;
 
 // En Windows, el bash de Git: el del PATH puede ser el de WSL.
 const BASH = process.platform === 'win32' ? resolve(git(RAIZ, '--exec-path'), '../../../bin/bash.exe') : 'bash';
@@ -70,12 +72,13 @@ for (const [plantilla, empieza, avisa = false] of CASOS) {
 // Después de bajar la rama de otra persona, lo que sigue sale de ella: no la toma ni avisa.
 const BAJADAS = [`git fetch copia fix/39-x && ${DE_FETCH}`, `${C} origin/fix/39-x`];
 const SIN_NUMERO = 'Tablero: La rama feat/bloque-a no lleva número de issue. Si es de una, su nombre es <tipo>/<número>-texto (git branch -m).';
-for (const [comando, aviso = null] of [...BAJADAS.flatMap((b) => [[`${b} && git switch -c feat/bloque-a`], [`${b} && git switch -c "$x"`]]),
-  // `git branch` no se cambia a ella: lo que sigue sale de main.
-  ['git fetch copia fix/39-x && git branch fix/39-x FETCH_HEAD && git switch -c feat/bloque-a', SIN_NUMERO],
-  ['git branch fix/39-x origin/fix/39-x && git switch -c feat/bloque-a', SIN_NUMERO],
+for (const [comando, queda, aviso = null] of [...BAJADAS.flatMap((b) => [[`${b} && git switch -c feat/bloque-a`, 'feat/bloque-a'], [`${b} && git switch -c "$x"`, 'fix/39-x']]),
+  // Estas no cambian de rama la carpeta: lo que sigue sale de main.
+  ['git fetch copia fix/39-x && git branch fix/39-x FETCH_HEAD && git switch -c feat/bloque-a', 'feat/bloque-a', SIN_NUMERO],
+  ['git branch fix/39-x origin/fix/39-x && git switch -c feat/bloque-a', 'feat/bloque-a', SIN_NUMERO],
+  ['git fetch copia fix/39-x && git worktree add -b fix/39-x ../bajada-2 FETCH_HEAD && git switch -c feat/bloque-a', 'feat/bloque-a', SIN_NUMERO],
   // Aquí fix/24-x ya existe, y ninguna orden crea una rama.
-  ['git switch fix/24-x; git switch -c main origin/main; git switch -c "$x"']]) {
+  ['git switch fix/24-x; git switch -c main origin/main; git switch -c "$x"', 'fix/24-x']]) {
   test(`${aviso ? 'no la toma y avisa del número' : 'no toma ni avisa'}: ${comando}`, () => {
     const repo = repoNuevo();
     git(repo, 'remote', 'add', 'copia', copia);
@@ -84,6 +87,8 @@ for (const [comando, aviso = null] of [...BAJADAS.flatMap((b) => [[`${b} && git 
     ponerEstado();
     assert.equal(antes(comando, repo), null);
     const r = spawnSync(BASH, ['-c', comando], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    // Git no acepta el nombre vacío.
+    assert.deepEqual([r.error, r.status, git(repo, 'branch', '--show-current')], [undefined, comando.endsWith('"$x"') ? 128 : 0, queda], r.stderr);
     assert.equal(despues(comando, repo, r.stdout)?.additionalContext ?? null, aviso, r.stderr);
     assert.deepEqual(Object.values(estado().issues).filter((i) => i.asignados.length), []);
   });
