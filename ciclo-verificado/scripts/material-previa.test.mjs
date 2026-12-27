@@ -1214,8 +1214,8 @@ describe('decidirRevisionPrevia', () => {
     const { choques, sinComprobar } = con(fuera);
     assert.deepEqual([choques, sinComprobar.length, miradas], [[], fuera.length, []]);
     // Ni da por vista la del repositorio que queda al quitar el `..`.
-    for (const ruta of ['D:temp/../x.txt', '~/../x.txt']) {
-      assert.equal(decidir({ fuera: ['x.txt'], rutas: [{ ruta, seCambia: false }] }).motivo, 'falta revisar x.txt', ruta);
+    for (const [ruta, pedida] of [['D:temp/../x.txt', 'x.txt'], ['~/../x.txt', 'x.txt'], ['~/../~x/a.md', '~x/a.md']]) {
+      assert.equal(decidir({ fuera: [pedida], rutas: [{ ruta, seCambia: false }] }).motivo, `falta revisar ${pedida}`, ruta);
     }
     con(['..docs/x', 'C:/casos/repo/docs']);
     assert.deepEqual(miradas, ['..docs/x', 'docs']);

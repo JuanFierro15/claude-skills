@@ -24,6 +24,8 @@ const LIMITE_FALTAN = 5;
 
 const PORQUE_SIN_PERMISO = 'la tarea obliga a cambiarlo y permitidos no lo cubre';
 
+const AJENA = /^(?:[a-z]:|~(?:\/|$))/i;
+
 const ES_ENLACE = 'es un enlace o esta en una carpeta enlazada';
 
 const NOMBRE_DE_PRUEBA = /(?:\.(?:spec|test|e2e)\.[cm]?[jt]sx?|(?:^|\/)test_[^/]+\.py|_test\.(?:py|go))$/i;
@@ -82,9 +84,9 @@ export function leerRuta(texto, { bases = [], globs = [], enDisco = () => undefi
   const normal = path.posix.normalize(barras);
   const dentro = bases.map((base) => relativaA(base, normal)).find((r) => r !== null);
   // Un `..` borra la unidad o el `~` al normalizar: `D:temp/../x.txt` no es `x.txt`.
-  const ajena = /^(?:[a-z]:|~(?=\/|$))/i.exec(barras)?.[0];
-  const clave = sinFinal(dentro ?? (ajena && !normal.startsWith(ajena) ? barras : normal), '/') || '/';
-  const fuera = dentro === undefined && (ajena !== undefined || /^(?:\/|\.\.(?:\/|$))/.test(normal));
+  const ajena = AJENA.test(barras);
+  const clave = sinFinal(dentro ?? (ajena && !AJENA.test(normal) ? barras : normal), '/') || '/';
+  const fuera = dentro === undefined && (ajena || /^(?:\/|\.\.(?:\/|$))/.test(normal));
   const escrita = /\/\.{0,2}$/.test(barras) || globs.some((glob) => normalizarRuta(glob) === `${clave}/**`);
   return { clave, carpeta: (fuera ? undefined : enDisco(clave)) ?? escrita, fuera };
 }
