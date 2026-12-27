@@ -66,3 +66,21 @@ for (const [plantilla, empieza, avisa = false] of CASOS) {
     assert.equal(/No se comprobó que fix\/39-x sea la rama que bajaste.* No se tocó #39\./.test(aviso), avisa, aviso);
   });
 }
+
+// Después de bajar la rama de otra persona, lo que sigue sale de ella: no la toma ni avisa.
+const BAJADAS = [`git fetch copia fix/39-x && ${DE_FETCH}`, `${C} origin/fix/39-x`];
+for (const comando of [...BAJADAS.flatMap((b) => [`${b} && git switch -c feat/bloque-a`, `${b} && git switch -c "$x"`]),
+  // Aquí fix/24-x ya existe, y ninguna orden crea una rama.
+  `git switch fix/24-x; git switch -c main origin/main; git switch -c "$x"`]) {
+  test(`no toma ni avisa: ${comando}`, () => {
+    const repo = repoNuevo();
+    git(repo, 'remote', 'add', 'copia', copia);
+    git(repo, 'fetch', '-q', copia, '+refs/heads/*:refs/remotes/origin/*');
+    assert.equal(spawnSync('git', ['-C', repo, 'branch', 'fix/24-x'], { env: AYER, windowsHide: true }).status, 0);
+    ponerEstado();
+    assert.equal(antes(comando, repo), null);
+    const r = spawnSync(BASH, ['-c', comando], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    assert.equal(despues(comando, repo, r.stdout), null, r.stderr);
+    assert.deepEqual(Object.values(estado().issues).filter((i) => i.asignados.length), []);
+  });
+}

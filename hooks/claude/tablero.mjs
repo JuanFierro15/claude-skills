@@ -601,8 +601,9 @@ function antesDeRamas(acciones, config, medio) {
   const porRepo = new Map(), utiles = [], enCarpeta = new Map();
   for (const a of acciones) {
     // `git checkout <archivo>` se escribe igual que un cambio de rama.
-    if (a.tipo === 'cambio') { if (a.rama === null || existeRama(a.carpeta, a.rama)) enCarpeta.set(a.carpeta, a.rama); continue; }
-    if (a.tipo === 'bajada' && !issuesDeRama(a.rama).length) continue;
+    const cambia = a.tipo === 'cambio' ? a.rama === null || a.creada || existeRama(a.carpeta, a.rama) : a.tipo === 'bajada' && a.actual;
+    if (cambia) enCarpeta.set(a.carpeta, a.rama);
+    if (a.tipo === 'cambio' || (a.tipo === 'bajada' && !issuesDeRama(a.rama).length)) continue;
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
       if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo, ...(a.tipo === 'bajada' && comoEstaba(a)) });
@@ -673,7 +674,8 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
     }
     const repo = repoEn(carpeta), rama = a.rama ?? (a.actual ? ramaActual(carpeta) : null);
     if (!repo || !rama || (a.rama === null && rama === a.antes) || !existeRama(carpeta, rama)) continue;
-    if (a.existia && !esNueva(a, inicio)) continue;
+    // Sin saber su nombre, la rama en la que quedó puede ser una de antes.
+    if ((a.existia || a.rama === null) && !esNueva({ ...a, rama }, inicio)) continue;
     const numeros = issuesDeRama(rama);
     if (!tableroDe(config, repo)) {
       if (numeros.length && duenoConocido(config, repo)) lineas.push(`${repo} no está en tablero.json: no se tocó ${lista(numeros)}. Si va en el tablero, agrégalo ahí.`);

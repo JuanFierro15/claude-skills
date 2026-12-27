@@ -393,14 +393,17 @@ desde donde se lance, si algún tablero tiene `personas`.
   git no guarda el historial de las ramas (`core.logAllRefUpdates=false`).
 - Bajar la rama de otra persona con su mismo nombre
   (`git switch -c fix/39-x origin/fix/39-x`) no toma la issue ni frena. Con
-  `FETCH_HEAD`, solo así:
-  `git fetch <remoto> fix/39-x && git switch -c fix/39-x FETCH_HEAD`. El `fetch` admite
-  `-q`, `-p` y `-n`, juntas o en su forma larga, `--depth=<n>` y tuberías a `tail`,
-  `head`, `grep` o `cat`. De otra forma (con `;`, con otra orden en el medio, con
-  `pull/<n>/head`) cuenta como empezar la rama. Si la rama lleva el número de una issue
-  del tablero, después del comando mira que sea la que quedó en `FETCH_HEAD`. Si no lo
-  es (el `fetch` falló y quedó lo de antes, o el mismo comando siguió con un commit u
-  otro `fetch`), avisa y no toca nada.
+  `FETCH_HEAD` vale igual si el `fetch` de esa rama va justo antes, unido con `&&`:
+  `git fetch <remoto> fix/39-x && git switch -c fix/39-x FETCH_HEAD`, o con otra orden
+  que cree la rama (`git checkout -b`, `git branch`, `git worktree add -b`). El `fetch`
+  admite `-q`, `-p` y `-n`, juntas o en su forma larga, `--depth=<n>` y tuberías a
+  `tail`, `head`, `grep` o `cat`. De otra forma (con `;`, con otra orden en el medio,
+  con `pull/<n>/head`) cuenta como empezar la rama. Si la rama es nueva y lleva el
+  número de una issue del tablero, después mira que su commit esté en `FETCH_HEAD` con
+  ese nombre. Si no está (el `fetch` falló y quedó otra rama de antes, o el mismo
+  comando siguió con un commit u otro `fetch`), avisa y no toca nada. No mira si está
+  al día: si el `fetch` falló y `FETCH_HEAD` ya tenía esa misma rama, nace en el commit
+  viejo y no avisa.
 - Con `git switch --orphan` o `git checkout --orphan` frena igual si la issue es de
   otra persona, pero después no la toma ni avisa, salvo que el mismo comando haga el
   primer commit: antes de él la rama no existe.

@@ -289,7 +289,7 @@ function accionDeGit(args, carpeta, irA) {
   }
   // Bajar la rama de otro con su mismo nombre, para revisarla, no es tomar la issue.
   const desde = typeof creada.desde === 'string' ? creada.desde.replace(/^(?:refs\/)?remotes\//, '') : null;
-  if (creada.rama && desde !== null && desde.replace(/^[^/]+\//, '') === creada.rama) return null;
+  if (creada.rama && desde !== null && desde.replace(/^[^/]+\//, '') === creada.rama) return creada.actual ? { tipo: 'cambio', rama: creada.rama, carpeta, creada: true } : null;
   return { tipo: 'rama', ...creada, desde, carpeta };
 }
 
