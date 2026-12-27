@@ -842,6 +842,12 @@ demás motores no cambian.
    - Entre `lanzadoMs` y el nacimiento de la raíz pasan unos ms (de 4 a 7,
      medido en Windows). Un proceso ajeno que nazca ahí, de un padre cuyo PID
      recibe la raíz enseguida, todavía cuenta como suyo.
+   - Si después de nacer un hijo directo de la raíz aparece en las listas otro
+     proceso del script con el PID de la raíz, el hijo queda vivo. Pasa si el
+     PID se reutiliza, o si la hora sale de `etimes`, que varía entre pasadas.
+   - En Unix, un nombre de proceso con espacios se corta en el primero y el
+     resto pasa al comando. No cambia qué se cierra: el nombre solo sirve para
+     reconocer navegadores headless, y ninguno de los que se buscan los lleva.
    - En macOS el cierre solo se probó con un `ps` falso.
    - En Linux, un proceso que borra su entorno (`env -i`) pierde la marca, y
      queda vivo si tampoco se le vio con su padre.
