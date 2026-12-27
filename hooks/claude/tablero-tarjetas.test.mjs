@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { procesar } from './tablero.mjs';
-import { ENV, RAIZ, antes, despues, estado, esperadas, ghFalso, issue, leer, llamadas, mientrasEspera, ponerConfig, ponerEstado, repoNuevo, tocar } from './pruebas/entorno-tablero.mjs';
+import { ENV, RAIZ, antes, despues, estado, esperadas, ghFalso, git, issue, leer, llamadas, mientrasEspera, ponerConfig, ponerEstado, repoNuevo, tocar } from './pruebas/entorno-tablero.mjs';
 
 test('crear una issue la agrega en «Planteado» sin mover las que ya tienen columna', () => {
   const crear = (salida) => { antes('gh issue create -t a', RAIZ); return despues('', RAIZ, salida)?.additionalContext ?? null; };
@@ -91,6 +91,41 @@ test('la tarjeta del PR solo sale de las columnas anteriores', () => {
   abrirPr({ 50: enColumna('Planteado') });
   abrirPr({ 50: enColumna('En proceso') });
   assert.equal(esperadas().length, previas);
+});
+
+test('si no se pudieron leer las columnas, no agrega ninguna tarjeta y dice el motivo', () => {
+  // GitHub devuelve el tablero sin su campo, y el error aparte, después de otro que no es del tablero.
+  let sinCampo = true, message = 'Something went wrong';
+  const gh = (cuerpo) => {
+    const r = ghFalso(cuerpo);
+    if (!JSON.parse(cuerpo).query.includes('field(name:$campo)')) return r;
+    const datos = JSON.parse(r.stdout);
+    if (sinCampo) datos.data.tablero.projectV2.field = null;
+    datos.errors = [{ message: 'otra cosa', path: ['repository', 'i404'] }, { message, path: ['tablero', 'projectV2', sinCampo ? 'field' : 'title'] }];
+    return { ...r, stdout: JSON.stringify(datos) };
+  };
+  const correr = (command, stdout, cwd = RAIZ, crear = () => {}) => {
+    antes(command, cwd);
+    crear();
+    return leer(procesar({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd, tool_input: { command }, tool_response: { stdout, stderr: '' } }, ENV, gh, () => {})).additionalContext;
+  };
+  const falla = (que) => `Quedó sin hacer: ${que}: Something went wrong. El trabajo sigue`;
+  ponerEstado({ prs: { 50: CIERRA }, columnas: COLUMNAS });
+  assert.ok(correr('gh pr create --fill', enlace(50)).includes(falla('tarjeta del PR #50: Something went wrong; tarjeta de #39')));
+  assert.ok(correr('gh issue create -t a', 'https://github.com/Equipo/app/issues/24\n').includes(falla('tarjeta de #24')));
+  assert.deepEqual([estado().prs[50], estado().issues[39], estado().issues[24]].map((x) => x.enTablero), [undefined, undefined, undefined]);
+  // Un error sin texto también cuenta.
+  message = undefined;
+  assert.match(correr('gh issue create -t a', 'https://github.com/Equipo/app/issues/24\n'), /tarjeta de #24: GitHub no devolvió sus columnas\./);
+  assert.equal(estado().issues[24].enTablero, undefined);
+  message = 'Something went wrong';
+  // Al tomar una issue, lo demás se hace igual.
+  const repo = repoNuevo();
+  assert.ok(correr('git switch -c fix/25-x', '', repo, () => git(repo, 'switch', '-q', '-c', 'fix/25-x')).includes(falla('tarjeta de #25')));
+  assert.deepEqual([estado().issues[25].etiquetas, estado().issues[25].asignados, estado().issues[25].enTablero], [['en proceso'], ['yo'], undefined]);
+  // Con las columnas leídas, un error de otra parte del tablero no detiene nada.
+  sinCampo = false;
+  assert.match(correr('gh issue create -t a', 'https://github.com/Equipo/app/issues/24\n'), /#24 agregada al tablero en «Planteado»/);
 });
 
 test('si falla la tarjeta del PR, la de la issue se mueve, y al revés', () => {
@@ -268,7 +303,7 @@ test('sin «personas», los avisos de un PR nombran solo la tarjeta de la issue'
   ponerConfig({ tableros: [SIN] });
   assert.equal(abrirPr({ 50: {} }, {}, ''), aviso(`tarjeta de la issue del PR: ${SIN_ENLACE}`));
   assert.equal(abrirPr({}), aviso('tarjeta de la issue del PR #50: GitHub no devolvió el PR'));
-  assert.equal(abrirPr({ 50: { headRefName: 'fix/39-x' } }), 'Tablero: El PR #50 no dice «Closes #39»: su tarjeta no pasó a «En revisión».');
+  assert.equal(abrirPr({ 50: { headRefName: 'fix/39-x' } }), 'Tablero: El PR #50 no dice «Closes #39»: la tarjeta de la issue no pasó a «En revisión».');
   assert.equal(crearPr(enlace(50), undefined, RAIZ, PS), enPs(SOLO_ISSUE));
   assert.equal(crearPr('', undefined, RAIZ, PS), enPs(SOLO_ISSUE));
 });

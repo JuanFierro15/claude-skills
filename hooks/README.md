@@ -387,10 +387,49 @@ desde donde se lance, si algún tablero tiene `personas`.
 - De las opciones de `git switch`, `checkout`, `branch` y `worktree add`, solo
   conoce las de crear una rama. Con otra, o con una abreviada (`--forc`), no hace
   nada.
-- Una rama que ya existía no toma la issue, salvo que el comando la borre y la
-  cree otra vez.
-- Bajar la rama de otra persona con su mismo nombre (`git switch -c fix/39-x
-  origin/fix/39-x`) no toma la issue.
+- Una rama que ya existía no toma la issue ni frena, salvo que el comando la borre
+  y la cree otra vez: entonces la toma si está libre y, si es de otra persona, lo dice
+  después, sin frenar. No se entera si la rama había nacido en ese mismo segundo, ni si
+  git no guarda el historial de las ramas (`core.logAllRefUpdates=false`).
+- Bajar la rama de otra persona con su mismo nombre
+  (`git switch -c fix/39-x origin/fix/39-x`) no toma la issue ni frena. Con
+  `FETCH_HEAD` vale igual si el `fetch` de esa rama va justo antes, unido con `&&`:
+  `git fetch <remoto> fix/39-x && git switch -c fix/39-x FETCH_HEAD`, o con otra orden
+  que cree la rama (`git checkout -b`, `git branch`, `git worktree add -b`). El `fetch`
+  admite `-q`, `-p` y `-n`, juntas o en su forma larga, `--depth=<n>` y tuberías a
+  `tail`, `head`, `grep` o `cat`. De otra forma (con `;`, con otra orden en el medio,
+  con `pull/<n>/head`) cuenta como empezar la rama. Si la rama es nueva y lleva el
+  número de una issue del tablero, después mira que su commit esté en `FETCH_HEAD` con
+  ese nombre. Si no está (el `fetch` falló y quedó otra rama de antes, o el mismo
+  comando siguió con un commit u otro `fetch`), avisa y no toca nada. No mira si está
+  al día: si el `fetch` falló y `FETCH_HEAD` ya tenía esa misma rama, nace en el commit
+  viejo y no avisa.
+- Un nombre que no se lee en el comando (`x=$(...)`, o una variable sin definir) se
+  mira después, en la rama en la que quedó la carpeta, y solo cuenta si nació con el
+  comando. Con `git branch "$x"` o `git worktree add -b "$x"` no se entera; sin
+  historial de ramas, tampoco.
+- Si un comando crea o baja más de una rama y una de esas órdenes falla, puede
+  equivocarse con las otras: no tomar su issue, no avisar, o tomar la de la rama en la
+  que quedó la carpeta, si está libre. Si es de otra persona, no la toca.
+- Con `git switch --orphan` o `git checkout --orphan` frena igual si la issue es de
+  otra persona, pero después no la toma ni avisa, salvo que el mismo comando haga el
+  primer commit: antes de él la rama no existe.
+- Frena también si la issue es de otra persona y el comando no llegaría a crear la
+  rama: la orden no corre (`false && git switch -c ...`, `cd a || git switch -c
+  ...`) o git la rechaza (un nombre inválido, un punto de partida que no existe).
+- Puede equivocarse de carpeta si el mismo comando la borra, la mueve o cambia
+  `HOME`, si usas `CDPATH` o un `~` entre comillas, si el `cd` falla por su
+  redirección o con `trap ... DEBUG`. Y de número, si la variable del nombre cambia
+  dentro de `(( ))`. En esos casos puede frenar por una issue que no es, o dejar
+  pasar sin avisar.
+- No ve la rama, ni avisa, si la orden va detrás de `nice`, `stdbuf`, `xargs`,
+  `find -exec`, `coproc`, `time -p`, `exec -a` o de `env` o `timeout` con opciones;
+  dentro de `trap '...' EXIT` o de un `$( )` que está en un heredoc, en `$(( ))` o en
+  `${x:-...}`; en lo que `bash` recibe por la entrada; con la orden completa en una
+  variable (`g="git switch"; $g -c ...`), con llaves que se expanden
+  (`{git,switch} -c ...`) o con comillas a mitad de palabra (`gi"t"`); ni con
+  `git --attr-source <x>` o `--config-env <x>` (con `=` sí la ve). Tampoco si la crea
+  un `git fetch <remoto> main:fix/39-x`.
 - Una rama nueva no saca la tarjeta de «En revisión». Tampoco se devuelve nada
   al abandonar una issue: la etiqueta, la asignación y la tarjeta se quitan a
   mano.

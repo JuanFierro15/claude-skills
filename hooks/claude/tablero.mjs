@@ -13,7 +13,7 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { analizar, issuesDeRama } from './lib/ordenes.mjs';
@@ -66,7 +66,8 @@ export function validarConfig(datos) {
     if (!m) throw new Error('«url» debe ser https://github.com/users/<dueño>/projects/<n>, o con orgs');
     if (!Array.isArray(t.repos) || !t.repos.every((r) => REPO.test(r))) throw new Error('«repos» debe ser una lista de <dueño>/<repo>');
     if (t.personas !== undefined && !sonTextos(t.personas)) throw new Error('«personas» debe ser { "<usuario de GitHub>": "<nombre en «Revisa»>" }');
-    for (const clave of ['campoRevisa', 'campoEstadoRevision']) if (t[clave] !== undefined && !esTexto(t[clave])) throw new Error(`«${clave}» debe ser un texto no vacío`);
+    if (t.columnas !== undefined && !sonTextos(t.columnas)) throw new Error('«columnas» debe ser { "<paso>": "<columna del tablero>" }');
+    for (const clave of ['campo', 'campoRevisa', 'campoEstadoRevision']) if (t[clave] !== undefined && !esTexto(t[clave])) throw new Error(`«${clave}» debe ser un texto no vacío`);
     if (t.estadosRevision !== undefined && !sonTextos(t.estadosRevision)) throw new Error('«estadosRevision» debe ser { "<estado>": "<opción de «Estado revisión»>" }');
     return {
       dueno: m[1], numero: Number(m[2]), repos: t.repos, campo: t.campo ?? 'Status', columnas: { ...COLUMNAS, ...t.columnas },
@@ -74,6 +75,7 @@ export function validarConfig(datos) {
       estadosRevision: { ...ESTADOS_REVISION, ...t.estadosRevision }, personas: t.personas,
     };
   });
+  if (datos.etiqueta !== undefined && !esTexto(datos.etiqueta)) throw new Error('«etiqueta» debe ser un texto no vacío');
   return { etiqueta: datos.etiqueta ?? 'en proceso', tableros };
 }
 const igual = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -138,6 +140,13 @@ function crearConsulta({ env, gh }, limiteTotal) {
 
 const lista = (numeros) => numeros.map((n) => `#${n}`).join(', ');
 
+// El tablero de una respuesta. Si no llegó su campo de columnas, `fallo` dice por qué.
+function proyectoDe({ data, errores }) {
+  const proyecto = data?.tablero?.projectV2 ?? null;
+  const error = proyecto && !proyecto.field && errores.find((e) => tocaA(e, 'tablero'));
+  return error ? { ...proyecto, fallo: enUnaLinea(error.message) || 'GitHub no devolvió sus columnas' } : proyecto;
+}
+
 function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
   const [dueno, nombre] = repo.split('/');
   const pedidas = numeros.map((n) => `i${n}:issue(number:${n}){id number state assignees(first:20){nodes{login}} labels(first:100){nodes{name}} timelineItems(last:50,itemTypes:LABELED_EVENT){nodes{... on LabeledEvent{actor{login} label{name}}}}}`);
@@ -151,7 +160,7 @@ function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
   if (r.fallo) return r;
   if (!r.data.viewer || !r.data.repository) return { fallo: enUnaLinea(r.errores[0]?.message) || 'respuesta inesperada de GitHub' };
   const issues = new Map(numeros.map((n) => [n, r.data.repository[`i${n}`] ?? null]));
-  return { yo: r.data.viewer, repositorio: r.data.repository, issues, proyecto: r.data.tablero?.projectV2 ?? null };
+  return { yo: r.data.viewer, repositorio: r.data.repository, issues, proyecto: proyectoDe(r) };
 }
 
 // Quién tiene la issue, si es otra persona: los asignados sin contar conmigo o,
@@ -189,7 +198,7 @@ function moverTarjetas(consultar, tablero, proyecto, issues, elegir, rotulo = de
   let hechas = [];
   const quietas = [], fallas = [];
   const todas = rotulo(...issues.map((i) => i.number));
-  if (!proyecto) return { hechas, quietas, fallas: [`tarjeta ${todas}: ${SIN_TABLERO}`] };
+  if (!proyecto || proyecto.fallo) return { hechas, quietas, fallas: [`tarjeta ${todas}: ${proyecto?.fallo ?? SIN_TABLERO}`] };
   const alta = consultar(
     `mutation($p:ID!,$campo:String!){${issues.map((i) => `i${i.number}:addProjectV2ItemById(input:{projectId:$p,contentId:${JSON.stringify(i.id)}}){item{id fieldValueByName(name:$campo){... on ProjectV2ItemFieldSingleSelectValue{name}}}}`).join(' ')}}`,
     { p: proyecto.id, campo: tablero.campo },
@@ -537,7 +546,12 @@ function guardarNota(env, id, nota) {
 function sacarNota(env, id) {
   const ruta = rutaNota(env, id);
   if (!ruta || !existsSync(ruta)) return null;
-  try { return JSON.parse(readFileSync(ruta, 'utf8')); } catch { return null; } finally { rmSync(ruta, { force: true }); }
+  // Si está dañada, falla: se avisa que el gancho no terminó.
+  try {
+    const nota = JSON.parse(readFileSync(ruta, 'utf8'));
+    if (!nota?.acciones) throw new Error('la nota está dañada');
+    return nota;
+  } finally { rmSync(ruta, { force: true }); }
 }
 
 const FORMAS_DATO = 'Va así: REVISA_PR=<dueño>/<repo>#<n> agy -p ... (varios PR, separados por comas), o REVISA_PR=ninguno si no es la revisión de un PR. Se escribe tal cual, sin variables, pegado a la orden que lanza al revisor (dentro de la función, si va en una).';
@@ -576,15 +590,23 @@ function antes(entrada, medio) {
   return avisos.length ? { aviso: avisos.join('\n') } : null;
 }
 
+// Si la rama ya existía y cuándo nació, para saber después si es otra.
+function comoEstaba({ carpeta, rama }) {
+  const existia = rama !== null && existeRama(carpeta, rama);
+  return { existia, nacio: existia ? inicioDe(carpeta, rama) : null };
+}
+
 // Lo que el comando hará con ramas, issues y PR: { bloqueo } o { utiles, avisos }.
 function antesDeRamas(acciones, config, medio) {
   const porRepo = new Map(), utiles = [], enCarpeta = new Map();
   for (const a of acciones) {
     // `git checkout <archivo>` se escribe igual que un cambio de rama.
-    if (a.tipo === 'cambio') { if (a.rama === null || existeRama(a.carpeta, a.rama)) enCarpeta.set(a.carpeta, a.rama); continue; }
+    const cambia = a.tipo === 'cambio' ? a.rama === null || a.creada || existeRama(a.carpeta, a.rama) : a.tipo === 'bajada' && a.actual;
+    if (cambia) enCarpeta.set(a.carpeta, a.rama);
+    if (a.tipo === 'cambio' || (a.tipo === 'bajada' && !issuesDeRama(a.rama).length)) continue;
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
-      if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo });
+      if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo, ...(a.tipo === 'bajada' && comoEstaba(a)) });
       continue;
     }
     const repo = repoEn(a.carpeta);
@@ -598,8 +620,11 @@ function antesDeRamas(acciones, config, medio) {
     // La rama en la que estará la carpeta cuando le toque a esta orden.
     const previa = enCarpeta.has(a.carpeta) ? enCarpeta.get(a.carpeta) : ramaActual(a.carpeta);
     if (a.actual) enCarpeta.set(a.carpeta, a.rama);
-    utiles.push({ ...a, antes: previa, existia: a.rama !== null && existeRama(a.carpeta, a.rama) });
-    if (tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
+    const estaba = comoEstaba(a);
+    utiles.push({ ...a, antes: previa, ...estaba });
+    // Una que ya existía no empieza la issue. Si el comando la borra y la crea otra vez,
+    // se mira después.
+    if (!estaba.existia && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
   }
 
   const consultar = crearConsulta(medio, LIMITE_ANTES_MS), avisos = [];
@@ -628,10 +653,15 @@ function enlaces(texto, ruta) {
 }
 
 // Una rama que ya existía se pudo borrar y crear otra vez en el mismo comando: su
-// historial (reflog) empieza entonces después de la nota.
-function esNueva(carpeta, rama, inicio) {
+// historial (reflog) empieza entonces después de la nota. La hora va en segundos: una
+// creada justo antes del comando tiene la misma, y se distingue porque no cambió.
+function esNueva({ carpeta, rama, nacio }, inicio) {
+  const ahora = inicioDe(carpeta, rama);
+  return ahora !== nacio && ahora >= Math.floor(inicio / 1000);
+}
+function inicioDe(carpeta, rama) {
   const primera = /@\{(\d+)\}$/.exec(gitEn(carpeta, 'log', '-g', '--format=%gd', '--date=unix', `refs/heads/${rama}`, '--') ?? '');
-  return primera !== null && Number(primera[1]) >= Math.floor(inicio / 1000);
+  return primera && Number(primera[1]);
 }
 
 function despuesDeRamas(acciones, inicio, config, consultar) {
@@ -644,7 +674,8 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
     }
     const repo = repoEn(carpeta), rama = a.rama ?? (a.actual ? ramaActual(carpeta) : null);
     if (!repo || !rama || (a.rama === null && rama === a.antes) || !existeRama(carpeta, rama)) continue;
-    if (a.existia && !esNueva(carpeta, rama, inicio)) continue;
+    // Sin saber su nombre, la rama en la que quedó puede ser una de antes.
+    if ((a.existia || a.rama === null) && !esNueva({ ...a, rama }, inicio)) continue;
     const numeros = issuesDeRama(rama);
     if (!tableroDe(config, repo)) {
       if (numeros.length && duenoConocido(config, repo)) lineas.push(`${repo} no está en tablero.json: no se tocó ${lista(numeros)}. Si va en el tablero, agrégalo ahí.`);
@@ -662,6 +693,22 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
     fallas.push(...r.fallas);
   }
   return { lineas, fallas };
+}
+
+// FETCH_HEAD dice de qué rama es cada commit que trajo el último fetch. Si no es la que se
+// creó, el fetch falló y la rama salió de lo que había antes.
+function despuesDeBajar(acciones, inicio) {
+  const lineas = [];
+  for (const a of acciones) {
+    const { carpeta, rama, repo } = a;
+    const punta = gitEn(carpeta, 'rev-parse', '-q', '--verify', `refs/heads/${rama}`);
+    if (!repo || !punta || (a.existia && !esNueva(a, inicio))) continue;
+    let traidas = '';
+    try { traidas = readFileSync(resolve(carpeta, gitEn(carpeta, 'rev-parse', '--git-path', 'FETCH_HEAD')), 'utf8'); } catch { /* sin él no se comprueba */ }
+    if (traidas.split('\n').some((l) => l.startsWith(punta) && l.includes(`\tbranch '${rama}' of `))) continue;
+    lineas.push(`No se comprobó que ${rama} sea la rama que bajaste: no coincide con FETCH_HEAD. No se tocó ${lista(issuesDeRama(rama))}. Si la estás empezando, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
+  }
+  return { lineas, fallas: [] };
 }
 
 function despuesDeIssues(texto, config, consultar) {
@@ -698,7 +745,7 @@ function moverTarjetaDePr(consultar, tablero, pr, n) {
     { duenoTablero: tablero.dueno, numero: tablero.numero, campo: tablero.campo },
   );
   if (r.fallo && !/required scopes/i.test(r.fallo)) return { fallas: [`tarjeta ${delPr()}: ${r.fallo}`], nuevas: [] };
-  const proyecto = r.data?.tablero?.projectV2 ?? null;
+  const proyecto = proyectoDe(r);
   const { planteado, enProceso, enRevision } = tablero.columnas;
   const destino = pr.isDraft ? enProceso : enRevision;
   // Una columna que no se pudo leer no es «sin columna»: la tarjeta se da por no
@@ -772,8 +819,7 @@ function despuesDePr(texto, config, consultar, acciones) {
       const cierra = issuesQueCierra(pr, repo);
       if (!cierra.length) {
         const deLaRama = issuesDeRama(pr.headRefName);
-        const cual = propia ? 'la tarjeta de la issue' : 'su tarjeta';
-        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: ${cual} no pasó a «${tablero.columnas.enRevision}».`);
+        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: la tarjeta de la issue no pasó a «${tablero.columnas.enRevision}».`);
         continue;
       }
       const c = consultarIssues(consultar, repo, cierra, config.etiqueta, tablero);
@@ -814,6 +860,7 @@ function despues(entrada, medio) {
   if (nota.ps) return recordar(nota.acciones, texto, config, fallido);
   const consultar = crearConsulta(medio, LIMITE_DESPUES_MS);
   const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), nota.inicio, config, consultar)];
+  partes.push(despuesDeBajar(nota.acciones.filter((a) => a.tipo === 'bajada'), nota.inicio));
   // Si el comando falló y no hay enlace, lo normal es que no se haya creado nada.
   if (nota.acciones.some((a) => a.tipo === 'issue') && !(fallido && !enlaces(texto, 'issues').size)) partes.push(despuesDeIssues(texto, config, consultar));
   if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar, nota.acciones));
@@ -858,7 +905,7 @@ if (esPrincipal()) {
     let entrada = null, respuesta = '';
     try { entrada = JSON.parse(readFileSync(0, 'utf8')); } catch { /* la entrada no sirve */ }
     try { respuesta = procesar(entrada); } catch (error) {
-      respuesta = JSON.stringify({ hookSpecificOutput: { hookEventName: entrada?.hook_event_name, additionalContext: `Tablero: el gancho falló y no actualizó nada (${enUnaLinea(error.message)}).` } });
+      respuesta = JSON.stringify({ hookSpecificOutput: { hookEventName: entrada?.hook_event_name, additionalContext: `Tablero: el gancho falló (${enUnaLinea(error.message)}). Si el comando creó una rama, una issue o un PR, revisa a mano su etiqueta, su asignación y su tarjeta.` } });
     }
     if (respuesta) process.stdout.write(`${respuesta}\n`);
   }

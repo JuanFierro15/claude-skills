@@ -79,6 +79,18 @@ test('quién tiene la issue', () => {
   assert.equal(de([], ['en proceso'], [['ana', 'en proceso']]), 'ana');
 });
 
+test('una nota dañada no se calla: avisa y la borra', () => {
+  const input = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repoNuevo(), tool_input: { command: 'git switch -c fix/39-x' } });
+  for (const [nota, motivo] of [['{"inicio":', '.*JSON.*'], ['null', 'la nota está dañada'], ['0', 'la nota está dañada'], ['{}', 'la nota está dañada']]) {
+    mkdirSync(NOTAS, { recursive: true });
+    writeFileSync(join(NOTAS, 'toolu_1.json'), nota);
+    const r = spawnSync(process.execPath, [MODULO], { input, encoding: 'utf8', env: ENV, windowsHide: true });
+    assert.equal(r.status, 0, nota);
+    assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, new RegExp(`^Tablero: el gancho falló \\(${motivo}\\)\\. .*revisa a mano`), nota);
+    assert.deepEqual(notas(), [], nota);
+  }
+});
+
 test('como proceso: lee stdin, sale con 0 y escribe una sola línea', () => {
   const lanzar = (input, args = [], env = ENV) => spawnSync(process.execPath, [MODULO, ...args], { input, encoding: 'utf8', env, windowsHide: true });
   for (const input of ['', 'no es json', 'null', '{}', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } })]) {
