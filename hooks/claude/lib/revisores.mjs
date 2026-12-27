@@ -5,6 +5,10 @@ import { separar } from './ordenes.mjs';
 
 const DATO = 'REVISA_PR=';
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
+// Dejan correr lo que las sigue, con las opciones que lleven pegadas.
+const ENVOLTORIOS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time', 'command', 'builtin', 'exec', 'nohup', 'env', 'sudo', 'setsid', 'winpty', 'coproc']);
+// Opciones de `timeout` cuyo valor va en la palabra siguiente.
+const CON_VALOR = /^(?:-k|-s|--kill-after|--signal)$/;
 const LECTURA = new Set(['Read', 'Grep', 'Glob']);
 const PR = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#([1-9]\d{0,6})$/;
 
@@ -24,7 +28,7 @@ function leerDato(valor) {
 // Ocupa el lugar de una parte que no se puede leer, para mirar igual el texto de
 // `bash -c` y de `eval`. No aparece en comandos de verdad.
 const MARCA = '\uE000';
-const ASIGNACION = /^[A-Za-z_]\w*(?:\+|\[[^\]]*\])?=/;
+const ASIGNACION = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
 
 // `entero` es la palabra con sus marcas, `inicio` lo que se puede leer hasta la
 // primera y `texto` la palabra entera, o null si no se puede leer toda.
@@ -44,7 +48,8 @@ function leerOpciones(args) {
   for (const { inicio, texto } of args) {
     if (!inicio.startsWith('-')) { valores?.push(texto); continue; }
     const igual = inicio.indexOf('=');
-    const nombre = igual < 0 ? inicio : inicio.slice(0, igual);
+    // El texto de -p puede ir pegado: -p"Lee esto".
+    const nombre = /^-p/.test(inicio) ? '-p' : igual < 0 ? inicio : inicio.slice(0, igual);
     const veces = opciones.get(nombre) ?? [];
     opciones.set(nombre, veces);
     valores = igual < 0 ? [] : [texto === null ? null : texto.slice(igual + 1)];
@@ -65,7 +70,7 @@ const REVISORES = {
   },
   claude(o) {
     const modelo = o.get('--model')?.at(-1)[0];
-    if (!imprime(o) || !(modelo === null || /^(?:sonnet|opus)$|^claude-(?:sonnet|opus)-/.test(modelo))) return false;
+    if (!imprime(o) || !(modelo === null || /^(?:sonnet|opus)(?:\[1m\])?$|^claude-(?:sonnet|opus)-/i.test(modelo))) return false;
     const herramientas = nombres(o, '--tools');
     if (herramientas.length && herramientas.every((h) => LECTURA.has(h))) return true;
     const prohibidas = nombres(o, '--disallowedTools', '--disallowed-tools');
@@ -82,39 +87,72 @@ function datoAntesDe(args, hasta, heredado) {
   return propio ? datoDe(propio) : heredado;
 }
 
+// PowerShell: quita `$x =` o `[tipo]$x =`, esté el `=` pegado o no.
+function sinAsignacion(palabras) {
+  const [primera, ...resto] = palabras;
+  const v = primera.findIndex((p) => p.variable);
+  if (v < 0 || !/^(?:\[.+\])?$/.test(primera.slice(0, v).map((p) => p.texto).join(''))) return palabras;
+  const cola = [primera.slice(v + 1), ...resto].filter((p) => p.length);
+  if (cola[0]?.[0].texto !== '=') return palabras;
+  return [cola[0].slice(1), ...cola.slice(1)].filter((p) => p.length);
+}
+
+// Dónde está el programa que corre: tras las asignaciones y los envoltorios, o -1
+// si no hay. Avanza una sola vez por las palabras.
+function posicion(args) {
+  let i = 0;
+  while (i < args.length) {
+    const { texto, entero } = args[i], nombre = programa(texto);
+    if (ASIGNACION.test(entero)) i++;
+    // `coproc <nombre> {` y `function <nombre>` se saltan enteros.
+    else if (nombre === 'coproc' && args[i + 2]?.texto === '{') i += 3;
+    else if (nombre === 'function') i += 2;
+    else if (ENVOLTORIOS.has(nombre)) {
+      do i++; while (args[i]?.inicio.startsWith('-'));
+    } else if (nombre === 'timeout') {
+      i++;
+      while (args[i]?.inicio.startsWith('-')) i += CON_VALOR.test(args[i].texto) ? 2 : 1;
+      i++; // la duración
+    } else if (nombre === 'node') {
+      // El programa va después del primer `--`; sin él no hay.
+      do i++; while (i < args.length && args[i].texto !== '--');
+      i++;
+    } else return i;
+  }
+  return -1;
+}
+
 // { programa, dato } por cada revisor que lanza el comando. `dato` es lo que dice
 // su REVISA_PR: { relevo, prs: [{ repo, numero }] } (sin PR con «ninguno»), 'mal'
 // si no vale, o null si no lo trae.
+//
+// En cada orden solo se mira el programa que corre. En los demás argumentos no se
+// busca: un `echo`, un `grep` o el texto de un PR nombran un revisor sin lanzarlo.
 export function revisores(comando, { ps = false } = {}) {
   const lanzados = [];
   function leer(texto, esPs, heredado, nivel) {
     for (const { palabras } of separar(texto, esPs)) {
       if (!palabras) continue;
-      const args = palabras.map(leerPalabra);
-      // `eval` une sus argumentos y los lee otra vez: se mira eso y no las palabras.
-      const orden = args.findIndex((a) => !ASIGNACION.test(a.inicio));
-      if (args[orden]?.texto === 'eval' && nivel < 3) {
-        leer(args.slice(orden + 1).map((a) => a.entero).join(' '), false, datoAntesDe(args, orden, heredado), nivel + 1);
-        continue;
-      }
-      // Se mira la primera palabra de cada programa: lo que la sigue incluye lo demás.
-      let primero = null;
-      for (const [nombre, cumple] of Object.entries(REVISORES)) {
-        const i = args.findIndex((a) => programa(a.texto) === nombre);
-        if (i >= 0 && (primero === null || i < primero.i) && cumple(leerOpciones(args.slice(i + 1)))) primero = { i, nombre };
-      }
-      if (primero) lanzados.push({ programa: primero.nombre, dato: datoAntesDe(args, primero.i, heredado) });
-
-      // Cada terminal lee sus opciones a su manera, así que no se interpretan:
-      // cuenta toda palabra posterior que, leída sola, lance un revisor. De más
-      // se pide el dato; de menos, nunca.
-      const shell = args.findIndex((a) => SHELLS.has(programa(a.texto)));
-      if (shell < 0 || nivel >= 3) continue;
-      let dato = datoAntesDe(args, shell, heredado);
-      for (const a of args.slice(shell + 1)) {
-        leer(a.entero, false, dato, nivel + 1);
-        // Con espacios es un texto, con su propio dato dentro: no es el de lo que sigue.
-        if (esDato(a) && !/\s/.test(a.entero)) dato = datoDe(a);
+      const args = (esPs ? sinAsignacion(palabras) : palabras).map(leerPalabra);
+      const i = posicion(args);
+      if (i < 0) continue;
+      const nombre = programa(args[i].texto), resto = args.slice(i + 1);
+      let dato = datoAntesDe(args, i, heredado);
+      if (Object.hasOwn(REVISORES, nombre)) {
+        if (REVISORES[nombre](leerOpciones(resto))) lanzados.push({ programa: nombre, dato });
+      } else if (args[i].texto === 'eval' && nivel < 3) {
+        // `eval` une sus argumentos y los lee otra vez.
+        const unidos = resto.slice(resto[0]?.texto === '--' ? 1 : 0);
+        leer(unidos.map((a) => a.entero).join(' '), false, dato, nivel + 1);
+      } else if (SHELLS.has(nombre) && nivel < 3) {
+        // Cada terminal lee sus opciones a su manera, así que no se interpretan:
+        // cuenta toda palabra posterior que, leída sola, lance un revisor. De más
+        // se pide el dato; de menos, nunca.
+        for (const a of resto) {
+          leer(a.entero, false, dato, nivel + 1);
+          // Con espacios es un texto, con su propio dato dentro: no es el de lo que sigue.
+          if (esDato(a) && !/\s/.test(a.entero)) dato = datoDe(a);
+        }
       }
     }
   }

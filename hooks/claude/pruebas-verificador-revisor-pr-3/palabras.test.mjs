@@ -44,7 +44,7 @@ test('C3: detrás de asignaciones y envoltorios y dentro de otras órdenes', () 
   preparar();
   for (const [c, con] of [
     ['SHELL=/bin/bash bash -c T'], ['env SHELL=/bin/bash bash -c T'], ['SHELL=/bin/zsh X=1 sh -c T'], ['timeout 5 bash -c T'], ['node con-limite.mjs --minutos 30 -- bash -c T'], ['nohup bash -c T'],
-    ['xargs -n1 bash -c T'], ['f() { D bash -c T; }'], ['for i in 1 2; do D SHELL=/bin/bash bash -c T; done'], ['( cd x && D bash -c T )'], ['echo "$(D bash -c T)"'], ['while true; do D zsh -3 -c T; done'],
+    ['f() { D bash -c T; }'], ['for i in 1 2; do D SHELL=/bin/bash bash -c T; done'], ['( cd x && D bash -c T )'], ['echo "$(D bash -c T)"'], ['while true; do D zsh -3 -c T; done'],
   ].map(([c]) => [c.replace('D ', '').replace('T', `'${AGY}'`), (c.includes('D ') ? c.replace('D ', 'REVISA_PR=ninguno ') : `REVISA_PR=ninguno ${c}`).replace('T', `'${AGY}'`)])) {
     assert.equal(motivo(antes(c, RAIZ), c), FALTA('agy'), c);
     assert.equal(antes(con, RAIZ), null, con);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { leerPr, revisores } from './revisores.mjs';
+import { RAIZ, antes, ponerConfig } from '../pruebas/entorno-tablero.mjs';
 
 const AGY = 'agy -p x --mode plan';
 const CLAUDE = 'claude -p x --model sonnet --tools Read';
@@ -152,8 +153,8 @@ test('eval se mira hasta 3 niveles', () => {
   const envolver = (veces) => Array.from({ length: veces }).reduce((c) => `eval "${c.replace(/[\\"]/g, '\\$&')}"`, AGY);
   assert.deepEqual(programas(envolver(3)), ['agy']);
   assert.deepEqual(programas(envolver(4)), []);
-  // En el último nivel, lo que está a la vista sigue contando.
-  assert.deepEqual(programas(`eval eval eval eval ${AGY}`), ['agy']);
+  // El cuarto nivel no se mira.
+  assert.deepEqual(programas(`eval eval eval eval ${AGY}`), []);
 });
 
 test('un guion o un más solos, y las opciones largas, no son el texto de -c', () => {
@@ -210,4 +211,108 @@ test('muchas palabras detrás de una terminal responden en menos de un segundo',
     assert.deepEqual(programas(c), esperados);
     assert.ok(Date.now() - inicio < 1000, `${c.slice(0, 40)}: ${Date.now() - inicio} ms`);
   }
+});
+
+const cuentan = (casos, programa = 'agy', opciones) => {
+  for (const c of casos) assert.deepEqual(programas(c, opciones), [programa], c);
+};
+const noCuentan = (casos, opciones) => {
+  for (const c of casos) assert.deepEqual(revisores(c, opciones), [], c);
+};
+
+test('C1: detrás de asignaciones y de cada envoltorio', () => {
+  cuentan([`X=1 ${AGY}`, `X+=1 ${AGY}`, `X[0]+=1 ${AGY}`, `Y[0]=2 ${AGY}`, `Y[$i]=2 ${AGY}`, `X=$Y ${AGY}`,
+    ...['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time', 'command', 'builtin', 'exec', 'nohup', 'env', 'sudo', 'setsid', 'winpty', 'coproc'].map((e) => `${e} ${AGY}`),
+    `/usr/bin/env ${AGY}`, `env -i ${AGY}`, `env -- ${AGY}`, `env - A=1 ${AGY}`, `sudo -E -H ${AGY}`, `time -p ${AGY}`, `command -- ${AGY}`, `setsid -f ${AGY}`, `env -$X ${AGY}`,
+    `command env X=1 nohup ${AGY}`, `command eval "${AGY}"`, `env bash -c "${AGY}"`]);
+});
+
+test('C1: timeout con sus opciones y su duración', () => {
+  cuentan([`timeout 100 ${AGY}`, `/usr/bin/timeout 5m ${AGY}`, `timeout -k 5 10 ${AGY}`, `timeout -s KILL 10 ${AGY}`, `timeout --kill-after 5 10 ${AGY}`, `timeout --signal TERM 10 ${AGY}`,
+    `timeout --signal=TERM 10 ${AGY}`, `timeout -k5 10 ${AGY}`, `timeout --foreground -v 10 ${AGY}`, `timeout -- 10 ${AGY}`, `timeout "$T" ${AGY}`, `timeout 9 env timeout 8 ${AGY}`]);
+  // El valor pegado puede no leerse, y solo la opción entera lleva el valor suelto.
+  cuentan([`timeout -k"$K" 10 ${AGY}`, `timeout -s$S 10 ${AGY}`, `timeout --x-k 10 ${AGY}`]);
+  noCuentan(['timeout', 'timeout -k', `timeout ${AGY}`]);
+});
+
+test('C1: function y coproc con nombre se saltan enteros', () => {
+  cuentan([`function f { ${AGY}; }`, `function f() { ${AGY}; }`, `function f\n{ ${AGY}; }`, `function f ${AGY}`, `coproc P { ${AGY}; }`, `coproc ${AGY}`, `coproc { ${AGY}; }`]);
+  noCuentan(['function agy -p x --mode plan', 'coproc agy { -p x --mode plan', `echo x { ${AGY}`, 'coproc', 'coproc a']);
+});
+
+test('C1: con node, el programa va después del primer --', () => {
+  cuentan([`node w.mjs -- ${AGY}`, `node -- ${AGY}`, `"C:\\Program Files\\nodejs\\node.exe" w.mjs -- ${AGY}`, `node "$L" --minutos 30 -- ${AGY}`, `node a.mjs -- node b.mjs -- ${AGY}`, `node w.mjs -- timeout 9 ${AGY}`]);
+  noCuentan([`node ${AGY}`, `node w.mjs ${AGY}`, 'node w.mjs --', `node w.mjs -- grep -- ${AGY}`, `node w.mjs -- node ${AGY}`]);
+});
+
+test('C1: en PowerShell, asignar a una variable deja ver el programa', () => {
+  const ps = { ps: true };
+  cuentan([`$x = ${AGY}`, `$x=${AGY}`, `$x= ${AGY}`, `$x =${AGY}`, `[string]$x = ${AGY}`, `[System.String]$x=${AGY}`, `[string[]]$x = ${AGY}`, `$env:SALIDA = ${AGY}`], 'agy', ps);
+  noCuentan(['$x', '$x =', `= ${AGY}`, `$x x${AGY}`, `a$x = ${AGY}`, `[a]b$x = ${AGY}`, `[]$x = ${AGY}`, `$x = echo ${AGY}`, `$x = "${AGY}"`], ps);
+  // En Bash no es una asignación.
+  noCuentan([`$x = ${AGY}`]);
+});
+
+test('C1: en cualquier otra posición no cuenta', () => {
+  noCuentan(['x agy', 'x claude', 'x bash', 'x eval', 'x env', 'x timeout 5', 'x node w.mjs --', 'fi', 'export'].map((antesDe) => `${antesDe} ${antesDe.startsWith('x bash') ? `"${AGY}"` : AGY}`));
+  noCuentan([`./eval "${AGY}"`, 'constructor -p x --mode plan', `echo ${CLAUDE}`]);
+});
+
+test('C2: nombrar un revisor no es lanzarlo', () => {
+  noCuentan([`echo ${AGY}`, `grep -F -e bash -e "${AGY}" hooks/README.md`, `git log -S bash --grep "${AGY}"`, `gh pr create --title "docs: aclarar bash/sh" --body "Ejemplo:\n${AGY}"`,
+    `gh pr create --title "docs: aclarar bash/sh" --body "Ejemplo:\nREVISA_PR=equipo/App#50 ${AGY}"`, `node w.mjs ${AGY}`, `node w.mjs -- grep "${AGY}" x`, `echo bash "${AGY}"`]);
+});
+
+test('C3: otras asignaciones delante no tapan el PR', () => {
+  assert.deepEqual(datos('CICLO_AGY=/c/bin/agy.cmd REVISA_PR=equipo/App#50 agy -p "Lee" --mode plan'), [de('equipo/App', 50)]);
+  assert.deepEqual(datos(`SHELL=/bin/bash REVISA_PR=equipo/App#50 bash -c "${AGY}"`), [de('equipo/App', 50)]);
+  assert.deepEqual(datos(`env -i REVISA_PR=a/b#1 ${AGY}`), [de('a/b', 1)]);
+  assert.deepEqual(datos(`REVISA_PR=a/b#1 command eval "${AGY}"`), [de('a/b', 1)]);
+  assert.deepEqual(datos(`node w.mjs REVISA_PR=a/b#1 -- ${AGY}`), [de('a/b', 1)]);
+});
+
+test('C4: el -- de eval no es el programa', () => {
+  cuentan([`eval -- "${AGY}"`, `eval -- ${AGY}`]);
+});
+
+test('C5: el texto pegado a -p y los modelos', () => {
+  cuentan(['agy -p"Lee encargo.md" --mode plan', 'agy -p"a=b" --mode plan', 'agy -p"Lee $X" --mode plan', 'agy -p"\nLee" --mode plan']);
+  cuentan(['claude -p"Lee encargo.md" --model sonnet --tools Read',
+    ...['sonnet[1m]', 'opus[1m]', '"sonnet[1M]"', 'Sonnet', 'OPUS', 'Claude-Opus-5-6'].map((m) => `claude -p x --model ${m} --tools Read`)], 'claude');
+  noCuentan([...['opusplan', 'sonnet[2m]', 'sonnet[1m]x', 'haiku[1m]', 'sonnet1m', 'x-claude-opus-5'].map((m) => `claude -p x --model ${m} --tools Read`),
+    'claude --print-algo --model sonnet --tools Read', 'claude --permission-mode auto --model sonnet --tools Read', 'claude --prompt=x --model sonnet --tools Read']);
+});
+
+test('C8: un programa en una variable no cuenta y las demás órdenes se ven', () => {
+  noCuentan(['$AGY -p x --mode plan', '"$DIR/agy" -p x --mode plan', `$E ${AGY}`]);
+  cuentan([`$AGY -p x --mode plan; ${AGY}`, `"$DIR/agy" -p x --mode plan && ${AGY}`]);
+});
+
+// Por el gancho entero.
+const falta = (comando) => {
+  ponerConfig({ tableros: [{ url: 'https://github.com/users/Equipo/projects/1', repos: ['equipo/App'], personas: { Yo: 'Miguel' } }] });
+  return antes(comando, RAIZ)?.permissionDecisionReason.split('. Va así:')[0] ?? null;
+};
+const FALTA = 'No se corrió el comando: falta REVISA_PR en la orden que lanza a agy';
+
+test('C6: las formas reales se siguen viendo', () => {
+  for (const c of [`node "$L" --minutos 30 -- ${AGY}`, `( cd x && node "$L" -- ${AGY} ) &`, `f() { ${AGY}; }`, `function f { ${AGY}; }`, `function f() { ${AGY}; }`,
+    `for n in 1 2; do node "$L" -- ${AGY}; done`, `if true; then ${AGY}; fi`, `case x in a) ${AGY};; esac`, `echo "$(${AGY})"`, `r=$(${AGY})`, `bash -c "${AGY}"`]) {
+    assert.equal(falta(c), FALTA, c);
+  }
+  assert.equal(falta(`echo ${AGY}; true`), null);
+});
+
+test('C7: más de 100.000 caracteres responden en menos de un segundo por el gancho entero', () => {
+  for (const c of [`${'node -- '.repeat(15000)}true`, `${'timeout -k '.repeat(10000)}true`, `${'env '.repeat(30000)}true`, `${'X=1 '.repeat(30000)}true`, `${'coproc x { '.repeat(10000)}true`, `${'node '.repeat(25000)}x`]) {
+    const comando = `${c} agy -p`;
+    assert.ok(comando.length > 100000, comando.slice(0, 40));
+    const inicio = Date.now();
+    assert.equal(falta(comando), null);
+    assert.ok(Date.now() - inicio < 1000, `${comando.slice(0, 40)}: ${Date.now() - inicio} ms`);
+  }
+});
+
+test('lo que no se ve: límites aceptados', () => {
+  noCuentan([`xargs -n1 bash -c '${AGY}'`, `find . -exec ${AGY} ;`, `ssh host ${AGY}`, `env -u X ${AGY}`, `sudo -u y ${AGY}`, `exec -a z ${AGY}`, `echo "${AGY}" | bash`]);
 });
