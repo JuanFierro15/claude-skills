@@ -648,14 +648,17 @@ describe('Observador de Unix: Linux de verdad', { skip: process.platform !== 'li
     }
   });
 
-  test('el recolector no se confunde con un padre que tarda en terminar', () => {
+  test('el recolector es el padre que recibe un huerfano real, aunque el suyo tarde en terminar', (t) => {
+    const [huerfano] = pidsDe(t, execFileSync('sh', ['-c', DEJAR_HUERFANO], { encoding: 'utf8' }));
+    const esperado = execFileSync('ps', ['-o', 'ppid=', '-p', String(huerfano)], { encoding: 'utf8' }).trim();
     const recolector = (final) =>
       execFileSync('sh', ['-c', `echo $$; sh -c "$1" x $$ & ${final}`, 'x', GUION_RECOLECTOR], { encoding: 'utf8' }).trim().split('\n');
-    const [, esperado] = recolector('exit 0');
-    const [padre, pid] = recolector('sleep 0.3');
-    assert.match(pid, /^[1-9]\d*$/);
-    assert.notEqual(pid, padre);
-    assert.equal(pid, esperado);
+    assert.match(esperado, /^[1-9]\d*$/);
+    for (const final of ['exit 0', 'sleep 0.3']) {
+      const [padre, pid] = recolector(final);
+      assert.notEqual(pid, padre, final);
+      assert.equal(pid, esperado, final);
+    }
   });
 
   test('el comando llega entero con COLUMNS y sin locale, con mas de 200 caracteres y tildes', async (t) => {
