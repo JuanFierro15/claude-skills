@@ -55,6 +55,9 @@ abajo, e intentar romperlo. No lo arreglas tú.
      apaga el resto de la suite. Revisa `git status` y `git diff HEAD` de
      todo el bloque, incluidos los archivos nuevos.
 
+   Si la prueba es solo de un caso raro, como lo definen los criterios, es un
+   detalle.
+
    Es un detalle (no bloqueante) una prueba que depende de cómo está hecho
    el código por dentro y no de lo que hace: comprueba por un costado
    (consulta la base o el estado interno en vez de usar la función pública)

@@ -87,18 +87,19 @@ un hallazgo que se reproduce bloquea solo si es una de estas:
 - **Hace un daño grave,** aunque sea raro: perder o dañar datos, mostrar datos
   personales o secretos, cobrar mal, cerrar lo que no es, publicar por error, dar por
   bueno algo que falló o abrirle la puerta a alguien con mala intención.
-- **No cumple un criterio,** o las pruebas dejan sin cubrir algo de los puntos
-  anteriores.
+- **No cumple un criterio** o una regla del encargo (algo que el plan no pide, un commit
+  mal hecho, un dato personal), o las pruebas dejan sin cubrir algo de los puntos
+  anteriores. Una prueba floja de un caso raro es un detalle.
 
 Lo demás es un **caso raro**, y es un detalle: una orden mal escrita que nadie usaría,
 una falla que pide dos o más casualidades a la vez, un mensaje confuso en una situación
 que no se va a dar. No se le agrega código ni pruebas. Si alguien se lo puede encontrar,
 se escribe como límite en una frase; si no, se deja. No abre una issue.
 
-**Cada bloqueante dice cuándo pasa en el uso normal o qué daño grave hace.** Si no lo
-dice, es un detalle. Lo clasifica quien revisa: si Opus no está de acuerdo, se lo
-pregunta una sola vez a ese mismo revisor, con el caso concreto. En la duda sobre si el
-daño es grave, bloquea.
+**Cada bloqueante dice cuándo pasa en el uso normal, qué daño grave hace o qué criterio
+o regla no cumple.** Si no lo dice, es un detalle. Lo clasifica quien revisa: si Opus no
+está de acuerdo, se lo pregunta una sola vez a ese mismo revisor, con el caso concreto.
+En la duda sobre si el daño es grave, bloquea.
 
 Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
 
@@ -308,9 +309,8 @@ REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mj
   dos rondas, se sigue "Antes de la tercera ronda". Tres rondas es el tope: antes
   de una cuarta, siempre se para y se consulta a Juan.
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
-  quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
-  (aunque ahora haya cuota para uno que va antes en la lista), y se suman los
-  que falten si el PR pasó a nivel alto. Un revisor nuevo
+  quedó. Si los revisores de la ronda anterior todavía pueden, revisan ellos, y se
+  suma el que falte si el PR pasó a nivel alto o se volvió delicado. Un revisor nuevo
   recibe los puntos de la ronda anterior y, si es de Claude, el resultado de
   las pruebas.
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
@@ -382,8 +382,8 @@ aprobar igual.
 ## 6. Cuándo se fusiona
 
 Solo con `APROBADO`, sin bloqueantes y con la suite completa en verde sobre el
-último commit. Opus arregla los detalles baratos, hace push, espera ese verde
-y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
+último commit. Opus arregla los detalles baratos, menos los casos raros
+(sección 1), hace push, espera ese verde y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
 comando), según quién revisó:
 
 - **Todos los revisores de Gemini, o Neon y DeepSeek,** y sin que falte ninguno: la
