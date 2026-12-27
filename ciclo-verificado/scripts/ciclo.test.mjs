@@ -56,6 +56,13 @@ import {
   validarVeredictoParcial,
 } from './ciclo.mjs';
 import { auditarAccesosOpencode as auditarConMain } from './pruebas/auditoria-main.mjs';
+import {
+  TOPE_CICLO_MS,
+  cerrarAlTerminar,
+  matarProcesoDePrueba,
+  pidDeArchivo,
+  pidsDeArchivo,
+} from './pruebas/cerrar-procesos.mjs';
 import { fijarPidPropio } from './pruebas/pid-fijo.mjs';
 import { analizarTerminalesAnidadas } from './lib/auditoria.mjs';
 import { ejecutarProcesoConLimite, matarArbolProceso } from './lib/procesos.mjs';
@@ -174,6 +181,7 @@ function raizAgyDePrueba(escenarioPath) {
 function ejecutarCiclo(bloqueDir, escenarioPath, extraEnv = {}, { cwd } = {}) {
   const res = spawnSync(process.execPath, [RUTA_CICLO, bloqueDir], {
     cwd,
+    timeout: TOPE_CICLO_MS,
     encoding: 'utf8',
     windowsHide: true,
     env: {
@@ -6313,66 +6321,6 @@ function procesoSigueVivo(pid) {
   }
 }
 
-function lineaComandoProceso(pid) {
-  if (process.platform === 'win32') {
-    const res = spawnSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
-      ],
-      { encoding: 'utf8', windowsHide: true, timeout: 15000 },
-    );
-    if (res.error || res.status !== 0) return null;
-    const linea = (res.stdout ?? '').trim();
-    return linea === '' ? null : linea;
-  }
-  const res = spawnSync('ps', ['-p', String(pid), '-o', 'args='], {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 15000,
-  });
-  if (res.error || res.status !== 0) return null;
-  const linea = (res.stdout ?? '').trim();
-  return linea === '' ? null : linea;
-}
-
-function matarProcesoDePrueba(pid, marca) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  if (typeof marca !== 'string' || !marca) return;
-  const linea = lineaComandoProceso(pid);
-  if (!linea || !linea.includes(marca)) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-  }
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    // Ya termino
-  }
-}
-
-function pidDeArchivo(ruta) {
-  return Number.parseInt(fs.readFileSync(ruta, 'utf8').trim(), 10);
-}
-
-// Para llamar antes que a `crearEntorno`: si un `after` falla, node no corre los que
-// siguen, y borrar la carpeta falla mientras un proceso trabaje en ella.
-function cerrarAlTerminar(t) {
-  const procesos = [];
-  t.after(() => {
-    for (const { pids, marca } of procesos) for (const pid of pids()) matarProcesoDePrueba(pid, marca);
-  });
-  return (pids, marca) => procesos.push({ pids, marca });
-}
-
-// Para `cerrarAlTerminar`: el PID que un proceso anota en `ruta`, si alcanzo a hacerlo.
-function pidsDeArchivo(ruta) {
-  return () => (fs.existsSync(ruta) ? [pidDeArchivo(ruta)] : []);
-}
-
 // Observadores hijos del script: en Windows son powershell.exe y en Unix el
 // node con el script -e que contiene el nombre del disparo `ciclo-procesos-`.
 function observadoresHijosDe(pidPadre) {
@@ -6479,7 +6427,7 @@ describe('Procesos que quedan vivos', () => {
     const cerrado = res.resultado.procesosCerrados.find(
       (p) => p.pid === pid && p.turno === 'r0-implementador',
     );
-    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.ok(cerrado, res.stderr);
     assert.equal(cerrado.regla, 'descendiente');
     assert.equal(cerrado.comando.length, 200);
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
@@ -6525,7 +6473,7 @@ describe('Procesos que quedan vivos', () => {
     const cerrado = res.resultado.procesosCerrados.find(
       (p) => p.pid === pid && p.turno === 'r0-implementador',
     );
-    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.ok(cerrado, res.stderr);
     assert.equal(cerrado.regla, 'huerfano');
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
   });
@@ -6639,7 +6587,7 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(res.resultado.estado, 'APROBADO');
     const pid = pidDeArchivo(pidPath);
     const cerrado = res.resultado.procesosCerrados.find((p) => p.pid === pid && p.turno === 'r0-prueba');
-    assert.ok(cerrado, JSON.stringify(res.resultado.procesosCerrados));
+    assert.ok(cerrado, res.stderr);
     assert.equal(await esperarHasta(() => !procesoSigueVivo(pid), 3000), true);
   });
 

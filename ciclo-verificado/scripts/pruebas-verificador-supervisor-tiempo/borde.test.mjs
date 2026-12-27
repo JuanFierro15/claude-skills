@@ -1,9 +1,26 @@
 // Pruebas propias del verificador B6.3a: casos limite que el implementador no probo.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { msAvisoTiempo, resolverAvisoTiempoMs } from '../ciclo.mjs';
 import { ejecutarProcesoConLimite } from '../lib/procesos.mjs';
+import { cerrarAlTerminar, pidDeArchivo, pidsDeArchivo } from '../pruebas/cerrar-procesos.mjs';
+
+async function esperarHasta(condicion) {
+  for (let i = 0; i < 100 && !condicion(); i += 1) await new Promise((r) => setTimeout(r, 100));
+}
+
+function termino(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return err.code === 'ESRCH';
+  }
+}
 
 test(
   'CICLO_AVISO_TIEMPO_MS fraccionario menor que 1 no apaga el vigia',
@@ -47,22 +64,37 @@ test('decision desconocida cuenta como seguir y no hay segundo aviso', async () 
   assert.equal(res.timedOut, true);
 });
 
-test('cortar de un proceso con hijo mata el arbol (el hijo no sigue escribiendo)', async () => {
+test('cortar de un proceso con hijo mata el arbol', async (t) => {
+  const cerrar = cerrarAlTerminar(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verif-borde-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rutaPid = path.join(dir, 'hijo.pid');
+  cerrar(pidsDeArchivo(rutaPid), 'hijo-de-borde');
   const codigo = `
     const { spawn } = require('node:child_process');
-    spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    process.stdout.write('hijo lanzado');
+    const hijo = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'hijo-de-borde'], { stdio: 'ignore' });
+    require('node:fs').writeFileSync(${JSON.stringify(rutaPid)}, String(hijo.pid));
     setInterval(() => {}, 1000);
   `;
   const res = await ejecutarProcesoConLimite({
     cmd: process.execPath,
     args: ['-e', codigo],
-    limiteMs: 8000,
-    vigia: { avisoMs: 400, alAviso: async () => 'cortar' },
+    limiteMs: 30000,
+    vigia: {
+      avisoMs: 100,
+      alAviso: async () => {
+        await esperarHasta(() => pidsDeArchivo(rutaPid)().some(Number.isInteger));
+        return 'cortar';
+      },
+    },
   });
+  cerrar(() => [res.pid], 'hijo-de-borde');
   assert.equal(res.cortado, true);
   assert.equal(res.timedOut, false);
   assert.equal(res.exitCode, null);
+  const pidHijo = pidDeArchivo(rutaPid);
+  await esperarHasta(() => termino(pidHijo));
+  assert.equal(termino(pidHijo), true);
 });
 
 test('extender dos veces y luego cortar', async () => {
