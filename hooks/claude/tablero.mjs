@@ -1,11 +1,15 @@
 // Gancho de Claude Code: mantiene al día el tablero de GitHub cuando se toma una
-// issue, se crea una o se abre un PR. Qué hace y cómo se activa: ../README.md.
+// issue, se crea una, se abre un PR o se lanza su revisión. Qué hace y cómo se
+// activa: ../README.md.
 //
 // Corre dos veces por comando. Antes (PreToolUse) lee el comando, detiene la rama
-// de una issue que tiene otra persona y anota lo que encontró. Después
-// (PostToolUse y PostToolUseFailure) busca esa nota y, si la hay, comprueba qué
-// se creó de verdad y actualiza GitHub. Así el segundo paso no vuelve a leer el
-// comando ni depende de la carpeta en la que quedó la sesión.
+// de una issue que tiene otra persona y la revisión de un PR que ya lleva otra,
+// marca quién revisa y anota lo que encontró. Después (PostToolUse y
+// PostToolUseFailure) busca esa nota y, si la hay, comprueba qué se creó de
+// verdad y actualiza GitHub. Así el segundo paso no vuelve a leer el comando ni
+// depende de la carpeta en la que quedó la sesión.
+//
+// `--revision` anota a mano cómo terminó una revisión.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,18 +17,34 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { analizar, issuesDeRama } from './lib/ordenes.mjs';
+import { leerPr, revisores } from './lib/revisores.mjs';
 
 export const LIMITE_ANTES_MS = 4000;
+export const LIMITE_REVISION_MS = 10000;
+// El gancho tiene 40 s en settings.json: después del comando son 25 s para lo
+// primero, 10 s de espera antes de la segunda lectura y 38 s en total, contados
+// desde que empieza `procesar`.
 export const LIMITE_DESPUES_MS = 25000;
+export const ESPERA_TARJETA_MS = 10000;
+export const LIMITE_TOTAL_MS = 38000;
+// La segunda lectura y lo que repone: su propio límite, y lo menos que vale la pena.
+const LIMITE_REPONER_MS = 10000;
+const MINIMO_REPONER_MS = 2000;
 const LIMITE_LLAMADA_MS = 10000;
 const NOTA_VIEJA_MS = 24 * 60 * 60 * 1000;
 const COLUMNAS = { planteado: 'Planteado', enProceso: 'En proceso', enRevision: 'En revisión' };
+const ESTADOS_REVISION = { enCurso: 'En curso', faltaOtro: 'Falta otro revisor', correcciones: 'Correcciones', aprobado: 'Aprobado' };
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const TABLERO = /^https:\/\/github\.com\/(?:users|orgs)\/([\w-]+)\/projects\/(\d+)(?:\/.*)?$/;
 
 // Lo primero que se mira: casi todos los comandos salen aquí.
-const interesa = (comando) => (/\bgit\b/i.test(comando) && /\b(?:switch|checkout|branch|worktree)\b/.test(comando))
+const deRamas = (comando) => (/\bgit\b/i.test(comando) && /\b(?:switch|checkout|branch|worktree)\b/.test(comando))
   || (/\bgh\b/i.test(comando) && /\b(?:issue|pr)\b/.test(comando) && /\b(?:create|new)\b/.test(comando));
+// Sin nada que no sea letra o guion, para no perder un nombre escrito con comillas,
+// escapes o continuaciones de línea: si de verdad es un revisor lo decide
+// `revisores`. `--print` y `--prompt` también llevan `-p`.
+const deRevisores = (letras) => /agy|claude/i.test(letras) && letras.includes('-p');
+const interesa = (comando) => deRamas(comando) || deRevisores(comando.replace(/[^a-z-]/gi, ''));
 
 // ---------------------------------------------------------------- configuración
 
@@ -37,19 +57,30 @@ export function leerConfig(env = process.env) {
   try { return validarConfig(JSON.parse(readFileSync(ruta, 'utf8').replace(/^\uFEFF/, ''))); }
   catch (error) { return { error: `no se pudo leer tablero.json (${error.message})` }; }
 }
+const esTexto = (v) => typeof v === 'string' && v !== '';
+const sonTextos = (o) => o !== null && typeof o === 'object' && !Array.isArray(o) && Object.values(o).every(esTexto);
 export function validarConfig(datos) {
   if (!Array.isArray(datos?.tableros) || !datos.tableros.length) throw new Error('falta la lista «tableros»');
   const tableros = datos.tableros.map((t) => {
     const m = TABLERO.exec(t?.url ?? '');
     if (!m) throw new Error('«url» debe ser https://github.com/users/<dueño>/projects/<n>, o con orgs');
     if (!Array.isArray(t.repos) || !t.repos.every((r) => REPO.test(r))) throw new Error('«repos» debe ser una lista de <dueño>/<repo>');
-    return { dueno: m[1], numero: Number(m[2]), repos: t.repos, campo: t.campo ?? 'Status', columnas: { ...COLUMNAS, ...t.columnas } };
+    if (t.personas !== undefined && !sonTextos(t.personas)) throw new Error('«personas» debe ser { "<usuario de GitHub>": "<nombre en «Revisa»>" }');
+    for (const clave of ['campoRevisa', 'campoEstadoRevision']) if (t[clave] !== undefined && !esTexto(t[clave])) throw new Error(`«${clave}» debe ser un texto no vacío`);
+    if (t.estadosRevision !== undefined && !sonTextos(t.estadosRevision)) throw new Error('«estadosRevision» debe ser { "<estado>": "<opción de «Estado revisión»>" }');
+    return {
+      dueno: m[1], numero: Number(m[2]), repos: t.repos, campo: t.campo ?? 'Status', columnas: { ...COLUMNAS, ...t.columnas },
+      campoRevisa: t.campoRevisa ?? 'Revisa', campoEstadoRevision: t.campoEstadoRevision ?? 'Estado revisión',
+      estadosRevision: { ...ESTADOS_REVISION, ...t.estadosRevision }, personas: t.personas,
+    };
   });
   return { etiqueta: datos.etiqueta ?? 'en proceso', tableros };
 }
 const igual = (a, b) => a.toLowerCase() === b.toLowerCase();
 const tableroDe = (config, repo) => config.tableros.find((t) => t.repos.some((r) => igual(r, repo)));
 const duenoConocido = (config, repo) => config.tableros.some((t) => [t.dueno, ...t.repos.map((r) => r.split('/')[0])].some((d) => igual(d, repo.split('/')[0])));
+// Sin «personas», un tablero tiene apagado todo lo de las revisiones.
+const conRevisiones = (tablero) => Boolean(tablero?.personas);
 
 function configurar([url, ...repos], env) {
   const ruta = rutaConfig(env);
@@ -134,36 +165,50 @@ export function otraPersona(issue, yo, etiqueta) {
   return autor && !igual(autor, yo) ? autor : null;
 }
 
-// Agrega las issues al tablero (si ya están, GitHub devuelve la misma tarjeta) y
-// las pasa a la columna que diga `elegir` según la actual; null las deja igual.
-function moverTarjetas(consultar, tablero, proyecto, issues, elegir) {
-  const hechas = [], quietas = [], fallas = [];
-  const todas = lista(issues.map((i) => i.number));
-  if (!proyecto) return { hechas, quietas, fallas: [`tarjeta de ${todas}: no se encontró el tablero o falta el permiso (gh auth refresh -s project)`] };
+const SIN_TABLERO = 'no se encontró el tablero o falta el permiso (gh auth refresh -s project)';
+const deIssues = (...numeros) => `de ${lista(numeros)}`;
+
+// Pone cada tarjeta en su columna, en una sola mutación.
+function ponerColumnas(consultar, proyecto, cambios, rotulo) {
+  const hechas = [], fallas = [];
+  const r = consultar(
+    `mutation($p:ID!,$f:ID!){${cambios.map((c) => `i${c.n}:updateProjectV2ItemFieldValue(input:{projectId:$p,fieldId:$f,itemId:${JSON.stringify(c.item)},value:{singleSelectOptionId:${JSON.stringify(c.opcion)}}}){projectV2Item{id}}`).join(' ')}}`,
+    { p: proyecto.id, f: proyecto.field.id },
+  );
+  for (const c of cambios) {
+    if (!r.fallo && r.data[`i${c.n}`]) hechas.push(c);
+    else fallas.push(`tarjeta ${rotulo(c.n)} a «${c.columna}»: ${r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no la movió')}`);
+  }
+  return { hechas, fallas };
+}
+
+// Agrega las issues o los PR al tablero (si ya están, GitHub devuelve la misma
+// tarjeta) y los pasa a la columna que diga `elegir` según la actual; null los
+// deja igual. `rotulo` los nombra en los mensajes.
+function moverTarjetas(consultar, tablero, proyecto, issues, elegir, rotulo = deIssues) {
+  let hechas = [];
+  const quietas = [], fallas = [];
+  const todas = rotulo(...issues.map((i) => i.number));
+  if (!proyecto) return { hechas, quietas, fallas: [`tarjeta ${todas}: ${SIN_TABLERO}`] };
   const alta = consultar(
     `mutation($p:ID!,$campo:String!){${issues.map((i) => `i${i.number}:addProjectV2ItemById(input:{projectId:$p,contentId:${JSON.stringify(i.id)}}){item{id fieldValueByName(name:$campo){... on ProjectV2ItemFieldSingleSelectValue{name}}}}`).join(' ')}}`,
     { p: proyecto.id, campo: tablero.campo },
   );
-  if (alta.fallo) return { hechas, quietas, fallas: [`tarjeta de ${todas}: ${alta.fallo}`] };
+  if (alta.fallo) return { hechas, quietas, fallas: [`tarjeta ${todas}: ${alta.fallo}`] };
   const cambios = [];
   for (const { number: n } of issues) {
     const item = alta.data[`i${n}`]?.item;
-    if (!item) { fallas.push(`tarjeta de #${n}: ${enUnaLinea(alta.errores[0]?.message) || 'GitHub no la devolvió'}`); continue; }
+    if (!item) { fallas.push(`tarjeta ${rotulo(n)}: ${enUnaLinea(alta.errores[0]?.message) || 'GitHub no la devolvió'}`); continue; }
     const actual = item.fieldValueByName?.name ?? null, columna = elegir(actual);
     if (columna === null || (actual !== null && igual(columna, actual))) { quietas.push({ n, columna: actual }); continue; }
     const opcion = proyecto.field?.options?.find((o) => igual(o.name, columna));
-    if (opcion) cambios.push({ n, columna, item: item.id, opcion: opcion.id });
-    else fallas.push(`tarjeta de #${n}: el tablero no tiene la columna «${columna}» en «${tablero.campo}»`);
+    if (opcion) cambios.push({ n, columna, item: item.id, opcion: opcion.id, previa: actual });
+    else fallas.push(`tarjeta ${rotulo(n)}: el tablero no tiene la columna «${columna}» en «${tablero.campo}»`);
   }
   if (cambios.length) {
-    const r = consultar(
-      `mutation($p:ID!,$f:ID!){${cambios.map((c) => `i${c.n}:updateProjectV2ItemFieldValue(input:{projectId:$p,fieldId:$f,itemId:${JSON.stringify(c.item)},value:{singleSelectOptionId:${JSON.stringify(c.opcion)}}}){projectV2Item{id}}`).join(' ')}}`,
-      { p: proyecto.id, f: proyecto.field.id },
-    );
-    for (const c of cambios) {
-      if (!r.fallo && r.data[`i${c.n}`]) hechas.push(c);
-      else fallas.push(`tarjeta de #${c.n} a «${c.columna}»: ${r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no la movió')}`);
-    }
+    const r = ponerColumnas(consultar, proyecto, cambios, rotulo);
+    hechas = r.hechas;
+    fallas.push(...r.fallas);
   }
   return { hechas, quietas, fallas };
 }
@@ -212,6 +257,264 @@ function tomar(consultar, config, tablero, repo, numeros) {
   return { lineas, fallas };
 }
 
+// ------------------------------------------------------------------ revisiones
+
+const CAMPO_UNICO = '... on ProjectV2SingleSelectField{id options{id name}}';
+const VALOR = '... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}';
+const VALORES = `revisa:fieldValueByName(name:$revisa){${VALOR}} estado:fieldValueByName(name:$estado){${VALOR}}`;
+
+const nombrePr = (pr) => `${pr.repo}#${pr.numero}`;
+const opcionDe = (campo, nombre) => campo?.options?.find((o) => igual(o.name, nombre));
+
+// Los PR de cada tablero, cada uno una vez: basta con que un `relevo` lo traiga.
+function porTablero(prs, config) {
+  const unicos = new Map();
+  for (const pr of prs) {
+    const clave = nombrePr(pr).toLowerCase();
+    unicos.set(clave, { ...pr, relevo: pr.relevo || unicos.get(clave)?.relevo });
+  }
+  const grupos = new Map();
+  for (const pr of unicos.values()) {
+    const tablero = tableroDe(config, pr.repo);
+    if (!grupos.has(tablero)) grupos.set(tablero, []);
+    grupos.get(tablero).push(pr);
+  }
+  grupos.delete(undefined);
+  return grupos;
+}
+
+// Los errores que son una lectura que falló. No lo son el PR que no existe ni el
+// de un campo que de verdad no está en el tablero.
+const lecturasFalladas = (errores, sinCampo) => errores.filter((e) => !sinCampo.includes(e.path?.at(-1)) && !(e.type === 'NOT_FOUND' && e.path?.[0]?.startsWith('r')));
+const motivoDe = (error) => error && (enUnaLinea(error.message) || 'GitHub no dejó leerlo');
+// Un error es de otro alias solo si su ruta empieza por él; sin ruta, toca a todos.
+const tocaA = (error, alias) => (error.path?.[0] ?? alias) === alias;
+
+// Si un error de la consulta toca al PR `p` del repositorio `r`. Los de un
+// repositorio o su lista de tarjetas solo tocan a los suyos; el resto, a todos.
+function leAfecta(ruta, r, p) {
+  const [raiz, hijo, nieto] = ruta ?? [];
+  if (raiz?.startsWith('r')) return raiz === `r${r}` && (hijo === undefined || hijo === `p${p}`);
+  return !nieto?.startsWith('t') || nieto === `t${r}`;
+}
+
+// Una sola consulta por tablero: quién soy, los PR, los dos campos y las tarjetas
+// de sus repositorios. No usa `projectItems` del PR: GitHub lo devuelve vacío
+// cuando el repositorio y el tablero son de dueños distintos.
+function consultarRevision(consultar, tablero, prs) {
+  const repos = [...new Set(prs.map((pr) => pr.repo.toLowerCase()))];
+  const repositorios = repos.map((repo, r) => {
+    const [dueno, nombre] = repo.split('/');
+    const pedidos = prs.map((pr, p) => (pr.repo.toLowerCase() === repo ? `p${p}:pullRequest(number:${pr.numero}){id state}` : ''));
+    return `r${r}:repository(owner:${JSON.stringify(dueno)},name:${JSON.stringify(nombre)}){${pedidos.join(' ')}}`;
+  });
+  const tarjetas = repos.map((repo, r) => `t${r}:items(first:100,query:${JSON.stringify(`repo:${repo} is:pr is:open`)}){nodes{id content{... on PullRequest{id}} ${VALORES}}}`);
+  const c = consultar(
+    `query($duenoTablero:String!,$numero:Int!,$revisa:String!,$estado:String!){viewer{login} ${repositorios.join(' ')} tablero:repositoryOwner(login:$duenoTablero){... on ProjectV2Owner{projectV2(number:$numero){id campos:fields(first:100){nodes{... on ProjectV2FieldCommon{name}}} revisa:field(name:$revisa){${CAMPO_UNICO}} estado:field(name:$estado){${CAMPO_UNICO}} ${tarjetas.join(' ')}}}}}`,
+    { duenoTablero: tablero.dueno, numero: tablero.numero, revisa: tablero.campoRevisa, estado: tablero.campoEstadoRevision },
+  );
+  // Sin el permiso de los tableros, GitHub rechaza la consulta entera.
+  if (c.fallo) return { fallo: /required scopes/i.test(c.fallo) ? SIN_TABLERO : c.fallo };
+  if (!c.data.viewer?.login) return { fallo: enUnaLinea(c.errores[0]?.message) || 'respuesta inesperada de GitHub' };
+
+  const proyecto = c.data.tablero?.projectV2 ?? null;
+  // Un campo que no existe llega en null con un error, como una lectura que
+  // falló: se distinguen porque no está en la lista de campos.
+  const hay = proyecto?.campos?.nodes;
+  const sinCampo = Object.entries({ revisa: tablero.campoRevisa, estado: tablero.campoEstadoRevision })
+    .filter(([alias, nombre]) => hay && !proyecto[alias] && !hay.some((f) => igual(f?.name ?? '', nombre))).map(([alias]) => alias);
+  const fallos = lecturasFalladas(c.errores, sinCampo);
+  const leidos = prs.map((pr, p) => {
+    const r = repos.indexOf(pr.repo.toLowerCase()), datos = c.data[`r${r}`]?.[`p${p}`] ?? null;
+    const lista = proyecto?.[`t${r}`]?.nodes;
+    // Una tarjeta que no se pudo leer frena la lista entera, aunque parezca de otro PR.
+    const fallo = motivoDe(fallos.find((e) => leAfecta(e.path, r, p)));
+    return { ...pr, datos, fallo, tarjeta: (datos && lista?.find((n) => n?.content?.id === datos.id)) || null };
+  });
+  const { login } = c.data.viewer;
+  const persona = Object.entries(tablero.personas ?? {}).find(([usuario]) => igual(usuario, login))?.[1] ?? null;
+  const sinPersona = persona === null ? `«${login}» no está en «personas» de tablero.json` : null;
+  // Por qué no se puede saber o escribir quién revisa, o null.
+  let motivoRevisa = null;
+  if (!proyecto?.revisa?.options) motivoRevisa = `el tablero no tiene el campo «${tablero.campoRevisa}»`;
+  else if (!tablero.personas) motivoRevisa = 'tablero.json no tiene «personas»';
+  else motivoRevisa = sinPersona;
+  return { persona, sinPersona, motivoRevisa, proyecto, sinCampo, prs: leidos };
+}
+
+// Por qué no se puede anotar nada de un PR, o null.
+function impedimento(pr, proyecto) {
+  if (pr.fallo) return pr.fallo;
+  if (!pr.datos) return 'no se encontró el PR';
+  if (pr.datos.state !== 'OPEN') return `el PR está ${pr.datos.state === 'MERGED' ? 'fusionado' : 'cerrado'}`;
+  return proyecto ? null : SIN_TABLERO;
+}
+
+// La escritura de un campo de una tarjeta, o por qué no se puede.
+function planear(campo, nombre, valor, item) {
+  if (!campo?.options) return { nombre, fallo: `el tablero no tiene el campo «${nombre}»` };
+  const opcion = opcionDe(campo, valor);
+  return opcion ? { nombre, campo: campo.id, opcion: opcion.id, item } : { nombre, fallo: `«${nombre}» no tiene la opción «${valor}»` };
+}
+
+// El motivo de lo que falló en `alias`: su propio error o, si no trae ruta, el primero.
+const motivoEn = (r, alias) => r.fallo ?? enUnaLinea((r.errores.find((e) => e.path?.[0] === alias) ?? r.errores[0])?.message);
+
+// Una mutación con un alias por escritura; a cada una le deja su `fallo` o null.
+function escribir(consultar, proyecto, escrituras) {
+  const pendientes = escrituras.filter((w) => !w.fallo);
+  if (!pendientes.length) return;
+  const r = consultar(
+    `mutation($p:ID!){${pendientes.map((w, i) => `w${i}:updateProjectV2ItemFieldValue(input:{projectId:$p,fieldId:${JSON.stringify(w.campo)},itemId:${JSON.stringify(w.item)},value:{singleSelectOptionId:${JSON.stringify(w.opcion)}}}){projectV2Item{id}}`).join(' ')}}`,
+    { p: proyecto.id },
+  );
+  pendientes.forEach((w, i) => {
+    w.fallo = !r.fallo && r.data[`w${i}`] ? null : motivoEn(r, `w${i}`) || 'GitHub no lo anotó';
+  });
+}
+
+// Por qué no se pueden escribir los dos campos en un tablero, o null: quién lanza,
+// «Revisa» y «Estado revisión», en ese orden.
+function porQueNoSeMarca(tablero, c) {
+  return c.sinPersona
+    ?? planear(c.proyecto.revisa, tablero.campoRevisa, c.persona).fallo
+    ?? planear(c.proyecto.estado, tablero.campoEstadoRevision, tablero.estadosRevision.enCurso).fallo
+    ?? null;
+}
+
+// « hace 2 h», o nada si la tarjeta no dice desde cuándo.
+function haceCuanto(fecha) {
+  const pasado = Date.now() - Date.parse(fecha);
+  if (Number.isNaN(pasado)) return '';
+  const minutos = Math.max(0, Math.floor(pasado / 60000));
+  if (minutos < 60) return ` hace ${minutos} min`;
+  return minutos < 48 * 60 ? ` hace ${Math.floor(minutos / 60)} h` : ` hace ${Math.floor(minutos / (24 * 60))} días`;
+}
+
+// Qué se hace con un PR según su tarjeta: { tomada } bloquea, { aviso } no
+// escribe nada y sin ninguno de los dos se marca.
+function juzgar(tablero, c, pr) {
+  const dice = pr.tarjeta.revisa?.name ?? null, estado = pr.tarjeta.estado;
+  if (!estado?.name || !igual(estado.name, tablero.estadosRevision.enCurso)) return {};
+  const cual = nombrePr(pr), desde = `«${estado.name}»${haceCuanto(estado.updatedAt)}`;
+  if (c.motivoRevisa) return { aviso: `no se pudo comprobar si la revisión de ${cual}, ${desde}, es tuya (${c.motivoRevisa}). «Revisa» dice ${dice ?? 'nada'}. No se anotó nada.` };
+  if (dice !== null && igual(dice, c.persona)) return { aviso: `ya tienes la revisión de ${cual} ${desde}: no se anotó nada. Lanzarla otra vez solo es un problema si es el mismo revisor.` };
+  if (pr.relevo) return { relevada: true };
+  return { tomada: dice ? `${dice} tiene la revisión de ${cual} ${desde}` : `la revisión de ${cual} está ${desde} y no se sabe quién la hace` };
+}
+
+// Marca los PR como revisados por quien lanza. Todo bloqueo se decide antes de
+// escribir; solo agregar al tablero la tarjeta que no salió puede ir antes. Donde
+// no se pueden escribir los dos campos, no se agrega ni se escribe nada.
+function marcarRevision(lanzados, config, medio) {
+  const prs = lanzados.flatMap((l) => l.dato.prs.map((pr) => ({ ...pr, relevo: l.dato.relevo })));
+  const consultar = crearConsulta(medio, LIMITE_REVISION_MS), avisos = [], tomadas = [], consultas = [];
+  const decir = (texto) => avisos.push(`Tablero: ${texto}`);
+  const sinAnotar = (grupo, motivo) => decir(`no se anotó la revisión de ${grupo.map(nombrePr).join(', ')}: ${motivo}. El comando sigue.`);
+  const juzgarCon = (tablero, c, pr) => {
+    pr.juicio = juzgar(tablero, c, pr);
+    if (pr.juicio.tomada) tomadas.push({ pr, texto: pr.juicio.tomada });
+  };
+  const bloqueo = () => ({ bloqueo: `No se corrió el comando: ${tomadas.map((t) => t.texto).join('; ')}. Díselo a la persona con la que trabajas. Si ya lo acordaron, se toma con REVISA_PR=relevo:${tomadas.map((t) => nombrePr(t.pr)).join(',')}.`, avisos: [] });
+
+  for (const [tablero, grupo] of porTablero(prs, config)) {
+    if (!conRevisiones(tablero)) continue;
+    const c = consultarRevision(consultar, tablero, grupo);
+    if (c.fallo) { sinAnotar(grupo, c.fallo); continue; }
+    const abiertos = c.prs.filter((pr) => {
+      const motivo = impedimento(pr, c.proyecto);
+      if (motivo) sinAnotar([pr], motivo);
+      return !motivo;
+    });
+    for (const pr of abiertos) if (pr.tarjeta) juzgarCon(tablero, c, pr);
+    consultas.push({ tablero, c, abiertos });
+  }
+  if (tomadas.length) return bloqueo();
+
+  for (const consulta of consultas) {
+    const { tablero, c, abiertos } = consulta;
+    consulta.motivo = abiertos.length ? porQueNoSeMarca(tablero, c) : null;
+    const nuevos = consulta.motivo ? [] : abiertos.filter((pr) => !pr.tarjeta);
+    if (!nuevos.length) continue;
+    const r = consultar(
+      `mutation($p:ID!,$revisa:String!,$estado:String!){${nuevos.map((pr, i) => `p${i}:addProjectV2ItemById(input:{projectId:$p,contentId:${JSON.stringify(pr.datos.id)}}){item{id ${VALORES}}}`).join(' ')}}`,
+      { p: c.proyecto.id, revisa: tablero.campoRevisa, estado: tablero.campoEstadoRevision },
+    );
+    const fallos = lecturasFalladas(r.errores ?? [], c.sinCampo);
+    nuevos.forEach((pr, i) => {
+      const tarjeta = r.data?.[`p${i}`]?.item;
+      const fallo = tarjeta
+        ? motivoDe(fallos.find((e) => tocaA(e, `p${i}`)))
+        : motivoEn(r, `p${i}`) || 'GitHub no agregó su tarjeta';
+      if (fallo) { sinAnotar([pr], fallo); return; }
+      pr.tarjeta = tarjeta;
+      juzgarCon(tablero, c, pr);
+    });
+  }
+  if (tomadas.length) return bloqueo();
+
+  for (const { tablero, c, abiertos, motivo } of consultas) {
+    for (const pr of abiertos) if (pr.juicio?.aviso) decir(pr.juicio.aviso);
+    if (motivo) {
+      // El PR que ya tiene su aviso no lleva otro.
+      const sinMarcar = abiertos.filter((pr) => !pr.juicio?.aviso);
+      if (sinMarcar.length) sinAnotar(sinMarcar, motivo);
+      continue;
+    }
+    const marcados = abiertos.filter((pr) => pr.tarjeta && !pr.juicio.aviso).map((pr) => ({
+      pr,
+      revisa: planear(c.proyecto.revisa, tablero.campoRevisa, c.persona, pr.tarjeta.id),
+      estado: planear(c.proyecto.estado, tablero.campoEstadoRevision, tablero.estadosRevision.enCurso, pr.tarjeta.id),
+    }));
+    escribir(consultar, c.proyecto, marcados.flatMap((m) => [m.revisa, m.estado]));
+    for (const { pr, revisa, estado } of marcados) {
+      for (const w of [revisa, estado]) if (w.fallo) decir(`quedó sin anotar «${w.nombre}» de ${nombrePr(pr)}: ${w.fallo}. El comando sigue.`);
+      if (revisa.fallo) continue;
+      const dice = pr.tarjeta.revisa?.name ?? null;
+      if (pr.juicio.relevada) decir(`relevaste a ${dice ?? 'quien la tenía (no se sabe quién)'} en la revisión de ${nombrePr(pr)}.`);
+      else if (dice !== null && !igual(dice, c.persona)) decir(`en ${nombrePr(pr)} «${tablero.campoRevisa}» decía ${dice}: quedó en ${c.persona}.`);
+    }
+  }
+  return { avisos };
+}
+
+const CIERRES = { 'falta-otro': 'faltaOtro', correcciones: 'correcciones', aprobado: 'aprobado' };
+const USO = 'uso: node tablero.mjs --revision <falta-otro|correcciones|aprobado> <dueño>/<repo>#<n> [<dueño>/<repo>#<n> ...]';
+
+// Anota en «Estado revisión» cómo terminó la revisión de quien lo corre.
+// Devuelve { codigo, lineas }: 0 todo anotado, 1 algo no, 2 mal escrito.
+export function cerrarRevision([como, ...textos], env = process.env, gh = ejecutarGh) {
+  const prs = textos.map(leerPr);
+  if (!Object.hasOwn(CIERRES, como) || !prs.length || prs.includes(null)) return { codigo: 2, lineas: [USO] };
+  const config = leerConfig(env);
+  if (!config || config.error) return { codigo: 1, lineas: [`Tablero: ${config?.error ?? `no existe ${rutaConfig(env)}`}. No se anotó nada.`] };
+
+  const consultar = crearConsulta({ env, gh }, LIMITE_DESPUES_MS), hechas = [], fallas = [];
+  const falla = (pr, motivo) => fallas.push(`Tablero: no se anotó ${nombrePr(pr)}: ${motivo}.`);
+  for (const pr of prs) if (!tableroDe(config, pr.repo)) falla(pr, 'el repositorio no está en tablero.json');
+  for (const [tablero, grupo] of porTablero(prs, config)) {
+    const c = consultarRevision(consultar, tablero, grupo);
+    if (c.fallo) { for (const pr of grupo) falla(pr, c.fallo); continue; }
+    const escrituras = [];
+    for (const pr of c.prs) {
+      const motivo = impedimento(pr, c.proyecto);
+      if (motivo) { falla(pr, motivo); continue; }
+      if (!pr.tarjeta) { falla(pr, 'no está en el tablero (se miran sus primeras 100 tarjetas del repositorio)'); continue; }
+      const dice = pr.tarjeta.revisa?.name ?? null;
+      if (c.motivoRevisa) { falla(pr, `no se pudo comprobar si la revisión es tuya (${c.motivoRevisa}); «Revisa» dice ${dice ?? 'nada'}`); continue; }
+      if (dice === null || !igual(dice, c.persona)) { falla(pr, `la revisión no es tuya: «${tablero.campoRevisa}» ${dice === null ? 'está vacío' : `dice ${dice}`}`); continue; }
+      const valor = tablero.estadosRevision[CIERRES[como]];
+      escrituras.push({ pr, valor, ...planear(c.proyecto.estado, tablero.campoEstadoRevision, valor, pr.tarjeta.id) });
+    }
+    escribir(consultar, c.proyecto, escrituras);
+    for (const w of escrituras) {
+      if (w.fallo) falla(w.pr, w.fallo);
+      else hechas.push(`Tablero: ${nombrePr(w.pr)} quedó en «${w.valor}».`);
+    }
+  }
+  return { codigo: fallas.length ? 1 : 0, lineas: [...hechas, ...fallas] };
+}
+
 // ----------------------------------------------------------- antes del comando
 
 const QUE_HACER = 'Díselo a la persona con la que trabajas: hay que hablar con quien la tiene o, si ya lo acordaron, reasignar la issue en GitHub antes de seguir.';
@@ -237,23 +540,51 @@ function sacarNota(env, id) {
   try { return JSON.parse(readFileSync(ruta, 'utf8')); } catch { return null; } finally { rmSync(ruta, { force: true }); }
 }
 
+const FORMAS_DATO = 'Va así: REVISA_PR=<dueño>/<repo>#<n> agy -p ... (varios PR, separados por comas), o REVISA_PR=ninguno si no es la revisión de un PR. Se escribe tal cual, sin variables, pegado a la orden que lanza al revisor (dentro de la función, si va en una).';
+
 function antes(entrada, medio) {
   const { env } = medio;
   const comando = entrada.tool_input?.command;
   if (typeof comando !== 'string' || !interesa(comando)) return null;
-  const acciones = analizar(comando, entrada.cwd, { ps: entrada.tool_name === 'PowerShell' });
-  if (!acciones.some((a) => a.tipo !== 'cambio')) return null;
+  const ps = entrada.tool_name === 'PowerShell';
+  // Sin git ni gh no hay ramas que leer, y leerlas de un comando enorme es lento.
+  const acciones = deRamas(comando) ? analizar(comando, entrada.cwd, { ps }) : [], lanzados = revisores(comando, { ps });
+  if (!lanzados.length && !acciones.some((a) => a.tipo !== 'cambio')) return null;
   const config = leerConfig(env);
   if (!config) return null;
   if (config.error) return { aviso: `Tablero: ${config.error}. No se actualiza nada.` };
 
+  // Sin «personas» en ningún tablero no hay revisiones que pedir ni que anotar.
+  const revisiones = config.tableros.some(conRevisiones);
+  const sinDato = ps || !revisiones ? undefined : lanzados.find((l) => l.dato === null || l.dato === 'mal');
+  if (sinDato) {
+    const falta = sinDato.dato === null ? `falta REVISA_PR en la orden que lanza a ${sinDato.programa}` : `el REVISA_PR de la orden que lanza a ${sinDato.programa} no vale`;
+    return { bloqueo: `No se corrió el comando: ${falta}. ${FORMAS_DATO}` };
+  }
+  const ramas = antesDeRamas(acciones, config, medio);
+  if (ramas.bloqueo) return ramas;
+  let revision = { avisos: [] };
+  if (revisiones && !ps) revision = marcarRevision(lanzados, config, medio);
+  else if (revisiones && lanzados.length) revision.avisos.push('Tablero: en PowerShell no se anota la revisión: marca a mano «Revisa» y «Estado revisión».');
+  if (revision.bloqueo) return revision;
+
+  const avisos = [...ramas.avisos, ...revision.avisos];
+  if (ramas.utiles.length) {
+    try { guardarNota(env, entrada.tool_use_id, { inicio: Date.now(), acciones: ramas.utiles, ps }); }
+    catch (error) { avisos.push(`Tablero: no se va a actualizar con este comando (${enUnaLinea(error.message)}). Hazlo a mano.`); }
+  }
+  return avisos.length ? { aviso: avisos.join('\n') } : null;
+}
+
+// Lo que el comando hará con ramas, issues y PR: { bloqueo } o { utiles, avisos }.
+function antesDeRamas(acciones, config, medio) {
   const porRepo = new Map(), utiles = [], enCarpeta = new Map();
   for (const a of acciones) {
     // `git checkout <archivo>` se escribe igual que un cambio de rama.
     if (a.tipo === 'cambio') { if (a.rama === null || existeRama(a.carpeta, a.rama)) enCarpeta.set(a.carpeta, a.rama); continue; }
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
-      if (!repo || tableroDe(config, repo)) utiles.push(a);
+      if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo });
       continue;
     }
     const repo = repoEn(a.carpeta);
@@ -270,7 +601,6 @@ function antes(entrada, medio) {
     utiles.push({ ...a, antes: previa, existia: a.rama !== null && existeRama(a.carpeta, a.rama) });
     if (tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
   }
-  if (!utiles.length) return null;
 
   const consultar = crearConsulta(medio, LIMITE_ANTES_MS), avisos = [];
   for (const [repo, repetidas] of porRepo) {
@@ -281,9 +611,7 @@ function antes(entrada, medio) {
     const ajenas = [...c.issues].filter(([, i]) => i?.state === 'OPEN').map(([n, i]) => [n, otraPersona(i, c.yo.login, config.etiqueta)]).filter(([, otra]) => otra);
     if (ajenas.length) return { bloqueo: `No se corrió el comando: ${ajenas.map(([n, otra]) => `la issue #${n} la tiene ${otra}`).join('; ')}. ${QUE_HACER}` };
   }
-  try { guardarNota(env, entrada.tool_use_id, { inicio: Date.now(), acciones: utiles, ps: entrada.tool_name === 'PowerShell' }); }
-  catch (error) { avisos.push(`Tablero: no se va a actualizar con este comando (${enUnaLinea(error.message)}). Hazlo a mano.`); }
-  return avisos.length ? { aviso: avisos.join('\n') } : null;
+  return { utiles, avisos };
 }
 
 // --------------------------------------------------------- después del comando
@@ -361,21 +689,91 @@ export function issuesQueCierra(pr, repo) {
   const escritas = [...texto.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#(\d{1,6})\b/gi)].map((m) => Number(m[1]));
   return [...new Set([...enlazadas, ...escritas])];
 }
-function despuesDePr(texto, config, consultar) {
-  const lineas = [], fallas = [], abiertos = enlaces(texto, 'pull');
-  if (!abiertos.size) return { lineas, fallas: ['tarjeta de la issue del PR: el comando no mostró el enlace del PR'] };
+// La tarjeta del propio PR: a «En revisión», o a «En proceso» si es borrador,
+// solo desde las columnas anteriores. `nuevas` son las que no tenían columna.
+function moverTarjetaDePr(consultar, tablero, pr, n) {
+  const delPr = () => `del PR #${n}`;
+  const r = consultar(
+    'query($duenoTablero:String!,$numero:Int!,$campo:String!){tablero:repositoryOwner(login:$duenoTablero){... on ProjectV2Owner{projectV2(number:$numero){id field(name:$campo){... on ProjectV2SingleSelectField{id options{id name}}}}}}}',
+    { duenoTablero: tablero.dueno, numero: tablero.numero, campo: tablero.campo },
+  );
+  if (r.fallo && !/required scopes/i.test(r.fallo)) return { fallas: [`tarjeta ${delPr()}: ${r.fallo}`], nuevas: [] };
+  const proyecto = r.data?.tablero?.projectV2 ?? null;
+  const { planteado, enProceso, enRevision } = tablero.columnas;
+  const destino = pr.isDraft ? enProceso : enRevision;
+  // Una columna que no se pudo leer no es «sin columna»: la tarjeta se da por no
+  // devuelta, y así no se mueve y se dice el motivo.
+  const leida = (query, variables) => {
+    const alta = consultar(query, variables);
+    if (alta.errores?.length && alta.data[`i${n}`]?.item?.fieldValueByName === null) alta.data[`i${n}`] = null;
+    return alta;
+  };
+  const t = moverTarjetas(leida, tablero, proyecto, [{ id: pr.id, number: n }],
+    (actual) => (actual === null || [planteado, enProceso].some((c) => igual(c, actual)) ? destino : null), delPr);
+  return { fallas: t.fallas, nuevas: t.hechas.filter((h) => h.previa === null).map((h) => ({ ...h, tablero, proyecto })) };
+}
+
+// Una automatización del tablero puede poner «Planteado» a una tarjeta recién
+// agregada, segundos después de moverla: se mira una vez y se repone.
+function reponerTarjetas(medio, nuevas) {
+  const resta = () => LIMITE_TOTAL_MS - (Date.now() - medio.inicio);
+  if (resta() - ESPERA_TARJETA_MS < MINIMO_REPONER_MS) {
+    return { lineas: [], fallas: nuevas.map((t) => `tarjeta del PR #${t.n} (segunda lectura): no quedaba tiempo`) };
+  }
+  medio.esperar(ESPERA_TARJETA_MS);
+  const consultar = crearConsulta(medio, Math.min(LIMITE_REPONER_MS, resta()));
+  const fallas = [];
+  const r = consultar(`query{${nuevas.map((t, i) => `t${i}:node(id:${JSON.stringify(t.item)}){... on ProjectV2Item{fieldValueByName(name:${JSON.stringify(t.tablero.campo)}){... on ProjectV2ItemFieldSingleSelectValue{name}}}}`).join(' ')}}`);
+  nuevas.forEach((t, i) => {
+    const delPr = () => `del PR #${t.n}`, tarjeta = r.data?.[`t${i}`];
+    const error = r.errores?.find((e) => tocaA(e, `t${i}`));
+    // Sin columna y sin error es que no tiene; con error es que no se pudo leer.
+    if (!tarjeta || (tarjeta.fieldValueByName === null && error)) {
+      fallas.push(`tarjeta ${delPr()} (segunda lectura): ${r.fallo ?? (enUnaLinea(error?.message) || 'GitHub no la devolvió')}`);
+      return;
+    }
+    const actual = tarjeta.fieldValueByName?.name;
+    if (actual && igual(actual, t.tablero.columnas.planteado)) fallas.push(...ponerColumnas(consultar, t.proyecto, [t], delPr).fallas);
+  });
+  return { lineas: [], fallas };
+}
+
+// Si la tarjeta del propio PR está en juego: la de los repositorios de los
+// enlaces o, sin ellos, la de los del comando; sin saber cuál es, la de cualquiera.
+function conTarjetaDePr(config, acciones, enlazados) {
+  const repos = enlazados.length ? enlazados : acciones.filter((a) => a.tipo === 'pr').map((a) => a.repo);
+  return repos.some((r) => (r ? conRevisiones(tableroDe(config, r)) : config.tableros.some(conRevisiones)));
+}
+
+function despuesDePr(texto, config, consultar, acciones) {
+  const lineas = [], fallas = [], nuevas = [], abiertos = enlaces(texto, 'pull');
+  if (!abiertos.size) {
+    const que = conTarjetaDePr(config, acciones, []) ? 'tarjeta del PR y de la issue que cierra' : 'tarjeta de la issue del PR';
+    return { lineas, fallas: [`${que}: el comando no mostró el enlace del PR`] };
+  }
   for (const [repo, numeros] of abiertos) {
     const tablero = tableroDe(config, repo), [dueno, nombre] = repo.split('/');
     if (!tablero) continue;
+    const propia = conRevisiones(tablero);
     for (const n of numeros) {
-      const r = consultar('query($dueno:String!,$nombre:String!,$n:Int!){repository(owner:$dueno,name:$nombre){pullRequest(number:$n){state body headRefName closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}', { dueno, nombre, n });
+      const r = consultar('query($dueno:String!,$nombre:String!,$n:Int!){repository(owner:$dueno,name:$nombre){pullRequest(number:$n){id state isDraft body headRefName closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}', { dueno, nombre, n });
       const pr = r.data?.repository?.pullRequest;
-      if (!pr) { fallas.push(`tarjeta de la issue del PR #${n}: ${r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no devolvió el PR')}`); continue; }
+      if (!pr) {
+        const que = propia ? `tarjeta del PR #${n} y de la issue que cierra` : `tarjeta de la issue del PR #${n}`;
+        fallas.push(`${que}: ${r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no devolvió el PR')}`);
+        continue;
+      }
       if (pr.state !== 'OPEN') continue;
+      if (propia) {
+        const suya = moverTarjetaDePr(consultar, tablero, pr, n);
+        fallas.push(...suya.fallas);
+        nuevas.push(...suya.nuevas);
+      }
       const cierra = issuesQueCierra(pr, repo);
       if (!cierra.length) {
         const deLaRama = issuesDeRama(pr.headRefName);
-        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: su tarjeta no pasó a «${tablero.columnas.enRevision}».`);
+        const cual = propia ? 'la tarjeta de la issue' : 'su tarjeta';
+        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: ${cual} no pasó a «${tablero.columnas.enRevision}».`);
         continue;
       }
       const c = consultarIssues(consultar, repo, cierra, config.etiqueta, tablero);
@@ -387,7 +785,7 @@ function despuesDePr(texto, config, consultar) {
       if (t.hechas.length) lineas.push(`Tarjeta de ${lista(t.hechas.map((h) => h.n))} en «${tablero.columnas.enRevision}».`);
     }
   }
-  return { lineas, fallas };
+  return { lineas, fallas, nuevas };
 }
 
 // En PowerShell el gancho solo recuerda: no se interpreta el comando.
@@ -395,10 +793,13 @@ function recordar(acciones, texto, config, fallido) {
   const lineas = [];
   const nombres = acciones.filter((a) => a.tipo === 'rama').map((a) => a.rama ?? 'la rama');
   if (nombres.length) lineas.push(`Si ${nombres.join(', ')} es de una issue del tablero, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
-  for (const [tipo, ruta, que] of [['issue', 'issues', 'la issue nueva'], ['pr', 'pull', 'la issue que cierra el PR']]) {
+  for (const [tipo, ruta] of [['issue', 'issues'], ['pr', 'pull']]) {
     if (!acciones.some((a) => a.tipo === tipo)) continue;
     const repos = [...enlaces(texto, ruta).keys()];
-    if (repos.length ? repos.some((r) => tableroDe(config, r)) : !fallido) lineas.push(`Pon a mano la tarjeta de ${que}.`);
+    if (!(repos.length ? repos.some((r) => tableroDe(config, r)) : !fallido)) continue;
+    let que = 'la issue nueva';
+    if (tipo === 'pr') que = conTarjetaDePr(config, acciones, repos) ? 'la issue que cierra el PR y la del PR' : 'la issue que cierra el PR';
+    lineas.push(`Pon a mano la tarjeta de ${que}.`);
   }
   return lineas.length ? { aviso: `Tablero: en PowerShell no se actualiza solo. ${lineas.join(' ')}` } : null;
 }
@@ -415,7 +816,10 @@ function despues(entrada, medio) {
   const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), nota.inicio, config, consultar)];
   // Si el comando falló y no hay enlace, lo normal es que no se haya creado nada.
   if (nota.acciones.some((a) => a.tipo === 'issue') && !(fallido && !enlaces(texto, 'issues').size)) partes.push(despuesDeIssues(texto, config, consultar));
-  if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar));
+  if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar, nota.acciones));
+  // Cuando lo demás terminó, para esperar una sola vez.
+  const nuevas = partes.flatMap((p) => p.nuevas ?? []);
+  if (nuevas.length) partes.push(reponerTarjetas(medio, nuevas));
   const lineas = partes.flatMap((p) => p.lineas), fallas = partes.flatMap((p) => p.fallas);
   if (fallas.length) lineas.push(`Quedó sin hacer: ${fallas.join('; ')}. El trabajo sigue; hazlo a mano cuando se pueda.`);
   return lineas.length ? { aviso: `Tablero: ${lineas.join('\n')}` } : null;
@@ -423,14 +827,17 @@ function despues(entrada, medio) {
 
 // -------------------------------------------------------------------- entrada
 
-// `gh` se puede cambiar en las pruebas.
-export function procesar(entrada, env = process.env, gh = ejecutarGh) {
+const dormir = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+// `gh` y la espera se pueden cambiar en las pruebas.
+export function procesar(entrada, env = process.env, gh = ejecutarGh, esperar = dormir) {
+  const inicio = Date.now();
   // Los agentes del ciclo y las sesiones de issues-automaticas no toman issues:
   // lo hace quien los lanza, con sus propias etiquetas.
   if (env.CICLO_TURNO === '1' || env.ISSUES_AUTOMATICAS === '1') return '';
   if (entrada?.tool_name !== 'Bash' && entrada?.tool_name !== 'PowerShell') return '';
   const evento = entrada.hook_event_name;
-  const r = evento === 'PreToolUse' ? antes(entrada, { env, gh }) : evento === 'PostToolUse' || evento === 'PostToolUseFailure' ? despues(entrada, { env, gh }) : null;
+  const r = evento === 'PreToolUse' ? antes(entrada, { env, gh }) : evento === 'PostToolUse' || evento === 'PostToolUseFailure' ? despues(entrada, { env, gh, esperar, inicio }) : null;
   if (!r) return '';
   const cuerpo = r.bloqueo ? { permissionDecision: 'deny', permissionDecisionReason: r.bloqueo } : { additionalContext: r.aviso };
   return JSON.stringify({ hookSpecificOutput: { hookEventName: evento, ...cuerpo } });
@@ -442,6 +849,10 @@ function esPrincipal() {
 if (esPrincipal()) {
   if (process.argv[2] === '--configurar') {
     try { console.log(configurar(process.argv.slice(3), process.env)); } catch (error) { console.error(error.message); process.exitCode = 1; }
+  } else if (process.argv[2] === '--revision') {
+    const { codigo, lineas } = cerrarRevision(process.argv.slice(3));
+    console[codigo ? 'error' : 'log'](lineas.join('\n'));
+    process.exitCode = codigo;
   } else {
     // Un error del gancho nunca detiene el trabajo.
     let entrada = null, respuesta = '';
