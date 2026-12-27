@@ -355,7 +355,7 @@ describe('Observador de Unix: el campo huerfano', () => {
         cp.execFileSync = (cmd, args, opciones) => {
           if (cmd === 'ps') return ${JSON.stringify(filas)};
           if (cmd !== 'sh') return '100';
-          fs.appendFileSync(${JSON.stringify(registro)}, opciones.timeout + ' ');
+          fs.appendFileSync(${JSON.stringify(registro)}, JSON.stringify([args, opciones.timeout]) + '\\n');
           if (${sh === null}) throw new Error('sin sh');
           return ${JSON.stringify(sh)};
         };`,
@@ -365,7 +365,9 @@ describe('Observador de Unix: el campo huerfano', () => {
         previos: ['-r', precarga],
       });
       assert.deepEqual(final.map((p) => p.huerfano), [esperado, false, false]);
-      assert.equal(fs.readFileSync(registro, 'utf8'), '3000 ');
+      // Un sh lanza el guion en otro, con su propio PID, y termina.
+      const llamadas = fs.readFileSync(registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(llamadas, [[['-c', 'sh -c "$1" x $$ & exit 0', 'x', GUION_RECOLECTOR], 3000]]);
     });
   }
 });
