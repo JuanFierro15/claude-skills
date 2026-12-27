@@ -341,8 +341,8 @@ REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mj
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
   quedó. Si los revisores de la ronda anterior todavía pueden, revisan ellos, menos
   Carbon, que vuelve solo en los casos de la sección 1, y se suma el que falte si el
-  PR pasó a nivel alto o se volvió delicado. Un revisor nuevo recibe los puntos de la ronda anterior y, si es de Claude, el resultado de
-  las pruebas.
+  PR pasó a nivel alto o se volvió delicado. Un revisor nuevo recibe los puntos de la
+  ronda anterior y, si es de Claude, el resultado de las pruebas.
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
   bloqueante con casos nuevos, no se parcha más. Opus busca un diseño que lo
   cierre por construcción (una propiedad que se pueda comprobar, no una lista
