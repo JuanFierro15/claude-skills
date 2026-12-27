@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { procesar } from './tablero.mjs';
-import { ENV, RAIZ, antes, despues, estado, esperadas, ghFalso, issue, leer, llamadas, mientrasEspera, ponerEstado, repoNuevo } from './pruebas/entorno-tablero.mjs';
+import { ENV, RAIZ, antes, despues, estado, esperadas, ghFalso, issue, leer, llamadas, mientrasEspera, ponerConfig, ponerEstado, repoNuevo, tocar } from './pruebas/entorno-tablero.mjs';
 
 test('crear una issue la agrega en «Planteado» sin mover las que ya tienen columna', () => {
   const crear = (salida) => { antes('gh issue create -t a', RAIZ); return despues('', RAIZ, salida)?.additionalContext ?? null; };
@@ -241,4 +241,121 @@ test('sin el enlace del PR, o en PowerShell, nombra la tarjeta del PR y la de la
   const ps = { tool_name: 'PowerShell' };
   antes('gh pr create --fill', RAIZ, ps);
   assert.equal(despues('gh pr create --fill', RAIZ, enlace(50), ps).additionalContext, 'Tablero: en PowerShell no se actualiza solo. Pon a mano la tarjeta de la issue que cierra el PR y la del PR.');
+});
+
+const SIN = { url: 'https://github.com/users/Equipo/projects/1', repos: ['equipo/App'] };
+const aviso = (falla) => `Tablero: Quedó sin hacer: ${falla}. El trabajo sigue; hazlo a mano cuando se pueda.`;
+const SIN_ENLACE = 'el comando no mostró el enlace del PR';
+const PS = { tool_name: 'PowerShell' };
+const enPs = (que) => `Tablero: en PowerShell no se actualiza solo. Pon a mano la tarjeta de ${que}.`;
+const SOLO_ISSUE = 'la issue que cierra el PR', LAS_DOS = 'la issue que cierra el PR y la del PR';
+function crearPr(salida, comando = 'gh pr create --fill', cwd = RAIZ, extra = {}) {
+  antes(comando, cwd, extra);
+  return despues(comando, cwd, salida, extra)?.additionalContext ?? null;
+}
+
+test('sin «personas», abrir un PR no toca su tarjeta ni espera, y la de la issue pasa a «En revisión»', () => {
+  ponerConfig({ tableros: [SIN] });
+  const previas = esperadas().length;
+  assert.equal(abrirPr({ 50: CIERRA }), 'Tablero: Tarjeta de #39 en «En revisión».');
+  assert.deepEqual([estado().issues[39].columna, estado().prs[50].enTablero, esperadas().length], ['En revisión', undefined, previas]);
+  assert.equal(abrirPr({ 50: enColumna('Planteado') }), null);
+  assert.equal(columnaDe(50), 'Planteado');
+  assert.ok(!llamadas().some((q) => q.includes('contentId:"PR_')));
+});
+
+test('sin «personas», los avisos de un PR nombran solo la tarjeta de la issue', () => {
+  ponerConfig({ tableros: [SIN] });
+  assert.equal(abrirPr({ 50: {} }, {}, ''), aviso(`tarjeta de la issue del PR: ${SIN_ENLACE}`));
+  assert.equal(abrirPr({}), aviso('tarjeta de la issue del PR #50: GitHub no devolvió el PR'));
+  assert.equal(abrirPr({ 50: { headRefName: 'fix/39-x' } }), 'Tablero: El PR #50 no dice «Closes #39»: su tarjeta no pasó a «En revisión».');
+  assert.equal(crearPr(enlace(50), undefined, RAIZ, PS), enPs(SOLO_ISSUE));
+  assert.equal(crearPr('', undefined, RAIZ, PS), enPs(SOLO_ISSUE));
+});
+
+test('con «personas», los avisos de un PR nombran las dos tarjetas y el de un PR sin Closes, la de la issue', () => {
+  assert.equal(abrirPr({}), aviso('tarjeta del PR #50 y de la issue que cierra: GitHub no devolvió el PR'));
+  assert.equal(abrirPr({ 50: { headRefName: 'fix/39-x' } }), 'Tablero: El PR #50 no dice «Closes #39»: la tarjeta de la issue no pasó a «En revisión».');
+  assert.equal(crearPr('', undefined, RAIZ, PS), enPs(LAS_DOS));
+});
+
+test('con «personas» en un solo tablero, cada PR según el suyo', () => {
+  ponerConfig({ tableros: [{ ...SIN, repos: ['equipo/web'] }, { ...SIN, url: 'https://github.com/users/Equipo/projects/2', personas: { yo: 'Miguel' } }] });
+  const de = (repo) => `https://github.com/Equipo/${repo}/pull/50\n`;
+  ponerEstado({ prs: { 50: {} }, columnas: COLUMNAS });
+  assert.equal(crearPr(de('web')), null);
+  assert.equal(estado().prs[50].enTablero, undefined);
+  assert.equal(crearPr(de('app')), null);
+  assert.equal(columnaDe(50), 'En revisión');
+  // Sin el enlace, decide el repositorio del comando; sin saber cuál es, puede ser cualquiera.
+  for (const [comando, cwd, delPr] of [
+    ['gh pr create --fill -R equipo/web', RAIZ, false], ['gh pr create --fill', repoNuevo('https://github.com/Equipo/web'), false],
+    ['gh pr create --fill -R equipo/app', RAIZ, true], ['gh pr create --fill', repoNuevo(), true], ['gh pr create --fill', RAIZ, true],
+  ]) {
+    assert.equal(crearPr('', comando, cwd), aviso(`${delPr ? 'tarjeta del PR y de la issue que cierra' : 'tarjeta de la issue del PR'}: ${SIN_ENLACE}`), comando);
+    // En PowerShell no se sigue la carpeta: el repositorio solo se sabe con -R.
+    assert.equal(crearPr('', comando, cwd, PS), enPs(delPr || !comando.includes('-R') ? LAS_DOS : SOLO_ISSUE), comando);
+  }
+  // Con el enlace manda su repositorio.
+  assert.equal(crearPr(de('web'), 'gh pr create --fill', repoNuevo(), PS), enPs(SOLO_ISSUE));
+  assert.equal(crearPr(de('app'), 'gh pr create --fill -R equipo/web', RAIZ, PS), enPs(LAS_DOS));
+});
+
+test('en PowerShell, la tarjeta del PR se pide solo por los PR de tableros con «personas»', () => {
+  ponerConfig({ tableros: [{ ...SIN, repos: ['equipo/web'] }, { ...SIN, url: 'https://github.com/users/Equipo/projects/2', personas: { yo: 'Miguel' } }] });
+  const deWeb = 'gh pr create --fill -R equipo/web';
+  // Lo que no es un PR no cuenta, aunque no diga su repositorio.
+  assert.match(crearPr('', `git switch -c fix/39-x; ${deWeb}`, RAIZ, PS), /Si fix\/39-x es de una issue.* Pon a mano la tarjeta de la issue que cierra el PR\.$/);
+  // Basta con que uno de los PR sea de un tablero que las tiene.
+  assert.equal(crearPr('', `${deWeb}; gh pr create --fill -R equipo/app`, RAIZ, PS), enPs(LAS_DOS));
+  // El enlace de un repositorio que no está en tablero.json no cuenta.
+  assert.equal(crearPr('https://github.com/otra/cosa/pull/1\nhttps://github.com/equipo/web/pull/50\n', deWeb, RAIZ, PS), enPs(SOLO_ISSUE));
+});
+
+test('en PowerShell, un PR que falló sin dar enlace no pide tarjetas', () => {
+  const comando = 'gh pr create --fill';
+  antes(comando, RAIZ, PS);
+  assert.equal(despues(comando, RAIZ, '', { ...PS, hook_event_name: 'PostToolUseFailure', error: 'Exit code 1' }), null);
+});
+
+// Abre un PR con el reloj simulado: `previo` es lo que tarda lo primero y
+// `relectura` la segunda lectura. Devuelve los límites que recibe gh desde la espera.
+function abrirConReloj(t, { previo = 0, alEmpezar = 0, relectura = 0 }) {
+  let reloj = Date.now(), esperando = false;
+  t.mock.method(Date, 'now', () => reloj);
+  ponerEstado({ prs: { 50: {} }, columnas: COLUMNAS });
+  antes('gh pr create --fill', RAIZ);
+  const limites = [], esperas = [];
+  const gh = (cuerpo, env, limite) => {
+    const { query } = JSON.parse(cuerpo);
+    if (esperando) limites.push(limite);
+    // La última llamada de lo primero es la que mueve la tarjeta.
+    else if (query.includes('fieldId:$f')) reloj += previo;
+    if (query.includes(':node(id:')) reloj += relectura;
+    return ghFalso(cuerpo);
+  };
+  const esperar = (ms) => {
+    esperas.push(ms);
+    esperando = true;
+    reloj += ms;
+    tocar((e) => { e.prs[50].columna = 'Planteado'; });
+  };
+  // El gancho lee esta variable nada más empezar.
+  const env = { ...ENV, get CICLO_TURNO() { reloj += alEmpezar; return undefined; } };
+  const r = leer(procesar({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: RAIZ, tool_response: { stdout: enlace(50), stderr: '' } }, env, gh, esperar));
+  t.mock.restoreAll();
+  return { texto: r?.additionalContext ?? null, limites, esperas, columna: columnaDe(50) };
+}
+
+test('la segunda lectura y lo que repone comparten un límite de 10 s, sin pasar de 38 s en total', (t) => {
+  const repuesta = (limites) => ({ texto: null, limites, esperas: [10000], columna: 'En revisión' });
+  assert.deepEqual(abrirConReloj(t, {}), repuesta([10000, 10000]));
+  assert.deepEqual(abrirConReloj(t, { relectura: 3000 }), repuesta([10000, 7000]));
+  assert.deepEqual(abrirConReloj(t, { previo: 24000 }), repuesta([4000, 4000]));
+  // El tiempo se cuenta desde que empieza el gancho, no desde la primera llamada.
+  assert.deepEqual(abrirConReloj(t, { alEmpezar: 24000 }), repuesta([4000, 4000]));
+  assert.deepEqual(abrirConReloj(t, { previo: 26000 }), repuesta([2000, 2000]));
+  assert.deepEqual(abrirConReloj(t, { previo: 26001 }), {
+    texto: aviso('tarjeta del PR #50 (segunda lectura): no quedaba tiempo'), limites: [], esperas: [], columna: 'En revisión',
+  });
 });

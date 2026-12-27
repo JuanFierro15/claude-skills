@@ -111,15 +111,156 @@ test('con relevo: se toma y dice a quién se relevó', () => {
   assert.deepEqual(queda(50), MARCADO);
 });
 
-test('«En curso» propio: no escribe y dice hace cuánto', () => {
+test('«En curso» propio: no escribe y dice hace cuánto', (t) => {
+  // Con el reloj quieto, el límite entre horas y días no depende de lo que tarde.
+  const reloj = Date.now();
+  t.mock.method(Date, 'now', () => reloj);
   preparar({ 50: tarjeta('miguel', 'En curso', 125) }, { yo: 'YO' });
   assert.match(pasa(lanzar()), /ya tienes la revisión de equipo\/App#50 «En curso» hace 2 h: no se anotó nada\./);
   assert.match(pasa(lanzar(`relevo:${PR}`)), /ya tienes/);
   assert.deepEqual(escrituras(), []);
-  for (const [minutos, texto] of [[-10, '0 min'], [0, '0 min'], [59.5, '59 min'], [60.5, '1 h'], [47 * 60 + 59.5, '47 h'], [48 * 60 + 1, '2 días']]) {
+  for (const [minutos, texto] of [[-10, '0 min'], [0, '0 min'], [59.5, '59 min'], [60.5, '1 h'], [47 * 60 + 59.5, '47 h'], [47 * 60 + 59, '47 h'], [48 * 60, '2 días'], [48 * 60 + 1, '2 días']]) {
     preparar({ 50: tarjeta('Miguel', 'En curso', minutos) });
     assert.ok(pasa(lanzar()).includes(`hace ${texto}:`), texto);
   }
+});
+
+test('sin «updatedAt» no dice cuánto hace, ni al avisar ni al bloquear', () => {
+  const sinFecha = (revisa) => ({ enTablero: true, valores: { ...(revisa && { Revisa: { name: revisa } }), 'Estado revisión': { name: 'En curso' } } });
+  preparar({ 50: sinFecha('Miguel') });
+  assert.equal(pasa(lanzar()), 'Tablero: ya tienes la revisión de equipo/App#50 «En curso»: no se anotó nada. Lanzarla otra vez solo es un problema si es el mismo revisor.');
+  preparar({ 50: sinFecha('Juan') });
+  assert.match(bloqueado(lanzar()), /Juan tiene la revisión de equipo\/App#50 «En curso»\. Díselo/);
+  preparar({ 50: sinFecha() });
+  assert.match(bloqueado(lanzar()), /la revisión de equipo\/App#50 está «En curso» y no se sabe quién la hace\./);
+  preparar({ 50: sinFecha('Juan') }, { yo: 'luis' });
+  assert.match(pasa(lanzar()), /la revisión de equipo\/App#50, «En curso», es tuya/);
+  assert.deepEqual(escrituras(), []);
+});
+
+const general = (motivo, ...prs) => `Tablero: no se anotó la revisión de ${(prs.length ? prs : [PR]).join(', ')}: ${motivo}. El comando sigue.`;
+const SIN_EN_CURSO = { campos: { Revisa: ['Miguel', 'Juan'], 'Estado revisión': ['Aprobado'] } };
+const SIN_OPCION = '«Estado revisión» no tiene la opción «En curso»';
+
+test('el motivo es el primero que falla: quién lanza, «Revisa», «Estado revisión»', () => {
+  for (const [extra, motivo] of [
+    [{ yo: 'luis', campos: {} }, '«luis» no está en «personas» de tablero.json'],
+    [{ campos: {} }, 'el tablero no tiene el campo «Revisa»'],
+    [{ campos: { Revisa: ['Juan'] } }, '«Revisa» no tiene la opción «Miguel»'],
+    [{ campos: { Revisa: ['Miguel'] } }, 'el tablero no tiene el campo «Estado revisión»'],
+  ]) {
+    for (const prs of [{ 50: tarjeta() }, { 50: {} }]) {
+      preparar(prs, extra);
+      const previas = mutaciones().length;
+      assert.equal(pasa(lanzar()), general(motivo), motivo);
+      // Ni escribe ni agrega la tarjeta.
+      assert.deepEqual([mutaciones().length - previas, queda(50), estado().prs[50].enTablero], [0, {}, prs[50].enTablero], motivo);
+    }
+  }
+});
+
+test('un tablero incompleto: un solo aviso con sus PR, y el que no se puede anotar lleva el suyo', () => {
+  preparar({ 50: tarjeta(), 60: { repo: 'Equipo/web' }, 51: { ...tarjeta(), state: 'CLOSED' } }, SIN_EN_CURSO);
+  const texto = pasa(lanzar(`${PR},Equipo/web#60,equipo/App#51`));
+  assert.equal(texto, `Tablero: no se anotó la revisión de equipo/App#51: el PR está cerrado. El comando sigue.\n${general(SIN_OPCION, PR, 'Equipo/web#60')}`);
+  assert.deepEqual([mutaciones(), estado().prs[60].enTablero], [[], undefined]);
+});
+
+test('un tablero incompleto no quita el bloqueo, y cada PR lleva un solo aviso', () => {
+  // Dos operaciones seguidas: bloquea, y con relevo pasa sin escribir ni decir que relevó.
+  for (const campos of [SIN_EN_CURSO.campos, { Revisa: ['Juan'], 'Estado revisión': ['En curso'] }, { Revisa: ['Miguel', 'Juan'] }]) {
+    preparar({ 50: tarjeta('Juan', 'En curso') }, { campos });
+    if (campos['Estado revisión']) assert.match(bloqueado(lanzar()), /Juan tiene la revisión/, JSON.stringify(campos));
+    assert.match(pasa(lanzar(`relevo:${PR}`)), /^Tablero: no se anotó la revisión de equipo\/App#50: [^\n]*El comando sigue\.$/);
+    assert.deepEqual([mutaciones(), queda(50).Revisa], [[], 'Juan']);
+  }
+  preparar({ 50: tarjeta('Miguel', 'En curso'), 51: tarjeta() }, SIN_EN_CURSO);
+  const propia = pasa(lanzar(`${PR},equipo/App#51`)).split('\n');
+  assert.equal(propia.length, 2, propia.join('\n'));
+  assert.match(propia[0], /ya tienes la revisión de equipo\/App#50/);
+  assert.equal(propia[1], general(SIN_OPCION, 'equipo/App#51'));
+  assert.doesNotMatch(pasa(lanzar()), /no se anotó la revisión/);
+  // Sin saber quién lanza, o sin «Revisa»: el aviso de no haberlo podido comprobar, y nada más.
+  for (const extra of [{ yo: 'luis' }, { campos: { 'Estado revisión': ['En curso'] } }]) {
+    preparar({ 50: tarjeta('Juan', 'En curso') }, extra);
+    assert.match(pasa(lanzar()), /^Tablero: no se pudo comprobar si la revisión de equipo\/App#50[^\n]*No se anotó nada\.$/);
+  }
+  assert.deepEqual(mutaciones(), []);
+});
+
+test('tablero.json incompleto: no escribe; corregido, la siguiente marca los dos campos', () => {
+  preparar({ 50: {} }, {}, { personas: { ana: 'Juan' } });
+  assert.equal(pasa(lanzar()), general('«yo» no está en «personas» de tablero.json'));
+  assert.equal(estado().prs[50].enTablero, undefined);
+  ponerConfig({ tableros: [TABLERO] });
+  assert.equal(lanzar(), null);
+  assert.deepEqual(queda(50), MARCADO);
+});
+
+test('con un tablero completo y otro no, el completo se marca y el otro solo avisa', () => {
+  const otro = { ...TABLERO, url: 'https://github.com/orgs/Equipo/projects/2', repos: ['equipo/web'] };
+  for (const [primero, segundo] of [[{ personas: { ana: 'Juan' } }, {}], [{}, { personas: { ana: 'Juan' } }]]) {
+    ponerConfig({ tableros: [{ ...TABLERO, repos: ['equipo/App'], ...primero }, { ...otro, ...segundo }] });
+    ponerEstado({ prs: { 50: {}, 60: { repo: 'Equipo/web' } } });
+    const mal = primero.personas ? PR : 'Equipo/web#60';
+    assert.equal(pasa(lanzar(`${PR},Equipo/web#60`)), general('«yo» no está en «personas» de tablero.json', mal));
+    assert.deepEqual([queda(50), queda(60)], primero.personas ? [{}, MARCADO] : [MARCADO, {}]);
+    assert.equal(estado().prs[primero.personas ? 50 : 60].enTablero, undefined);
+  }
+});
+
+test('sin «personas» en ningún tablero, lanzar un revisor no hace nada', () => {
+  preparar({ 50: tarjeta('Juan', 'En curso') }, {}, { personas: undefined });
+  for (const c of [`REVISA_PR=${PR} ${AGY}`, `REVISA_PR=$PR ${AGY}`, AGY]) {
+    for (const tool_name of ['Bash', 'PowerShell']) assert.equal(antes(c, RAIZ, { tool_name }), null, `${tool_name} ${c}`);
+  }
+  assert.deepEqual([llamadas(), notas()], [[], []]);
+  // La rama del mismo comando se sigue tomando.
+  const repo = repoNuevo();
+  assert.equal(antes(`git switch -c fix/39-x && ${AGY}`, repo), null);
+  git(repo, 'switch', '-c', 'fix/39-x');
+  assert.match(despues('', repo).additionalContext, /#39 tomada/);
+});
+
+test('«personas» vacío cuenta como activado: avisa que quien lanza no está', () => {
+  preparar({ 50: tarjeta() }, {}, { personas: {} });
+  assert.match(bloqueado(antes(AGY, RAIZ)), /falta REVISA_PR/);
+  assert.equal(pasa(lanzar()), general('«yo» no está en «personas» de tablero.json'));
+  assert.deepEqual(mutaciones(), []);
+});
+
+test('con «personas» en un solo tablero: se pide REVISA_PR y los PR del otro pasan sin salida', () => {
+  const sin = { ...TABLERO, url: 'https://github.com/users/Equipo/projects/2', repos: ['equipo/web'], personas: undefined };
+  ponerConfig({ tableros: [sin, { ...TABLERO, repos: ['equipo/App'] }] });
+  ponerEstado({ prs: { 50: tarjeta(), 60: { ...tarjeta('Juan', 'En curso'), repo: 'Equipo/web' } } });
+  assert.match(bloqueado(antes(AGY, RAIZ)), /falta REVISA_PR/);
+  assert.match(pasa(antes(AGY, RAIZ, { tool_name: 'PowerShell' })), /en PowerShell no se anota la revisión/);
+  assert.equal(lanzar('Equipo/web#60'), null);
+  assert.deepEqual(llamadas(), []);
+  assert.equal(lanzar(`${PR},Equipo/web#60`), null);
+  assert.ok(llamadas().every((q) => !q.includes('web')));
+  assert.deepEqual([queda(50), queda(60)], [MARCADO, { Revisa: 'Juan', 'Estado revisión': 'En curso' }]);
+});
+
+test('el filtro rápido deja llegar un nombre con escapes, comillas o continuaciones de línea', () => {
+  preparar({ 50: tarjeta() });
+  for (const [c, programa] of [
+    ["bash -c 'ag\\y -p x --mode plan'", 'agy'], ['a"g"y -p x --mode plan', 'agy'], ['agy -"p" x --mode plan', 'agy'],
+    ['ag\\\ny -p x --mode plan', 'agy'], ['ag\\\r\ny -p x --mode plan', 'agy'], ['agy -\\\np x --mode plan', 'agy'],
+    ["cl'au'de --pri\\nt x --model opus --tools Read", 'claude'],
+  ]) {
+    assert.match(bloqueado(antes(c, RAIZ)), new RegExp(`lanza a ${programa}\\.`), JSON.stringify(c));
+  }
+  // En PowerShell el escape es el acento grave.
+  for (const c of ['ag`\ny -p x --mode plan', 'ag`\r\ny -p x --mode plan', 'a`gy -p x --mode plan']) {
+    assert.match(pasa(antes(c, RAIZ, { tool_name: 'PowerShell' })), /en PowerShell no se anota/, JSON.stringify(c));
+  }
+  assert.deepEqual(llamadas(), []);
+});
+
+test('un comando que no nombra a un revisor sale sin leer la configuración', () => {
+  writeFileSync(CONFIG, '{');
+  for (const c of ['ls -p', 'echo "a g" -p', 'agy --version', 'flag yes -print', 'ag\\y --mode plan']) assert.equal(antes(c, RAIZ), null, c);
 });
 
 test('dos operaciones seguidas', () => {
@@ -200,6 +341,7 @@ test('no usa projectItems y con más de 100 tarjetas comprueba al agregar', () =
 
 test('si algo falla, el comando pasa y el aviso dice qué quedó sin anotar', () => {
   const general = (motivo) => new RegExp(`no se anotó la revisión de equipo/App#50: ${motivo}.*El comando sigue`);
+  // Falla la escritura de un campo: los dos se podían escribir.
   const de = (campo, motivo) => new RegExp(`quedó sin anotar «${campo}» de equipo/App#50: ${motivo}`);
   const casos = [
     [{ stderr: 'error connecting to api.github.com' }, {}, general('error connecting'), {}],
@@ -207,14 +349,13 @@ test('si algo falla, el comando pasa y el aviso dice qué quedó sin anotar', ()
     [{ sinPermiso: true }, {}, general('no se encontró el tablero o falta el permiso'), {}],
     [{ sinTablero: true }, {}, general('no se encontró el tablero'), {}],
     [{ fallaAlta: true }, {}, general('sin permiso para agregar'), {}],
-    [{ campos: { Revisa: ['Miguel'] } }, {}, de('Estado revisión', 'el tablero no tiene el campo'), { Revisa: 'Miguel' }],
-    [{ campos: { 'Estado revisión': ['En curso'] } }, {}, de('Revisa', 'el tablero no tiene el campo «Revisa»'), { 'Estado revisión': 'En curso' }],
-    [{ campos: { Revisa: ['Miguel'], 'Estado revisión': ['Aprobado'] } }, {}, de('Estado revisión', '«Estado revisión» no tiene la opción «En curso»'), { Revisa: 'Miguel' }],
-    [{ campos: { Revisa: ['Juan'], 'Estado revisión': ['En curso'] } }, {}, de('Revisa', '«Revisa» no tiene la opción «Miguel»'), { 'Estado revisión': 'En curso' }],
-    [{}, { personas: undefined }, de('Revisa', 'tablero.json no tiene «personas»'), { 'Estado revisión': 'En curso' }],
-    [{ yo: 'luis' }, {}, de('Revisa', '«luis» no está en «personas»'), { 'Estado revisión': 'En curso' }],
-    [{ campos: { Revisa: 'texto', 'Estado revisión': ['En curso'] } }, {}, de('Revisa', 'el tablero no tiene el campo «Revisa»'), { 'Estado revisión': 'En curso' }],
-    [{ campos: { Revisa: ['Miguel'], 'Estado revisión': 'texto' } }, {}, de('Estado revisión', 'el tablero no tiene el campo'), { Revisa: 'Miguel' }],
+    [{ campos: { Revisa: ['Miguel'] } }, {}, general('el tablero no tiene el campo «Estado revisión»'), {}],
+    [{ campos: { 'Estado revisión': ['En curso'] } }, {}, general('el tablero no tiene el campo «Revisa»'), {}],
+    [{ campos: { Revisa: ['Miguel'], 'Estado revisión': ['Aprobado'] } }, {}, general('«Estado revisión» no tiene la opción «En curso»'), {}],
+    [{ campos: { Revisa: ['Juan'], 'Estado revisión': ['En curso'] } }, {}, general('«Revisa» no tiene la opción «Miguel»'), {}],
+    [{ yo: 'luis' }, {}, general('«luis» no está en «personas»'), {}],
+    [{ campos: { Revisa: 'texto', 'Estado revisión': ['En curso'] } }, {}, general('el tablero no tiene el campo «Revisa»'), {}],
+    [{ campos: { Revisa: ['Miguel'], 'Estado revisión': 'texto' } }, {}, general('el tablero no tiene el campo «Estado revisión»'), {}],
     [{ fallaCampo: 'Revisa' }, {}, de('Revisa', 'sin permiso para escribir Revisa'), { 'Estado revisión': 'En curso' }],
     [{ fallaCampo: 'Estado revisión' }, {}, de('Estado revisión', 'sin permiso para escribir'), { Revisa: 'Miguel' }],
     [{ stderrMutacion: 'HTTP 502' }, {}, /«Revisa» de equipo\/App#50: HTTP 502[\s\S]*«Estado revisión» de equipo\/App#50: HTTP 502/, {}],
@@ -252,7 +393,7 @@ test('si la escritura de «Revisa» falla, no dice que se relevó ni que quedó'
 });
 
 test('«En curso» y no se puede saber si es propia: pasa, dice qué dice «Revisa» y no escribe', () => {
-  for (const [extra, tablero, motivo] of [[{ yo: 'luis' }, {}, /«luis» no está en «personas»/], [{}, { personas: {} }, /no está en «personas»/], [{}, { personas: undefined }, /no tiene «personas»/]]) {
+  for (const [extra, tablero, motivo] of [[{ yo: 'luis' }, {}, /«luis» no está en «personas»/], [{}, { personas: {} }, /no está en «personas»/]]) {
     preparar({ 50: tarjeta('Juan', 'En curso') }, extra, tablero);
     const texto = pasa(lanzar());
     assert.match(texto, /no se pudo comprobar si la revisión de equipo\/App#50, «En curso» hace 5 min, es tuya/);
@@ -266,7 +407,7 @@ test('«En curso» y no se puede saber si es propia: pasa, dice qué dice «Revi
   assert.deepEqual(escrituras(), []);
   // El valor de un campo que no es de selección única llega vacío: no es «En curso».
   preparar({ 50: { enTablero: true, valores: { 'Estado revisión': {} } } }, { campos: { Revisa: ['Miguel'], 'Estado revisión': 'texto' } });
-  assert.match(pasa(lanzar()), /quedó sin anotar «Estado revisión»/);
+  assert.match(pasa(lanzar()), /no se anotó la revisión de equipo\/App#50: el tablero no tiene el campo «Estado revisión»/);
 });
 
 test('las consultas de la revisión tienen un límite total de 10 s', () => {
@@ -403,8 +544,9 @@ test('al agregar la tarjeta, una lectura que falló tampoco marca encima', () =>
 test('un campo que no existe no es una lectura que falló, tenga o no tarjeta el PR', () => {
   for (const enTablero of [true, false]) {
     preparar({ 50: { enTablero } }, { campos: { Revisa: ['Miguel'] } });
-    assert.match(pasa(lanzar()), /^Tablero: quedó sin anotar «Estado revisión» de equipo\/App#50: el tablero no tiene el campo/);
-    assert.deepEqual(queda(50), { Revisa: 'Miguel' });
+    assert.match(pasa(lanzar()), /^Tablero: no se anotó la revisión de equipo\/App#50: el tablero no tiene el campo «Estado revisión»\. El comando sigue\.$/);
+    // Ni escribe ni agrega la tarjeta.
+    assert.deepEqual([queda(50), estado().prs[50].enTablero, escrituras()], [{}, enTablero, []]);
   }
   // Si el campo está en la lista, con otras mayúsculas, su error sí es un fallo.
   preparar({ 50: tarjeta() }, {}, { campoRevisa: 'revisa' });
@@ -648,7 +790,18 @@ test('un campo que llegó leído no falta aunque la lista de campos no lo traiga
     assert.equal(pasa(lanzarCon(gh)), SIN_ANOTAR(MAL), campo);
     assert.deepEqual([queda(50), mutaciones()], [DE_JUAN, []], campo);
   }
-  assert.ok(llamadas().some((q) => q.includes('campos:fields(first:100)')));
+  // Los dos campos van al final de un tablero de más de 50: si la lista no los
+  // trae, una lectura que falló pasa por un campo que no existe.
+  const otros = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`Campo ${i}`, []]));
+  for (const [campo, alias] of [['Estado revisión', 'estado'], ['Revisa', 'revisa']]) {
+    const gh = alterado('viewer{login}', (r) => {
+      r.data.tablero.projectV2[alias] = null;
+      r.errors.push({ message: MAL, path: ['tablero', 'projectV2', alias] });
+    });
+    preparar({ 50: tarjeta() }, { campos: { ...otros, Revisa: ['Miguel'], 'Estado revisión': ['En curso'] } });
+    assert.equal(pasa(lanzarCon(gh)), SIN_ANOTAR(MAL), campo);
+    assert.deepEqual(queda(50), {}, campo);
+  }
 });
 
 test('viewer en null o sin login: no anota, dice el motivo y no lanza', () => {

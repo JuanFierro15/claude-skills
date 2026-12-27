@@ -55,7 +55,9 @@ export function ghFalso(cuerpo) {
       if (!Array.isArray(campos[nombre])) return {};
       return { id: 'F_' + nombre, options: campos[nombre].map((name) => ({ id: 'O_' + name, name })) };
     };
-    const proyecto = { id: 'P_' + v.numero, campos: nodos(Object.keys(campos).map((name) => ({ name }))), revisa: campo(v.revisa, 'revisa'), estado: campo(v.estado, 'estado') };
+    // Como el de verdad, la lista trae solo los que pide la consulta.
+    const pedidos = Number(/campos:fields\(first:(\d+)\)/.exec(query)?.[1] ?? 0);
+    const proyecto = { id: 'P_' + v.numero, campos: nodos(Object.keys(campos).slice(0, pedidos).map((name) => ({ name }))), revisa: campo(v.revisa, 'revisa'), estado: campo(v.estado, 'estado') };
     for (const [, alias, repo] of query.matchAll(/(t\d+):items\(first:100,query:"repo:([^ "]+) is:pr is:open"\)/g)) {
       const otras = Array.from({ length: e.relleno ?? 0 }, (_, i) => ({ id: 'IT_otra' + i, content: null, revisa: null, estado: null }));
       const suyas = Object.entries(e.prs).filter(([, pr]) => pr.enTablero && repoDe(pr) === repo.toLowerCase() && (pr.state ?? 'OPEN') === 'OPEN')
@@ -144,7 +146,7 @@ export function repoNuevo(origen = 'git@github.com:Equipo/app.git') {
   return carpeta;
 }
 export const issue = (n, extra = {}) => ({ id: `I_${n}`, state: 'OPEN', asignados: [], etiquetas: [], ...extra });
-export const ponerConfig = (datos) => writeFileSync(CONFIG, JSON.stringify(datos ?? { tableros: [{ url: 'https://github.com/users/Equipo/projects/1', repos: ['equipo/App'] }] }));
+export const ponerConfig = (datos) => writeFileSync(CONFIG, JSON.stringify(datos ?? { tableros: [{ url: 'https://github.com/users/Equipo/projects/1', repos: ['equipo/App'], personas: { yo: 'Miguel' } }] }));
 export const ponerEstado = (extra = {}) => { e = structuredClone({ issues: { 39: issue(39), 24: issue(24), 25: issue(25) }, prs: {}, columnas: ['Planteado', 'En proceso', 'En revisión', 'Hecho'], ...extra }); };
 export const estado = () => structuredClone(e);
 // Cambia el estado sin empezar de cero, p. ej. quién tiene la sesión de gh.

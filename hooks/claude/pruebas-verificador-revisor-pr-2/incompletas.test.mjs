@@ -92,8 +92,8 @@ test('C4: el campo leído que falta en la lista, también al agregar la tarjeta 
   }
   // El campo que de verdad no está.
   preparar({ 50: tarjeta() }, { campos: { Revisa: ['Miguel', 'Juan'] } });
-  assert.equal(lanzar(ghFalso).additionalContext, 'Tablero: quedó sin anotar «Estado revisión» de equipo/App#50: el tablero no tiene el campo «Estado revisión». El comando sigue.');
-  assert.deepEqual(queda(50), { Revisa: 'Miguel' });
+  assert.equal(lanzar(ghFalso).additionalContext, sinAnotar(50, 'el tablero no tiene el campo «Estado revisión»'));
+  assert.deepEqual([queda(50), escrituras()], [{}, 0]);
 });
 
 test('C6: sin esos campos, o con un solo nombre, todo sigue igual', () => {

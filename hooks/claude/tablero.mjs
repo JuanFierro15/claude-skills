@@ -21,8 +21,15 @@ import { leerPr, revisores } from './lib/revisores.mjs';
 
 export const LIMITE_ANTES_MS = 4000;
 export const LIMITE_REVISION_MS = 10000;
+// El gancho tiene 40 s en settings.json: después del comando son 25 s para lo
+// primero, 10 s de espera antes de la segunda lectura y 38 s en total, contados
+// desde que empieza `procesar`.
 export const LIMITE_DESPUES_MS = 25000;
 export const ESPERA_TARJETA_MS = 10000;
+export const LIMITE_TOTAL_MS = 38000;
+// La segunda lectura y lo que repone: su propio límite, y lo menos que vale la pena.
+const LIMITE_REPONER_MS = 10000;
+const MINIMO_REPONER_MS = 2000;
 const LIMITE_LLAMADA_MS = 10000;
 const NOTA_VIEJA_MS = 24 * 60 * 60 * 1000;
 const COLUMNAS = { planteado: 'Planteado', enProceso: 'En proceso', enRevision: 'En revisión' };
@@ -33,8 +40,11 @@ const TABLERO = /^https:\/\/github\.com\/(?:users|orgs)\/([\w-]+)\/projects\/(\d
 // Lo primero que se mira: casi todos los comandos salen aquí.
 const deRamas = (comando) => (/\bgit\b/i.test(comando) && /\b(?:switch|checkout|branch|worktree)\b/.test(comando))
   || (/\bgh\b/i.test(comando) && /\b(?:issue|pr)\b/.test(comando) && /\b(?:create|new)\b/.test(comando));
-// `--print` y `--prompt` también llevan `-p`.
-const interesa = (comando) => deRamas(comando) || (/agy|claude/i.test(comando) && /-p/.test(comando));
+// Sin nada que no sea letra o guion, para no perder un nombre escrito con comillas,
+// escapes o continuaciones de línea: si de verdad es un revisor lo decide
+// `revisores`. `--print` y `--prompt` también llevan `-p`.
+const deRevisores = (letras) => /agy|claude/i.test(letras) && letras.includes('-p');
+const interesa = (comando) => deRamas(comando) || deRevisores(comando.replace(/[^a-z-]/gi, ''));
 
 // ---------------------------------------------------------------- configuración
 
@@ -69,6 +79,8 @@ export function validarConfig(datos) {
 const igual = (a, b) => a.toLowerCase() === b.toLowerCase();
 const tableroDe = (config, repo) => config.tableros.find((t) => t.repos.some((r) => igual(r, repo)));
 const duenoConocido = (config, repo) => config.tableros.some((t) => [t.dueno, ...t.repos.map((r) => r.split('/')[0])].some((d) => igual(d, repo.split('/')[0])));
+// Sin «personas», un tablero tiene apagado todo lo de las revisiones.
+const conRevisiones = (tablero) => Boolean(tablero?.personas);
 
 function configurar([url, ...repos], env) {
   const ruta = rutaConfig(env);
@@ -321,12 +333,13 @@ function consultarRevision(consultar, tablero, prs) {
   });
   const { login } = c.data.viewer;
   const persona = Object.entries(tablero.personas ?? {}).find(([usuario]) => igual(usuario, login))?.[1] ?? null;
+  const sinPersona = persona === null ? `«${login}» no está en «personas» de tablero.json` : null;
   // Por qué no se puede saber o escribir quién revisa, o null.
   let motivoRevisa = null;
   if (!proyecto?.revisa?.options) motivoRevisa = `el tablero no tiene el campo «${tablero.campoRevisa}»`;
   else if (!tablero.personas) motivoRevisa = 'tablero.json no tiene «personas»';
-  else if (persona === null) motivoRevisa = `«${login}» no está en «personas» de tablero.json`;
-  return { persona, motivoRevisa, proyecto, sinCampo, prs: leidos };
+  else motivoRevisa = sinPersona;
+  return { persona, sinPersona, motivoRevisa, proyecto, sinCampo, prs: leidos };
 }
 
 // Por qué no se puede anotar nada de un PR, o null.
@@ -360,10 +373,22 @@ function escribir(consultar, proyecto, escrituras) {
   });
 }
 
+// Por qué no se pueden escribir los dos campos en un tablero, o null: quién lanza,
+// «Revisa» y «Estado revisión», en ese orden.
+function porQueNoSeMarca(tablero, c) {
+  return c.sinPersona
+    ?? planear(c.proyecto.revisa, tablero.campoRevisa, c.persona).fallo
+    ?? planear(c.proyecto.estado, tablero.campoEstadoRevision, tablero.estadosRevision.enCurso).fallo
+    ?? null;
+}
+
+// « hace 2 h», o nada si la tarjeta no dice desde cuándo.
 function haceCuanto(fecha) {
-  const minutos = Math.max(0, Math.floor((Date.now() - Date.parse(fecha)) / 60000));
-  if (minutos < 60) return `${minutos} min`;
-  return minutos < 48 * 60 ? `${Math.floor(minutos / 60)} h` : `${Math.floor(minutos / (24 * 60))} días`;
+  const pasado = Date.now() - Date.parse(fecha);
+  if (Number.isNaN(pasado)) return '';
+  const minutos = Math.max(0, Math.floor(pasado / 60000));
+  if (minutos < 60) return ` hace ${minutos} min`;
+  return minutos < 48 * 60 ? ` hace ${Math.floor(minutos / 60)} h` : ` hace ${Math.floor(minutos / (24 * 60))} días`;
 }
 
 // Qué se hace con un PR según su tarjeta: { tomada } bloquea, { aviso } no
@@ -371,15 +396,16 @@ function haceCuanto(fecha) {
 function juzgar(tablero, c, pr) {
   const dice = pr.tarjeta.revisa?.name ?? null, estado = pr.tarjeta.estado;
   if (!estado?.name || !igual(estado.name, tablero.estadosRevision.enCurso)) return {};
-  const cual = nombrePr(pr), desde = `«${estado.name}» hace ${haceCuanto(estado.updatedAt)}`;
+  const cual = nombrePr(pr), desde = `«${estado.name}»${haceCuanto(estado.updatedAt)}`;
   if (c.motivoRevisa) return { aviso: `no se pudo comprobar si la revisión de ${cual}, ${desde}, es tuya (${c.motivoRevisa}). «Revisa» dice ${dice ?? 'nada'}. No se anotó nada.` };
-  if (dice !== null && igual(dice, c.persona)) return { aviso: `ya tienes la revisión de ${cual} ${desde}: no se anotó nada. No la lances dos veces.` };
+  if (dice !== null && igual(dice, c.persona)) return { aviso: `ya tienes la revisión de ${cual} ${desde}: no se anotó nada. Lanzarla otra vez solo es un problema si es el mismo revisor.` };
   if (pr.relevo) return { relevada: true };
   return { tomada: dice ? `${dice} tiene la revisión de ${cual} ${desde}` : `la revisión de ${cual} está ${desde} y no se sabe quién la hace` };
 }
 
 // Marca los PR como revisados por quien lanza. Todo bloqueo se decide antes de
-// escribir; solo agregar al tablero la tarjeta que no salió puede ir antes.
+// escribir; solo agregar al tablero la tarjeta que no salió puede ir antes. Donde
+// no se pueden escribir los dos campos, no se agrega ni se escribe nada.
 function marcarRevision(lanzados, config, medio) {
   const prs = lanzados.flatMap((l) => l.dato.prs.map((pr) => ({ ...pr, relevo: l.dato.relevo })));
   const consultar = crearConsulta(medio, LIMITE_REVISION_MS), avisos = [], tomadas = [], consultas = [];
@@ -392,6 +418,7 @@ function marcarRevision(lanzados, config, medio) {
   const bloqueo = () => ({ bloqueo: `No se corrió el comando: ${tomadas.map((t) => t.texto).join('; ')}. Díselo a la persona con la que trabajas. Si ya lo acordaron, se toma con REVISA_PR=relevo:${tomadas.map((t) => nombrePr(t.pr)).join(',')}.`, avisos: [] });
 
   for (const [tablero, grupo] of porTablero(prs, config)) {
+    if (!conRevisiones(tablero)) continue;
     const c = consultarRevision(consultar, tablero, grupo);
     if (c.fallo) { sinAnotar(grupo, c.fallo); continue; }
     const abiertos = c.prs.filter((pr) => {
@@ -404,8 +431,10 @@ function marcarRevision(lanzados, config, medio) {
   }
   if (tomadas.length) return bloqueo();
 
-  for (const { tablero, c, abiertos } of consultas) {
-    const nuevos = abiertos.filter((pr) => !pr.tarjeta);
+  for (const consulta of consultas) {
+    const { tablero, c, abiertos } = consulta;
+    consulta.motivo = abiertos.length ? porQueNoSeMarca(tablero, c) : null;
+    const nuevos = consulta.motivo ? [] : abiertos.filter((pr) => !pr.tarjeta);
     if (!nuevos.length) continue;
     const r = consultar(
       `mutation($p:ID!,$revisa:String!,$estado:String!){${nuevos.map((pr, i) => `p${i}:addProjectV2ItemById(input:{projectId:$p,contentId:${JSON.stringify(pr.datos.id)}}){item{id ${VALORES}}}`).join(' ')}}`,
@@ -424,13 +453,19 @@ function marcarRevision(lanzados, config, medio) {
   }
   if (tomadas.length) return bloqueo();
 
-  for (const { tablero, c, abiertos } of consultas) {
+  for (const { tablero, c, abiertos, motivo } of consultas) {
+    for (const pr of abiertos) if (pr.juicio?.aviso) decir(pr.juicio.aviso);
+    if (motivo) {
+      // El PR que ya tiene su aviso no lleva otro.
+      const sinMarcar = abiertos.filter((pr) => !pr.juicio?.aviso);
+      if (sinMarcar.length) sinAnotar(sinMarcar, motivo);
+      continue;
+    }
     const marcados = abiertos.filter((pr) => pr.tarjeta && !pr.juicio.aviso).map((pr) => ({
       pr,
-      revisa: c.motivoRevisa ? { nombre: tablero.campoRevisa, fallo: c.motivoRevisa } : planear(c.proyecto.revisa, tablero.campoRevisa, c.persona, pr.tarjeta.id),
+      revisa: planear(c.proyecto.revisa, tablero.campoRevisa, c.persona, pr.tarjeta.id),
       estado: planear(c.proyecto.estado, tablero.campoEstadoRevision, tablero.estadosRevision.enCurso, pr.tarjeta.id),
     }));
-    for (const pr of abiertos) if (pr.juicio?.aviso) decir(pr.juicio.aviso);
     escribir(consultar, c.proyecto, marcados.flatMap((m) => [m.revisa, m.estado]));
     for (const { pr, revisa, estado } of marcados) {
       for (const w of [revisa, estado]) if (w.fallo) decir(`quedó sin anotar «${w.nombre}» de ${nombrePr(pr)}: ${w.fallo}. El comando sigue.`);
@@ -519,7 +554,9 @@ function antes(entrada, medio) {
   if (!config) return null;
   if (config.error) return { aviso: `Tablero: ${config.error}. No se actualiza nada.` };
 
-  const sinDato = ps ? undefined : lanzados.find((l) => l.dato === null || l.dato === 'mal');
+  // Sin «personas» en ningún tablero no hay revisiones que pedir ni que anotar.
+  const revisiones = config.tableros.some(conRevisiones);
+  const sinDato = ps || !revisiones ? undefined : lanzados.find((l) => l.dato === null || l.dato === 'mal');
   if (sinDato) {
     const falta = sinDato.dato === null ? `falta REVISA_PR en la orden que lanza a ${sinDato.programa}` : `el REVISA_PR de la orden que lanza a ${sinDato.programa} no vale`;
     return { bloqueo: `No se corrió el comando: ${falta}. ${FORMAS_DATO}` };
@@ -527,8 +564,8 @@ function antes(entrada, medio) {
   const ramas = antesDeRamas(acciones, config, medio);
   if (ramas.bloqueo) return ramas;
   let revision = { avisos: [] };
-  if (!ps) revision = marcarRevision(lanzados, config, medio);
-  else if (lanzados.length) revision.avisos.push('Tablero: en PowerShell no se anota la revisión: marca a mano «Revisa» y «Estado revisión».');
+  if (revisiones && !ps) revision = marcarRevision(lanzados, config, medio);
+  else if (revisiones && lanzados.length) revision.avisos.push('Tablero: en PowerShell no se anota la revisión: marca a mano «Revisa» y «Estado revisión».');
   if (revision.bloqueo) return revision;
 
   const avisos = [...ramas.avisos, ...revision.avisos];
@@ -547,7 +584,7 @@ function antesDeRamas(acciones, config, medio) {
     if (a.tipo === 'cambio') { if (a.rama === null || existeRama(a.carpeta, a.rama)) enCarpeta.set(a.carpeta, a.rama); continue; }
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
-      if (!repo || tableroDe(config, repo)) utiles.push(a);
+      if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo });
       continue;
     }
     const repo = repoEn(a.carpeta);
@@ -678,8 +715,13 @@ function moverTarjetaDePr(consultar, tablero, pr, n) {
 
 // Una automatización del tablero puede poner «Planteado» a una tarjeta recién
 // agregada, segundos después de moverla: se mira una vez y se repone.
-function reponerTarjetas(consultar, nuevas, esperar) {
-  esperar(ESPERA_TARJETA_MS);
+function reponerTarjetas(medio, nuevas) {
+  const resta = () => LIMITE_TOTAL_MS - (Date.now() - medio.inicio);
+  if (resta() - ESPERA_TARJETA_MS < MINIMO_REPONER_MS) {
+    return { lineas: [], fallas: nuevas.map((t) => `tarjeta del PR #${t.n} (segunda lectura): no quedaba tiempo`) };
+  }
+  medio.esperar(ESPERA_TARJETA_MS);
+  const consultar = crearConsulta(medio, Math.min(LIMITE_REPONER_MS, resta()));
   const fallas = [];
   const r = consultar(`query{${nuevas.map((t, i) => `t${i}:node(id:${JSON.stringify(t.item)}){... on ProjectV2Item{fieldValueByName(name:${JSON.stringify(t.tablero.campo)}){... on ProjectV2ItemFieldSingleSelectValue{name}}}}`).join(' ')}}`);
   nuevas.forEach((t, i) => {
@@ -696,24 +738,42 @@ function reponerTarjetas(consultar, nuevas, esperar) {
   return { lineas: [], fallas };
 }
 
-function despuesDePr(texto, config, consultar) {
+// Si la tarjeta del propio PR está en juego: la de los repositorios de los
+// enlaces o, sin ellos, la de los del comando; sin saber cuál es, la de cualquiera.
+function conTarjetaDePr(config, acciones, enlazados) {
+  const repos = enlazados.length ? enlazados : acciones.filter((a) => a.tipo === 'pr').map((a) => a.repo);
+  return repos.some((r) => (r ? conRevisiones(tableroDe(config, r)) : config.tableros.some(conRevisiones)));
+}
+
+function despuesDePr(texto, config, consultar, acciones) {
   const lineas = [], fallas = [], nuevas = [], abiertos = enlaces(texto, 'pull');
-  if (!abiertos.size) return { lineas, fallas: ['tarjeta del PR y de la issue que cierra: el comando no mostró el enlace del PR'] };
+  if (!abiertos.size) {
+    const que = conTarjetaDePr(config, acciones, []) ? 'tarjeta del PR y de la issue que cierra' : 'tarjeta de la issue del PR';
+    return { lineas, fallas: [`${que}: el comando no mostró el enlace del PR`] };
+  }
   for (const [repo, numeros] of abiertos) {
     const tablero = tableroDe(config, repo), [dueno, nombre] = repo.split('/');
     if (!tablero) continue;
+    const propia = conRevisiones(tablero);
     for (const n of numeros) {
       const r = consultar('query($dueno:String!,$nombre:String!,$n:Int!){repository(owner:$dueno,name:$nombre){pullRequest(number:$n){id state isDraft body headRefName closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}', { dueno, nombre, n });
       const pr = r.data?.repository?.pullRequest;
-      if (!pr) { fallas.push(`tarjeta del PR #${n} y de la issue que cierra: ${r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no devolvió el PR')}`); continue; }
+      if (!pr) {
+        const que = propia ? `tarjeta del PR #${n} y de la issue que cierra` : `tarjeta de la issue del PR #${n}`;
+        fallas.push(`${que}: ${r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no devolvió el PR')}`);
+        continue;
+      }
       if (pr.state !== 'OPEN') continue;
-      const suya = moverTarjetaDePr(consultar, tablero, pr, n);
-      fallas.push(...suya.fallas);
-      nuevas.push(...suya.nuevas);
+      if (propia) {
+        const suya = moverTarjetaDePr(consultar, tablero, pr, n);
+        fallas.push(...suya.fallas);
+        nuevas.push(...suya.nuevas);
+      }
       const cierra = issuesQueCierra(pr, repo);
       if (!cierra.length) {
         const deLaRama = issuesDeRama(pr.headRefName);
-        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: su tarjeta no pasó a «${tablero.columnas.enRevision}».`);
+        const cual = propia ? 'la tarjeta de la issue' : 'su tarjeta';
+        if (deLaRama.length) lineas.push(`El PR #${n} no dice «Closes ${lista(deLaRama)}»: ${cual} no pasó a «${tablero.columnas.enRevision}».`);
         continue;
       }
       const c = consultarIssues(consultar, repo, cierra, config.etiqueta, tablero);
@@ -733,10 +793,13 @@ function recordar(acciones, texto, config, fallido) {
   const lineas = [];
   const nombres = acciones.filter((a) => a.tipo === 'rama').map((a) => a.rama ?? 'la rama');
   if (nombres.length) lineas.push(`Si ${nombres.join(', ')} es de una issue del tablero, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
-  for (const [tipo, ruta, que] of [['issue', 'issues', 'la issue nueva'], ['pr', 'pull', 'la issue que cierra el PR y la del PR']]) {
+  for (const [tipo, ruta] of [['issue', 'issues'], ['pr', 'pull']]) {
     if (!acciones.some((a) => a.tipo === tipo)) continue;
     const repos = [...enlaces(texto, ruta).keys()];
-    if (repos.length ? repos.some((r) => tableroDe(config, r)) : !fallido) lineas.push(`Pon a mano la tarjeta de ${que}.`);
+    if (!(repos.length ? repos.some((r) => tableroDe(config, r)) : !fallido)) continue;
+    let que = 'la issue nueva';
+    if (tipo === 'pr') que = conTarjetaDePr(config, acciones, repos) ? 'la issue que cierra el PR y la del PR' : 'la issue que cierra el PR';
+    lineas.push(`Pon a mano la tarjeta de ${que}.`);
   }
   return lineas.length ? { aviso: `Tablero: en PowerShell no se actualiza solo. ${lineas.join(' ')}` } : null;
 }
@@ -753,10 +816,10 @@ function despues(entrada, medio) {
   const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), nota.inicio, config, consultar)];
   // Si el comando falló y no hay enlace, lo normal es que no se haya creado nada.
   if (nota.acciones.some((a) => a.tipo === 'issue') && !(fallido && !enlaces(texto, 'issues').size)) partes.push(despuesDeIssues(texto, config, consultar));
-  if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar));
+  if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar, nota.acciones));
   // Cuando lo demás terminó, para esperar una sola vez.
   const nuevas = partes.flatMap((p) => p.nuevas ?? []);
-  if (nuevas.length) partes.push(reponerTarjetas(consultar, nuevas, medio.esperar));
+  if (nuevas.length) partes.push(reponerTarjetas(medio, nuevas));
   const lineas = partes.flatMap((p) => p.lineas), fallas = partes.flatMap((p) => p.fallas);
   if (fallas.length) lineas.push(`Quedó sin hacer: ${fallas.join('; ')}. El trabajo sigue; hazlo a mano cuando se pueda.`);
   return lineas.length ? { aviso: `Tablero: ${lineas.join('\n')}` } : null;
@@ -768,12 +831,13 @@ const dormir = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 
 
 // `gh` y la espera se pueden cambiar en las pruebas.
 export function procesar(entrada, env = process.env, gh = ejecutarGh, esperar = dormir) {
+  const inicio = Date.now();
   // Los agentes del ciclo y las sesiones de issues-automaticas no toman issues:
   // lo hace quien los lanza, con sus propias etiquetas.
   if (env.CICLO_TURNO === '1' || env.ISSUES_AUTOMATICAS === '1') return '';
   if (entrada?.tool_name !== 'Bash' && entrada?.tool_name !== 'PowerShell') return '';
   const evento = entrada.hook_event_name;
-  const r = evento === 'PreToolUse' ? antes(entrada, { env, gh }) : evento === 'PostToolUse' || evento === 'PostToolUseFailure' ? despues(entrada, { env, gh, esperar }) : null;
+  const r = evento === 'PreToolUse' ? antes(entrada, { env, gh }) : evento === 'PostToolUse' || evento === 'PostToolUseFailure' ? despues(entrada, { env, gh, esperar, inicio }) : null;
   if (!r) return '';
   const cuerpo = r.bloqueo ? { permissionDecision: 'deny', permissionDecisionReason: r.bloqueo } : { additionalContext: r.aviso };
   return JSON.stringify({ hookSpecificOutput: { hookEventName: evento, ...cuerpo } });
