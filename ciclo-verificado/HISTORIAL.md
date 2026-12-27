@@ -484,6 +484,24 @@ reglas de delegación y de cuotas está en
 - **Carbon solo en lo delicado** (decisión de Juan, 27-12-2026, horas después de la
   anterior sobre DeepSeek): si en un PR de nivel alto que no es delicado DeepSeek no puede
   revisar, revisa Neon solo y se fusiona. Antes entraba Carbon, y su cuota no alcanza.
+- **Tres casos delicados sin Carbon** (decisión de Juan, 26-12-2026; escrita el 27-12).
+  Medidas sus 22 revisiones del 24 al 26-12, casi todas después de un `APROBADO` de Neon:
+
+  | | Revisiones | Pidió cambios | Gasto de la semanal |
+  |---|---|---|---|
+  | Primera en el PR | 11 | 9 | 70 puntos |
+  | Re-revisión | 11 | 5 | 61 puntos |
+
+  Cuatro de esos cinco eran huecos en pruebas (`plantilla-sitios` #29 y `claude-skills`
+  #108). El quinto era quién puede ver datos (`plantilla-sitios` #28), y por eso es una
+  excepción. Costo: deja pasar huecos como esos cuatro. Si se escapa algo que Carbon habría
+  visto, se anota en `escapes-del-ciclo.md` y se revisa la regla.
+- **Comparación de la línea `Rigor`** (27-12-2026, 41 PR desde el 25-12). Los de nivel
+  normal de `plantilla-sitios` tuvieron de 0 a 2 rondas y ningún bloqueante. Los de nivel
+  alto con el diseño atacado antes (#59, #62, #63 y #64) tampoco pasaron de 2. Los largos
+  fueron herramientas o guías con comandos: `claude-skills` #117 (7 rondas) y #108 (5),
+  `pharos-dev` #42 (5) y `procesos` #23 (4). Son pocos y de tamaños distintos: apoya el
+  tope de tres rondas, no lo prueba.
 
 ## Poda del 10-12-2026
 
