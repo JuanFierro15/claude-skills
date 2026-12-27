@@ -1,6 +1,6 @@
 // `ps` falso del observador Unix. Lo corre el script con process.execPath cuando
 // existe CICLO_OBSERVADOR_UNIX_PRUEBA (ruta al JSON de la prueba). Escribe la
-// salida de `ps -eo pid=,ppid=,comm=,args=,etimes=` leyendo, junto al JSON, el
+// salida de `ps -ww -eo pid=,ppid=,etimes=,comm=,args=` leyendo, junto al JSON, el
 // archivo `ps-salida-<n>.txt` de la invocacion n (1, 2, 3...). Si ese archivo no
 // existe usa el de la invocacion anterior mas cercana, asi la ultima salida se
 // repite hasta el final.
