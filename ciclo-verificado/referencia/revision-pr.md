@@ -123,16 +123,36 @@ Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
    En la tercera ronda de cualquier PR, si al tachar al supervisor no queda
    nadie, el PR espera a que se renueve la cuota de Gemini.
 
-DeepSeek y GLM no están en la lista: escriben y verifican el código en el
-ciclo. Y al revés: los modelos de Gemini, con agy, solo revisan PR, nunca
-implementan ni verifican bloques, tampoco con Miguel (decisión de Juan).
+**DeepSeek en lugar de Carbon** (decisión de Juan). En un PR de nivel alto, el
+segundo revisor es DeepSeek `#high`, junto a Neon, si se cumplen las tres:
+
+- **no implementó ni verificó nada del PR** en el ciclo, ni propuso su diseño. Con
+  DeepSeek en el par de cualquier bloque del PR, el segundo es Carbon;
+- **un error del PR no puede** dañar, borrar ni mostrar datos, cambiar un cobro, cerrar
+  procesos, publicar algo ni abrir un hueco de seguridad. Tampoco es un texto legal ni
+  una guía con comandos que alguien va a correr;
+- **tiene cupo:** al menos el 4 % de su periodo (`ciclo.mjs --presupuesto`, su modelo en
+  `cupoNan`).
+
+Si falla una, o la corrida se corta por cupo, el segundo es Carbon, con su cuota de la
+sección 2. Se mira en cada ronda: un arreglo que agrega un borrado pasa el PR a Carbon.
+En la duda, Carbon. DeepSeek encuentra menos: 3 de 8 fallas conocidas, contra 8 de
+Carbon, y ninguna de las dos de guías (`HISTORIAL.md`, 27-12-2026). A veces
+bloquea por algo falso: cada hallazgo se reproduce antes de corregir, como siempre. Quien
+no tiene NaN sigue con Neon y Carbon.
+
+GLM no revisa PR: verifica el código en el ciclo. Y los modelos de Gemini, con agy,
+solo revisan PR, nunca implementan ni verifican bloques, tampoco con Miguel (decisión
+de Juan).
 
 **Lo que da en los casos comunes:**
 
 | PR | Normal o ligero | Alto | Normal o ligero, sin cuota de Gemini |
 |---|---|---|---|
 | Con bloques de DeepSeek y GLM | Neon | Neon y Carbon | Sonnet |
-| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) o verificados por Sonnet | Neon | Neon y Carbon | Espera |
+| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) | Neon | Neon y Carbon, o Neon y DeepSeek si cumple lo de arriba | Espera |
+| Hecho por Opus, sin bloques | Neon | Neon y Carbon, o Neon y DeepSeek si cumple lo de arriba | Sonnet |
+| Con bloques de DeepSeek verificados por Sonnet | Neon | Neon y Carbon | Espera |
 
 Sin cuota de Gemini, los de nivel alto siempre esperan, y también la
 tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
@@ -253,6 +273,13 @@ REVISA_PR=<dueño>/<repo>#<n> agy -p "[MODO EJECUTOR] Lee el archivo <ruta absol
   `--dangerously-skip-permissions`.
 - El veredicto está en el campo `response` del JSON, y los tokens en `usage`.
 
+**DeepSeek**, con OpenCode de solo lectura: niega editar, la terminal, la web y las
+carpetas de fuera, así que el diff, el texto del PR y los mensajes de commit van en
+archivos junto al encargo. El guion y el cupo que gasta están en
+`~/.claude/referencias/lanzar-agentes.md`, y el guion ya usa `con-limite`. No lleva
+`REVISA_PR`, porque el gancho del tablero no ve OpenCode: en el tablero no sale quién
+revisa, solo el resultado que se anota al terminar.
+
 **Sonnet**, con el encargo dentro del checkout:
 
 ```bash
@@ -275,7 +302,7 @@ el tablero la sigue mostrando en curso. Sin `personas` en `~/.claude/tablero.jso
 este paso no se hace.
 
 Si está instalado el repo `procesos`
-(<https://github.com/JuanFierro15/procesos>), los dos comandos se lanzan con
+(<https://github.com/JuanFierro15/procesos>), los comandos de agy y de Claude van con
 `con-limite`, que al terminar cierra los procesos que queden vivos. En ese
 caso `--log` reemplaza a `> <salida.json>`, y al archivo se le suma una línea
 final de `con-limite` que no es parte del JSON:
@@ -370,8 +397,8 @@ Solo con `APROBADO`, sin bloqueantes y con la suite completa en verde sobre el
 y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
 comando), según quién revisó:
 
-- **Todos los revisores de Gemini** y sin que falte ninguno: la fusión depende
-  de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y
+- **Todos los revisores de Gemini, o Neon y DeepSeek,** y sin que falte ninguno: la
+  fusión depende de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y
   le cuenta lo que se fusionó.
 - **Algún revisor de Claude** (Sonnet), o faltó un revisor: la fusión
   espera a que Juan la pida.
