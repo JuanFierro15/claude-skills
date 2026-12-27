@@ -405,8 +405,9 @@ desde donde se lance, si algún tablero tiene `personas`.
   al día: si el `fetch` falló y `FETCH_HEAD` ya tenía esa misma rama, nace en el commit
   viejo y no avisa.
 - Un nombre que no se lee en el comando (`x=$(...)`, o una variable sin definir) se
-  mira después, y solo cuenta si la rama nació con el comando; sin historial de ramas
-  no se entera.
+  mira después, en la rama en la que quedó la carpeta, y solo cuenta si nació con el
+  comando. Con `git branch "$x"` o `git worktree add -b "$x"` no se entera; sin
+  historial de ramas, tampoco.
 - Si un comando crea o baja más de una rama y una de esas órdenes falla, puede
   equivocarse con las otras: no tomar su issue, no avisar, o tomar la de la rama en la
   que quedó la carpeta, si está libre. Si es de otra persona, no la toca.

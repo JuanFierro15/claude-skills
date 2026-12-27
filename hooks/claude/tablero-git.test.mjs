@@ -72,13 +72,22 @@ for (const [plantilla, empieza, avisa = false] of CASOS) {
 // Después de bajar la rama de otra persona, lo que sigue sale de ella: no la toma ni avisa.
 const BAJADAS = [`git fetch copia fix/39-x && ${DE_FETCH}`, `${C} origin/fix/39-x`];
 const SIN_NUMERO = 'Tablero: La rama feat/bloque-a no lleva número de issue. Si es de una, su nombre es <tipo>/<número>-texto (git branch -m).';
-for (const [comando, queda, aviso = null] of [...BAJADAS.flatMap((b) => [[`${b} && git switch -c feat/bloque-a`, 'feat/bloque-a'], [`${b} && git switch -c "$x"`, 'fix/39-x']]),
+const VACIO = "fatal: '' is not a valid branch name";
+// Por caso: la rama en la que queda git, su código, sus errores y lo que avisa el gancho.
+const BLOQUE = { queda: 'feat/bloque-a', sale: 0, errores: [], aviso: null };
+for (const [comando, { queda, sale, errores, aviso }] of [
+  ...BAJADAS.flatMap((b) => [
+    [`${b} && git switch -c feat/bloque-a`, BLOQUE],
+    [`${b} && git switch -c "$x"`, { queda: 'fix/39-x', sale: 128, errores: [VACIO], aviso: null }],
+  ]),
   // Estas no cambian de rama la carpeta: lo que sigue sale de main.
-  ['git fetch copia fix/39-x && git branch fix/39-x FETCH_HEAD && git switch -c feat/bloque-a', 'feat/bloque-a', SIN_NUMERO],
-  ['git branch fix/39-x origin/fix/39-x && git switch -c feat/bloque-a', 'feat/bloque-a', SIN_NUMERO],
-  ['git fetch copia fix/39-x && git worktree add -b fix/39-x ../bajada-2 FETCH_HEAD && git switch -c feat/bloque-a', 'feat/bloque-a', SIN_NUMERO],
+  ['git fetch copia fix/39-x && git branch fix/39-x FETCH_HEAD && git switch -c feat/bloque-a', { ...BLOQUE, aviso: SIN_NUMERO }],
+  ['git branch fix/39-x origin/fix/39-x && git switch -c feat/bloque-a', { ...BLOQUE, aviso: SIN_NUMERO }],
+  ['git fetch copia fix/39-x && git worktree add -b fix/39-x ../bajada-2 FETCH_HEAD && git switch -c feat/bloque-a', { ...BLOQUE, aviso: SIN_NUMERO }],
   // Aquí fix/24-x ya existe, y ninguna orden crea una rama.
-  ['git switch fix/24-x; git switch -c main origin/main; git switch -c "$x"', 'fix/24-x']]) {
+  ['git switch fix/24-x; git switch -c main origin/main; git switch -c "$x"',
+    { queda: 'fix/24-x', sale: 128, errores: ["fatal: a branch named 'main' already exists", VACIO], aviso: null }],
+]) {
   test(`${aviso ? 'no la toma y avisa del número' : 'no toma ni avisa'}: ${comando}`, () => {
     const repo = repoNuevo();
     git(repo, 'remote', 'add', 'copia', copia);
@@ -86,9 +95,9 @@ for (const [comando, queda, aviso = null] of [...BAJADAS.flatMap((b) => [[`${b} 
     assert.equal(spawnSync('git', ['-C', repo, 'branch', 'fix/24-x'], { env: AYER, windowsHide: true }).status, 0);
     ponerEstado();
     assert.equal(antes(comando, repo), null);
-    const r = spawnSync(BASH, ['-c', comando], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 30000 });
-    // Git no acepta el nombre vacío.
-    assert.deepEqual([r.error, r.status, git(repo, 'branch', '--show-current')], [undefined, comando.endsWith('"$x"') ? 128 : 0, queda], r.stderr);
+    const r = spawnSync(BASH, ['-c', comando], { cwd: repo, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, windowsHide: true, timeout: 30000 });
+    assert.equal(r.error, undefined);
+    assert.deepEqual({ queda: git(repo, 'branch', '--show-current'), sale: r.status, errores: r.stderr.match(/^fatal: .*$/gm) ?? [] }, { queda, sale, errores });
     assert.equal(despues(comando, repo, r.stdout)?.additionalContext ?? null, aviso, r.stderr);
     assert.deepEqual(Object.values(estado().issues).filter((i) => i.asignados.length), []);
   });
