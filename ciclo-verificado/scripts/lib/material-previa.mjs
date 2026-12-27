@@ -24,12 +24,6 @@ const LIMITE_FALTAN = 5;
 
 const PORQUE_SIN_PERMISO = 'la tarea obliga a cambiarlo y permitidos no lo cubre';
 
-// `D:x.txt` es relativa a la carpeta actual de otra unidad.
-const FUERA = /^(?:\/|[a-z]:|(?:~|\.\.)(?:\/|$))/i;
-// Las variables que son lo mismo que `~` o la carpeta temporal: `$HOME`, `${HOME}`,
-// `$env:TEMP` y `%TEMP%`. Otra (`$REPO`) puede apuntar adentro.
-const FUERA_POR_VARIABLE = /^(?:\$\{?(?:env:)?|%)(?:HOME|USERPROFILE|TMPDIR|TMP|TEMP|APPDATA|LOCALAPPDATA)[}%]?(?:\/|$)/i;
-
 const ES_ENLACE = 'es un enlace o esta en una carpeta enlazada';
 
 const NOMBRE_DE_PRUEBA = /(?:\.(?:spec|test|e2e)\.[cm]?[jt]sx?|(?:^|\/)test_[^/]+\.py|_test\.(?:py|go))$/i;
@@ -86,9 +80,11 @@ function relativaA(base, ruta) {
 export function leerRuta(texto, { bases = [], globs = [], enDisco = () => undefined } = {}) {
   const barras = conBarras(texto);
   const normal = path.posix.normalize(barras);
-  const relativa = bases.map((base) => relativaA(base, normal)).find((r) => r !== null) ?? normal;
-  const clave = sinFinal(relativa, '/') || '/';
-  const fuera = FUERA.test(clave) || FUERA_POR_VARIABLE.test(clave);
+  const dentro = bases.map((base) => relativaA(base, normal)).find((r) => r !== null);
+  // Un `..` borra la unidad o el `~` al normalizar: `D:temp/../x.txt` no es `x.txt`.
+  const ajena = /^(?:[a-z]:|~(?=\/|$))/i.exec(barras)?.[0];
+  const clave = sinFinal(dentro ?? (ajena && !normal.startsWith(ajena) ? barras : normal), '/') || '/';
+  const fuera = dentro === undefined && (ajena !== undefined || /^(?:\/|\.\.(?:\/|$))/.test(normal));
   const escrita = /\/\.{0,2}$/.test(barras) || globs.some((glob) => normalizarRuta(glob) === `${clave}/**`);
   return { clave, carpeta: (fuera ? undefined : enDisco(clave)) ?? escrita, fuera };
 }

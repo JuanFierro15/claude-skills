@@ -367,10 +367,10 @@ saltos de línea. El script decide en este orden:
    `seCambia: true`, sin cubrir por `permitidos` y con su cita en el encargo o en
    un archivo de la foto. No frena la ruta que `permitidos` no controla, porque el
    control de archivos no la mira: la que queda fuera del repositorio (absoluta, con
-   `~/` o con `..`), la que está en `pruebasVerificador` o en la carpeta del bloque,
-   la que cubre `ignorar` y la que git ignora (`git check-ignore`, que se consulta al
-   final y solo para la que de otro modo frenaría; si falla, la ruta cuenta como
-   controlada).
+   `~/`, con `..` o de una unidad, como `D:x.txt`), la que está en
+   `pruebasVerificador` o en la carpeta del bloque, la que cubre `ignorar` y la que git
+   ignora (`git check-ignore`, que se consulta al final y solo para la que de otro modo
+   frenaría; si falla, la ruta cuenta como controlada).
 2. `avisar` si lo dijo el modelo, aunque falten entradas.
 3. Veredicto no válido si falta una prueba o una ruta, o si una cita de `revisadas`
    no aparece: es una falla del supervisor, con lo que falta, y el ciclo sigue. A
@@ -383,9 +383,7 @@ encargo y las del veredicto las lee la misma función (`leerRuta`): `docs//x.md`
 `./docs/x.md` y la absoluta son la misma ruta, y la raíz y una carpeta valen igual con
 barra final o sin ella. La de una copia (`material/src/a.js.txt`) no se traduce: se
 confundiría con un archivo del repositorio que se llama así, y ese archivo cuenta como
-no revisado. Quedan fuera del repositorio las absolutas de otra carpeta, `..`, `~`, las
-de una unidad (`D:x.txt`) y las que empiezan por la variable de la carpeta personal o
-temporal (`$HOME`, `$env:TEMP`, `%TEMP%`).
+no revisado.
 
 **La caché.** La llamada con material lleva `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`, salvo
 que el entorno ya traiga un valor: es una sola y no se retoma, así que la caché de
@@ -399,6 +397,8 @@ llevan.
   guiones bajos (`_src/a.js_`);
 - una carpeta que aún no existe solo se reconoce si el encargo o el veredicto la
   escriben con barra final o si `permitidos` o `ignorar` traen `<carpeta>/**`;
+- una ruta con una variable (`$HOME/x`, `%TEMP%\x`, `$REPO/x`) se toma como del
+  repositorio, porque no se sabe a dónde apunta: si hay que cambiarla, frena;
 - una prueba se reconoce por su nombre: `.test.`, `.spec.`, `.e2e.`, `test_*.py`,
   `*_test.py`, `*_test.go` y `*Test.php`;
 - una prueba que `comandoPrueba` no corre no se mira, solo se cuenta, salvo que el
