@@ -513,7 +513,8 @@ describe('Evento negacion', () => {
           esperarMs: 20,
         },
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '500', CICLO_TIMEOUT_AGY_MS: '5000' },
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(r.resultado.codigo, 'PERMISO_NEGADO');
@@ -907,14 +908,19 @@ describe('Evento veredicto-invalido', () => {
   test('r0-verificador-supervisor es turno logico nuevo: su vigia de tiempo funciona', (t) => {
     const env = crearEntorno(t, { supervisor: {} });
     const inv = { salida: { conversation_id: 'cv', status: 'SUCCESS', structured_output: { veredicto: 'MAL' } } };
+    const revisando = path.join(env.raiz, 'revisando.flag');
     const r = correr(env, {
       claude: [
         supContinuar(),
         pasoSup({ accion: 'relanzar', tipoCausa: 'infraestructura', causa: 'reintentar', evidencia: ['salida-turno.txt'] }),
-        pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'verificando aun', evidencia: ['diff.txt'] }),
+        pasoSup(
+          { accion: 'extender', tipoCausa: 'ninguna', causa: 'verificando aun', evidencia: ['diff.txt'] },
+          { avisarArchivo: revisando },
+        ),
       ],
-      agy: [implAgy({ esperarMs: 20 }), inv, inv, verifAgy({ esperarMs: 1400 })],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+      agy: [implAgy({ esperarMs: 20 }), inv, inv, verifAgy({ esperarArchivo: revisando, esperarMs: 500 })],
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');
@@ -1593,6 +1599,7 @@ describe('Auditoria de la sesion del supervisor', () => {
       message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
     });
 
+    const revisando = path.join(env.raiz, 'revisando.flag');
     const r = correr(env, {
       claude: [
         // 1) revision-previa: lee dentro de su foto (permitido) y lee el repo y bloqueDir (fuera de su foto!)
@@ -1612,11 +1619,15 @@ describe('Auditoria de la sesion del supervisor', () => {
           ],
         ),
         // 2) tiempo: sin sesion en disco -> va a supervisor.sinAuditar
-        pasoSup({ accion: 'extender', tipoCausa: 'ninguna', causa: 'avanza', evidencia: ['diff.txt'] }),
+        pasoSup(
+          { accion: 'extender', tipoCausa: 'ninguna', causa: 'avanza', evidencia: ['diff.txt'] },
+          { avisarArchivo: revisando },
+        ),
       ],
       agy: [
         implAgy({
-          esperarMs: 900,
+          esperarArchivo: revisando,
+          esperarMs: 500,
           conversacionAgy: {
             id: 'conv-impl',
             pasos: [{ herramienta: 'read_file', argumentos: { Path: path.join(env.repo, 'src', 'base.js') } }],
@@ -1630,7 +1641,8 @@ describe('Auditoria de la sesion del supervisor', () => {
           },
         }),
       ],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '600', CICLO_TIMEOUT_AGY_MS: '5000' },
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
 
     assert.equal(r.status, 0, r.stderr);
@@ -1817,8 +1829,10 @@ describe('Revision tiempo que llega tarde', () => {
           salidaCruda: 'no-json\n',
         },
       ],
-      agy: [implAgy({ esperarMs: 800 }), verifAgy({ esperarMs: 20 })],
-      extraEnv: { CICLO_AVISO_TIEMPO_MS: '500', CICLO_TIMEOUT_AGY_MS: '5000' },
+      // El turno recibe el aviso y termina antes de que el supervisor responda.
+      agy: [implAgy({ esperarMs: 3000 }), verifAgy({ esperarMs: 20 })],
+      // El aviso va despues de un turno corto con arranque lento.
+      extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
     });
 
     assert.equal(r.status, 0, r.stderr);
