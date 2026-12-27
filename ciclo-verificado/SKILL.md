@@ -587,6 +587,8 @@ haya aprobado, leer siempre `accesosFuera`, `supervisor.accesosFuera` (si hay
   y siempre en o después del nacimiento real. En macOS, sin `/proc`, sale de
   `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
   todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
+- `avisosProcesos` (solo si lo hay): el turno pudo dejar procesos vivos.
+  Buscarlos y cerrar a mano los que sean suyos.
 
 Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
 las líneas `AVISO supervisor:` con `Monitor`):

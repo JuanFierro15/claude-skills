@@ -7145,7 +7145,28 @@ describe('Procesos que quedan vivos', () => {
     assert.deepEqual(res.resultado.procesosCerrados, []);
   });
 
-  test('#120: un elegido que no se pudo comprobar sigue vivo y se dice en el log', (t) => {
+  test('#123: si no se sabe que procesos son huerfanos, avisa una vez por turno en el log y en resultado.json', (t) => {
+    const correr = (cambiar) => {
+      const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+      const res = ejecutarCiclo(env.bloque, env.escenario, {
+        CICLO_PROCESOS_CMD: crearObservadorQueCambia(env.raiz, cambiar),
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return res;
+    };
+    const conAviso = correr('(p) => ({ ...p, sinRecolector: true })');
+    const texto = 'no se pudo averiguar que procesos quedaron huerfanos; pueden seguir vivos';
+    const turnos = ['r0-implementador', 'r0-verificador', 'r0-prueba'];
+    assert.deepEqual(conAviso.resultado.avisosProcesos, turnos.map((turno) => `${turno}: ${texto}`));
+    const lineas = conAviso.stderr.split(/\r?\n/).filter((l) => l.includes(texto));
+    assert.deepEqual(lineas.map((l) => l.replace(/^\[ciclo [^\]]*\] /, '')), turnos.map((turno) => `procesos: ${turno} ${texto}`));
+
+    const sinAviso = correr('({ sinRecolector, ...p }) => p');
+    assert.equal('avisosProcesos' in sinAviso.resultado, false);
+    assert.equal(sinAviso.stderr.includes(texto), false);
+  });
+
+  test('#120: un elegido que no se pudo comprobar sigue vivo y queda en el log y en avisosProcesos', (t) => {
     const cerrar = cerrarAlTerminar(t);
     const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
     // En Windows, el PID 4 es el sistema y no se deja abrir; en Linux, a la foto le faltan los ticks.
@@ -7157,14 +7178,18 @@ describe('Procesos que quedan vivos', () => {
     }
     const observador = crearObservadorQueCambia(
       env.raiz,
-      `({ ticks, ...p }) =>
+      `({ ticks, sinRecolector, ...p }) =>
         p.pid === ${pid} ? { ...p, ppid: 0, huerfano: true, comando: ${JSON.stringify(env.repo)}, inicioMs: Date.now() } : null`,
     );
     const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: observador });
     assert.equal(res.status, 0, res.stderr);
     assert.deepEqual(res.resultado.procesosCerrados, []);
-    for (const turno of ['r0-implementador', 'r0-verificador', 'r0-prueba']) {
-      assert.match(res.stderr, new RegExp(`procesos: ${turno} no cerre PID ${pid} \\(.*puede seguir vivo`));
+    const turnos = ['r0-implementador', 'r0-verificador', 'r0-prueba'];
+    assert.equal(res.resultado.avisosProcesos.length, 3, res.stderr);
+    for (const [i, turno] of turnos.entries()) {
+      const texto = new RegExp(`${turno}:? no cerre PID ${pid} \\(.*puede seguir vivo$`, 'm');
+      assert.match(res.resultado.avisosProcesos[i], texto);
+      assert.match(res.stderr.replaceAll('\r\n', '\n'), texto);
     }
     assert.equal(procesoSigueVivo(pid), true);
   });

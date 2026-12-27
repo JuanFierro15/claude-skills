@@ -796,8 +796,9 @@ demás motores no cambian.
      en la foto final, y otra vez con el proceso ya congelado. En macOS, la
      hora de `ps`, con 3 s de tolerancia.
    - Cada cierre queda en `procesosCerrados` y en el log. Un elegido que no
-     se cerró deja solo una línea en el log: `ya termino` (no existe, o su PID
-     es de otro) o que no se pudo comprobar o cerrar y puede seguir vivo.
+     se cerró deja una línea en el log: `ya termino` (no existe, o su PID es
+     de otro) o que no se pudo comprobar o cerrar y puede seguir vivo. Lo
+     segundo va también en `avisosProcesos`.
 
    Huérfanos en Linux (issue #107): al morir un proceso, sus hijos pasan a
    colgar de otro vivo, el PID 1 o un subrecolector, y su `ppid` ya no dice
@@ -845,7 +846,11 @@ demás motores no cambian.
    - En macOS el cierre solo se probó con un `ps` falso.
    - En Linux, un proceso que borra su entorno (`env -i`) pierde la marca, y
      queda vivo si tampoco se le vio con su padre.
-   - Si no se averigua quién recoge a los huérfanos, no hay aviso (issue #123).
+   - Si no se averigua quién recoge a los huérfanos, ninguno se cierra por esa
+     regla. La foto final lo dice (`sinRecolector`) y queda un aviso por turno
+     en el log y en `avisosProcesos` (issue #123). Si quien los recoge es el
+     propio ciclo, por ejemplo como PID 1 de un contenedor, tampoco se cierran,
+     pero es lo esperado y no se avisa.
 
    Límites de la hora: en macOS, sin `/proc`, sigue `etimes`, así que un PID
    reutilizado dentro del mismo segundo todavía puede enlazar un proceso
@@ -1260,6 +1265,9 @@ prueba final y los ids de conversación:
   `huerfano`). Un descendiente enlaza con su padre solo si el observador lo
   vio vivo cuando nació (o está en la foto final); con un PID reutilizado la
   cadena se corta y el proceso ajeno no se cierra.
+- `avisosProcesos`: solo si hay algo que avisar. Una línea por aviso, con el
+  turno delante: no se supo qué procesos eran huérfanos (Linux), o un proceso
+  elegido no se pudo comprobar o cerrar y puede seguir vivo.
 - `salidasMovidas`: los logs nuevos del verificador que el script movió de
   `salidas/` de la raíz a la carpeta del bloque, uno por archivo con
   `turno` (por ejemplo `r0-verificador`), `desde` (la ruta relativa, como

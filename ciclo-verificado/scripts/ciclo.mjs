@@ -216,6 +216,7 @@ export async function main() {
     accesosVariable: [],
     turnosSinAuditar: [],
     procesosCerrados: [],
+    avisosProcesos: [],
     cupoNan: null,
     salidasMovidas: [],
     senalesDebilitamiento: [],
@@ -259,6 +260,7 @@ export async function main() {
     accesosVariable: estadoCiclo.accesosVariable,
     turnosSinAuditar: estadoCiclo.turnosSinAuditar,
     procesosCerrados: estadoCiclo.procesosCerrados,
+    ...(estadoCiclo.avisosProcesos.length > 0 ? { avisosProcesos: estadoCiclo.avisosProcesos } : {}),
     cupoNan: estadoCiclo.cupoNan,
     salidasMovidas: estadoCiclo.salidasMovidas,
     senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
@@ -757,6 +759,14 @@ export async function main() {
         return;
       }
 
+      const avisar = (texto) => {
+        estadoCiclo.avisosProcesos.push(`${turno}: ${texto}`);
+        log(`procesos: ${turno} ${texto}`);
+      };
+      if (finales.some((proceso) => proceso.sinRecolector)) {
+        avisar('no se pudo averiguar que procesos quedaron huerfanos; pueden seguir vivos');
+      }
+
       const seleccion = elegirProcesosACerrar({
         vistos: observador?.vistos ?? [],
         finales,
@@ -767,12 +777,13 @@ export async function main() {
       });
       const estados = cerrarElegidos(seleccion);
       for (const [i, proceso] of seleccion.entries()) {
-        if (estados[i] !== 'cerrado') {
-          const causa =
-            estados[i] === 'termino'
-              ? 'ya termino'
-              : 'no se pudo comprobar que fuera el mismo o no se dejo cerrar; puede seguir vivo';
-          log(`procesos: ${turno} no cerre PID ${proceso.pid} (${proceso.nombre}): ${causa}`);
+        const noCerre = `no cerre PID ${proceso.pid} (${proceso.nombre})`;
+        if (estados[i] === 'termino') {
+          log(`procesos: ${turno} ${noCerre}: ya termino`);
+          continue;
+        }
+        if (estados[i] === 'vivo') {
+          avisar(`${noCerre}: no se pudo comprobar que fuera el mismo o no se dejo cerrar; puede seguir vivo`);
           continue;
         }
         const registro = {
