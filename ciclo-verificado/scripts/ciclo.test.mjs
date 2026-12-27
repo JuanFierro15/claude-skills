@@ -7145,6 +7145,47 @@ describe('Procesos que quedan vivos', () => {
     assert.deepEqual(res.resultado.procesosCerrados, []);
   });
 
+  test('#123: si un turno se queda sin la lista de procesos, lo dice en el log y en resultado.json, con el motivo', (t) => {
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const turno = path.join(env.raiz, 'turno.txt');
+    const observador = path.join(env.raiz, 'observador-por-turno.mjs');
+    fs.writeFileSync(
+      observador,
+      [
+        "import fs from 'node:fs';",
+        `const turno = ${JSON.stringify(turno)};`,
+        "const n = fs.existsSync(turno) ? Number(fs.readFileSync(turno, 'utf8')) : 0;",
+        'fs.writeFileSync(turno, String(n + 1));',
+        'const responder = () => {',
+        '  if (!fs.existsSync(process.argv[2])) return;',
+        // El primero no responde nunca, como un PowerShell atascado.
+        "  if (n === 1) console.log('FINAL esto no es json');",
+        "  if (n === 2) console.log('FINAL []');",
+        '  if (n > 0) process.exit(0);',
+        '};',
+        'setInterval(responder, 20);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: observador });
+    assert.equal(res.resultado.estado, 'APROBADO', res.stderr);
+    assert.deepEqual(res.resultado.procesosCerrados, []);
+    const avisos = [
+      ['r0-implementador', 'el observador no respondio'],
+      ['r0-verificador', 'la lista final de procesos no se entiende'],
+    ].map(([cual, motivo]) => [
+      cual,
+      `no se pudo obtener la lista de procesos (${motivo}); no cerre ninguno y pueden seguir vivos`,
+    ]);
+    assert.deepEqual(res.resultado.avisosProcesos, avisos.map(([cual, texto]) => `${cual}: ${texto}`));
+    const lineas = res.stderr.split(/\r?\n/).filter((l) => l.includes('no se pudo obtener la lista'));
+    assert.deepEqual(
+      lineas.map((l) => l.replace(/^\[ciclo [^\]]*\] /, '')),
+      avisos.map(([cual, texto]) => `procesos: ${cual} ${texto}`),
+    );
+  });
+
   test('#123: si no se sabe que procesos son huerfanos, avisa una vez por turno en el log y en resultado.json', (t) => {
     const correr = (cambiar) => {
       const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });

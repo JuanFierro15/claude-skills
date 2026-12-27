@@ -746,23 +746,23 @@ export async function main() {
         await observador?.detener?.();
         return;
       }
+      const avisar = (texto) => {
+        estadoCiclo.avisosProcesos.push(`${turno}: ${texto}`);
+        log(`procesos: ${turno} ${texto}`);
+      };
       let finales = null;
-      let motivo = observador?.motivo?.() ?? '';
+      let motivo = '';
       try {
         finales = observador ? await observador.finalizar() : null;
       } catch (err) {
         motivo = err instanceof Error ? err.message : String(err);
       }
       if (!Array.isArray(finales)) {
-        const detalle = motivo || 'no se pudo leer la lista de procesos';
-        log(`${turno}: no se pudo obtener la lista de procesos (${detalle}); sigo sin cerrar procesos`);
+        const detalle = motivo || observador?.motivo?.() || 'no se pudo leer la lista de procesos';
+        avisar(`no se pudo obtener la lista de procesos (${detalle}); no cerre ninguno y pueden seguir vivos`);
         return;
       }
 
-      const avisar = (texto) => {
-        estadoCiclo.avisosProcesos.push(`${turno}: ${texto}`);
-        log(`procesos: ${turno} ${texto}`);
-      };
       if (finales.some((proceso) => proceso.sinRecolector)) {
         avisar('no se pudo averiguar que procesos quedaron huerfanos; pueden seguir vivos');
       }

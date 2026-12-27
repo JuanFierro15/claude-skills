@@ -1267,8 +1267,9 @@ prueba final y los ids de conversación:
   vio vivo cuando nació (o está en la foto final); con un PID reutilizado la
   cadena se corta y el proceso ajeno no se cierra.
 - `avisosProcesos`: solo si hay algo que avisar. Una línea por aviso, con el
-  turno delante: no se supo qué procesos eran huérfanos (Linux), o un proceso
-  elegido no se pudo comprobar o cerrar y puede seguir vivo.
+  turno delante: no se pudo obtener la lista de procesos y no se cerró ninguno,
+  no se supo cuáles eran huérfanos (Linux), o uno elegido no se pudo comprobar
+  o cerrar y puede seguir vivo.
 - `salidasMovidas`: los logs nuevos del verificador que el script movió de
   `salidas/` de la raíz a la carpeta del bloque, uno por archivo con
   `turno` (por ejemplo `r0-verificador`), `desde` (la ruta relativa, como
