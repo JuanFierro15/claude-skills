@@ -335,7 +335,9 @@ describe('Observador de Unix: el campo huerfano', () => {
     assert.deepEqual((await fotoFinal(t, entorno)).map((p) => p.huerfano), [true, false]);
   });
 
-  // `seSabe`: si es quien lanzo al observador, es lo esperado y no se avisa.
+  // `seSabe`: si es quien lanzo al observador, es lo esperado y no se avisa. El observador
+  // cree que corre en Linux, porque en macOS no se avisa nunca.
+  const enLinux = "data:text/javascript,Object.defineProperty(process, 'platform', { value: 'linux' })";
   for (const [nombre, config, seSabe] of [
     ['no viene', {}, false],
     ['es null', { recolector: null }, false],
@@ -347,7 +349,7 @@ describe('Observador de Unix: el campo huerfano', () => {
       const padres = [0, 1, PID_REAL];
       for (const i of padres.keys()) entorno.environ(9_100_001 + i, `${MARCA}=1\0`);
       entorno.salidaPs(padres.map((ppid, i) => `${9_100_001 + i} ${ppid} 5 node node a.js`));
-      const observador = lanzarObservador(t, entorno);
+      const observador = lanzarObservador(t, entorno, { previos: ['--import', enLinux] });
       await observador.esperarPasada();
       const final = await observador.terminar();
       assert.deepEqual(final.map((p) => p.huerfano), [false, false, false]);
@@ -358,7 +360,7 @@ describe('Observador de Unix: el campo huerfano', () => {
 
   // Sin la variable de prueba, con `ps`, `getconf`, `sh` y /proc redirigidos por una precarga.
   // Con `darwin`, el observador cree que corre en macOS: ahi no se avisa.
-  for (const [nombre, sh, esperado, sinAviso, plataforma = process.platform] of [
+  for (const [nombre, sh, esperado, sinAviso, plataforma = 'linux'] of [
     ['escribe el PID', '1\n', true, true],
     ['no escribe nada', '', false, false],
     ['no escribe nada, en macOS', '', false, true, 'darwin'],
