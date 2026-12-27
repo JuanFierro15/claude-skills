@@ -141,16 +141,16 @@ Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
 **Cuándo un PR delicado no necesita a Carbon** (decisión de Juan). Basta Neon, y no
 cuenta como que falte un revisor, si:
 
-- **solo cambia pruebas:** ningún archivo que use el producto, el CI o una herramienta,
-  tampoco una guía;
+- **solo cambia pruebas:** ningún archivo del producto, de la configuración del CI o de
+  una herramienta, tampoco una guía;
 - **es gemelo** de un PR que revisa Carbon: el mismo cambio llevado a otro repositorio. El
   encargo de Neon trae la diferencia entre los dos. Lo que Carbon encuentre en el original
   se corrige en ambos, y el gemelo no se fusiona hasta que el original esté aprobado. Si
   suma algo propio que sea delicado, no es gemelo;
 - **es una re-revisión:** Carbon ya revisó el PR una vez y se corrigió lo que pidió. Neon
-  recibe su informe y comprueba cada punto. Carbon vuelve solo si lo que cambió desde el
-  último commit que revisó cambia el diseño, toca quién puede ver, cambiar o borrar datos,
-  o agrega más de unas 100 líneas sin contar las pruebas.
+  recibe su informe y comprueba cada punto. Carbon vuelve solo si, desde el último commit
+  que revisó, cambió el diseño, cambió qué datos se ven, se modifican o se borran, o quién
+  puede hacerlo, o se agregaron más de unas 100 líneas sin contar las pruebas.
 
 En la duda, revisa Carbon. El encargo dice cuál de los tres casos es.
 
@@ -341,8 +341,9 @@ REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mj
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
   quedó. Si los revisores de la ronda anterior todavía pueden, revisan ellos, menos
   Carbon, que vuelve solo en los casos de la sección 1, y se suma el que falte si el
-  PR pasó a nivel alto o se volvió delicado. Un revisor nuevo recibe los puntos de la
-  ronda anterior y, si es de Claude, el resultado de las pruebas.
+  PR pasó a nivel alto, se volvió delicado o dejó de ser uno de los tres casos sin Carbon.
+  Un revisor nuevo recibe los puntos de la ronda anterior y, si es de Claude, el resultado
+  de las pruebas.
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
   bloqueante con casos nuevos, no se parcha más. Opus busca un diseño que lo
   cierre por construcción (una propiedad que se pueda comprobar, no una lista
@@ -412,7 +413,7 @@ aprobar igual.
 ## 6. Cuándo se fusiona
 
 Solo con `APROBADO`, sin bloqueantes y con la suite completa en verde sobre el
-último commit. Opus arregla los detalles baratos, evalúa los casos raros
+último commit. Un gemelo espera además a que el original esté aprobado (sección 1). Opus arregla los detalles baratos, evalúa los casos raros
 (sección 1), hace push, espera ese verde y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
 comando), según quién revisó:
 
