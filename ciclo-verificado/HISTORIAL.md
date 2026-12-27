@@ -457,10 +457,10 @@ reglas de delegación y de cuotas está en
   (`plantilla-sitios` #60 y #62) no vio, en ninguna vuelta, el bloqueante de Carbon.
   Por eso Carbon se queda con lo que borra datos o cierra procesos. A favor: halló fallas
   ciertas que nadie había visto, como que repetir una migración dejaba la base sin su
-  candado de borrado. De los hallazgos que se comprobaron, uno era falso y otro ya era
-  un límite escrito. Ya en uso, en la tercera ronda de un PR, dos de sus tres
-  bloqueantes eran falsos. Gasta de 1 a 9 M de tokens por revisión (0,5 % del cupo en
-  promedio) y tarda de 3 a 23 minutos.
+  candado de borrado. Los hallazgos nuevos que se comprobaron eran ciertos, aunque
+  uno ya era un límite escrito. Ya en uso, en la tercera ronda de un PR, dos de sus tres
+  bloqueantes eran falsos. En la prueba gastó de 1 a 9 M de tokens por revisión (0,5 % del
+  cupo en promedio) y tardó de 10 a 23 minutos; un encargo acotado tarda menos.
 
 ## Poda del 10-12-2026
 
