@@ -461,6 +461,19 @@ reglas de delegación y de cuotas está en
   uno ya era un límite escrito. Ya en uso, en la tercera ronda de un PR, dos de sus tres
   bloqueantes eran falsos. En la prueba gastó de 1 a 9 M de tokens por revisión (0,5 % del
   cupo en promedio) y tardó de 10 a 23 minutos; un encargo acotado tarda menos.
+- **Un caso raro no frena un PR en ningún nivel** (decisión de Juan, 27-12-2026). En
+  nivel alto bloqueaba todo lo que se reprodujera. El #132, que cambia los avisos del
+  tablero, llegó así a cinco rondas, y lo que señalaron las dos últimas ya no cambió el
+  código: comandos con varias creaciones de rama en los que una falla. El guion de
+  `claude-config` #51 también llevó cinco, y las últimas solo arreglaron avisos ante
+  órdenes mal puestas. Ahora bloquea lo
+  que falla en el uso normal o hace un daño grave, y cada bloqueante dice cuál de las dos.
+  La regla vale también para el verificador del ciclo, para no tener dos definiciones.
+  Costo: puede quedar un error que casi nadie verá. Si uno molesta de verdad, se anota en
+  `escapes-del-ciclo.md` y se revisa la lista.
+- **Carbon solo en lo delicado** (decisión de Juan, 27-12-2026, horas después de la
+  anterior sobre DeepSeek): si en un PR de nivel alto que no es delicado DeepSeek no puede
+  revisar, revisa Neon solo y se fusiona. Antes entraba Carbon, y su cuota no alcanza.
 
 ## Poda del 10-12-2026
 
