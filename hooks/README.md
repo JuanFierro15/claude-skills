@@ -405,9 +405,10 @@ desde donde se lance, si algún tablero tiene `personas`.
   rama: la orden no corre (`false && git switch -c ...`, `cd a || git switch -c
   ...`) o git la rechaza (un nombre inválido, un punto de partida que no existe).
 - Puede equivocarse de carpeta si el mismo comando la borra, la mueve o cambia
-  `HOME`, si usas `CDPATH`, si el `cd` falla por su redirección o con `trap ...
-  DEBUG`. Y de número, si la variable del nombre cambia dentro de `(( ))`. En esos
-  casos puede frenar por una issue que no es, o dejar pasar sin avisar.
+  `HOME`, si usas `CDPATH` o un `~` entre comillas, si el `cd` falla por su
+  redirección o con `trap ... DEBUG`. Y de número, si la variable del nombre cambia
+  dentro de `(( ))`. En esos casos puede frenar por una issue que no es, o dejar
+  pasar sin avisar.
 - No ve la rama, ni avisa, si la orden va detrás de `nice`, `stdbuf`, `xargs`,
   `find -exec`, `coproc`, `time -p`, `exec -a` o de `env` o `timeout` con
   opciones; dentro de `trap '...' EXIT` o de un `$( )` que está en un heredoc, en

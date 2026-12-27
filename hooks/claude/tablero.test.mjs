@@ -174,6 +174,28 @@ test('una rama que ya existía no toma la issue', () => {
   assert.deepEqual(estado().issues[39], issue(39));
 });
 
+test('una rama creada en el mismo segundo que el comando no es nueva', () => {
+  const repo = repoNuevo(), c = 'git switch -c fix/39-x';
+  git(repo, 'branch', 'fix/39-x');
+  // Un poco después, para que no dependa de en qué momento del segundo corre la prueba.
+  const historial = join(repo, '.git', 'logs', 'refs', 'heads', 'fix', '39-x');
+  writeFileSync(historial, readFileSync(historial, 'utf8').replace(/> \d+ /, `> ${Math.floor(Date.now() / 1000) + 60} `));
+  antes(c, repo);
+  assert.equal(despues(c, repo), null);
+  assert.deepEqual(estado().issues[39], issue(39));
+});
+
+test('si git poda el historial de una rama vieja mientras corre el comando, no es nueva', () => {
+  const repo = repoNuevo(), c = 'git switch -C fix/39-x main';
+  ramaVieja(repo, 'fix/39-x');
+  const historial = join(repo, '.git', 'logs', 'refs', 'heads', 'fix', '39-x'), linea = readFileSync(historial, 'utf8');
+  writeFileSync(historial, linea.replace(/> \d+ /, '> 1700000000 ') + linea);
+  antes(c, repo);
+  writeFileSync(historial, linea);
+  assert.equal(despues(c, repo), null);
+  assert.deepEqual(estado().issues[39], issue(39));
+});
+
 test('una rama que ya existía no frena, aunque la issue la tenga otra persona', () => {
   const repo = repoNuevo();
   ramaVieja(repo, 'fix/39-x');

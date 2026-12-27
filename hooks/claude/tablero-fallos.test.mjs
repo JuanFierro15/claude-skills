@@ -79,6 +79,16 @@ test('quién tiene la issue', () => {
   assert.equal(de([], ['en proceso'], [['ana', 'en proceso']]), 'ana');
 });
 
+test('una nota dañada no se calla: avisa y la borra', () => {
+  mkdirSync(NOTAS, { recursive: true });
+  writeFileSync(join(NOTAS, 'toolu_1.json'), '{"inicio":');
+  const input = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', cwd: repoNuevo(), tool_input: { command: 'git switch -c fix/39-x' } });
+  const r = spawnSync(process.execPath, [MODULO], { input, encoding: 'utf8', env: ENV, windowsHide: true });
+  assert.equal(r.status, 0);
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /^Tablero: el gancho falló \(.*JSON.*\)\. .*revisa a mano/);
+  assert.deepEqual(notas(), []);
+});
+
 test('como proceso: lee stdin, sale con 0 y escribe una sola línea', () => {
   const lanzar = (input, args = [], env = ENV) => spawnSync(process.execPath, [MODULO, ...args], { input, encoding: 'utf8', env, windowsHide: true });
   for (const input of ['', 'no es json', 'null', '{}', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } })]) {

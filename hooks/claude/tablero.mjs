@@ -66,7 +66,8 @@ export function validarConfig(datos) {
     if (!m) throw new Error('«url» debe ser https://github.com/users/<dueño>/projects/<n>, o con orgs');
     if (!Array.isArray(t.repos) || !t.repos.every((r) => REPO.test(r))) throw new Error('«repos» debe ser una lista de <dueño>/<repo>');
     if (t.personas !== undefined && !sonTextos(t.personas)) throw new Error('«personas» debe ser { "<usuario de GitHub>": "<nombre en «Revisa»>" }');
-    for (const clave of ['campoRevisa', 'campoEstadoRevision']) if (t[clave] !== undefined && !esTexto(t[clave])) throw new Error(`«${clave}» debe ser un texto no vacío`);
+    if (t.columnas !== undefined && !sonTextos(t.columnas)) throw new Error('«columnas» debe ser { "<paso>": "<columna del tablero>" }');
+    for (const clave of ['campo', 'campoRevisa', 'campoEstadoRevision']) if (t[clave] !== undefined && !esTexto(t[clave])) throw new Error(`«${clave}» debe ser un texto no vacío`);
     if (t.estadosRevision !== undefined && !sonTextos(t.estadosRevision)) throw new Error('«estadosRevision» debe ser { "<estado>": "<opción de «Estado revisión»>" }');
     return {
       dueno: m[1], numero: Number(m[2]), repos: t.repos, campo: t.campo ?? 'Status', columnas: { ...COLUMNAS, ...t.columnas },
@@ -74,6 +75,7 @@ export function validarConfig(datos) {
       estadosRevision: { ...ESTADOS_REVISION, ...t.estadosRevision }, personas: t.personas,
     };
   });
+  if (datos.etiqueta !== undefined && !esTexto(datos.etiqueta)) throw new Error('«etiqueta» debe ser un texto no vacío');
   return { etiqueta: datos.etiqueta ?? 'en proceso', tableros };
 }
 const igual = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -537,7 +539,8 @@ function guardarNota(env, id, nota) {
 function sacarNota(env, id) {
   const ruta = rutaNota(env, id);
   if (!ruta || !existsSync(ruta)) return null;
-  try { return JSON.parse(readFileSync(ruta, 'utf8')); } catch { return null; } finally { rmSync(ruta, { force: true }); }
+  // Si está dañada, falla: se avisa que el gancho no terminó.
+  try { return JSON.parse(readFileSync(ruta, 'utf8')); } finally { rmSync(ruta, { force: true }); }
 }
 
 const FORMAS_DATO = 'Va así: REVISA_PR=<dueño>/<repo>#<n> agy -p ... (varios PR, separados por comas), o REVISA_PR=ninguno si no es la revisión de un PR. Se escribe tal cual, sin variables, pegado a la orden que lanza al revisor (dentro de la función, si va en una).';
@@ -599,7 +602,7 @@ function antesDeRamas(acciones, config, medio) {
     const previa = enCarpeta.has(a.carpeta) ? enCarpeta.get(a.carpeta) : ramaActual(a.carpeta);
     if (a.actual) enCarpeta.set(a.carpeta, a.rama);
     const existia = a.rama !== null && existeRama(a.carpeta, a.rama);
-    utiles.push({ ...a, antes: previa, existia });
+    utiles.push({ ...a, antes: previa, existia, nacio: existia ? inicioDe(a.carpeta, a.rama) : null });
     // Una que ya existía no empieza la issue. Si el comando la borra y la crea otra vez,
     // se mira después.
     if (!existia && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
@@ -631,10 +634,15 @@ function enlaces(texto, ruta) {
 }
 
 // Una rama que ya existía se pudo borrar y crear otra vez en el mismo comando: su
-// historial (reflog) empieza entonces después de la nota.
-function esNueva(carpeta, rama, inicio) {
+// historial (reflog) empieza entonces después de la nota. La hora va en segundos: una
+// creada justo antes del comando tiene la misma, y se distingue porque no cambió.
+function esNueva({ carpeta, rama, nacio }, inicio) {
+  const ahora = inicioDe(carpeta, rama);
+  return ahora !== nacio && ahora >= Math.floor(inicio / 1000);
+}
+function inicioDe(carpeta, rama) {
   const primera = /@\{(\d+)\}$/.exec(gitEn(carpeta, 'log', '-g', '--format=%gd', '--date=unix', `refs/heads/${rama}`, '--') ?? '');
-  return primera !== null && Number(primera[1]) >= Math.floor(inicio / 1000);
+  return primera && Number(primera[1]);
 }
 
 function despuesDeRamas(acciones, inicio, config, consultar) {
@@ -647,7 +655,7 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
     }
     const repo = repoEn(carpeta), rama = a.rama ?? (a.actual ? ramaActual(carpeta) : null);
     if (!repo || !rama || (a.rama === null && rama === a.antes) || !existeRama(carpeta, rama)) continue;
-    if (a.existia && !esNueva(carpeta, rama, inicio)) continue;
+    if (a.existia && !esNueva(a, inicio)) continue;
     const numeros = issuesDeRama(rama);
     if (!tableroDe(config, repo)) {
       if (numeros.length && duenoConocido(config, repo)) lineas.push(`${repo} no está en tablero.json: no se tocó ${lista(numeros)}. Si va en el tablero, agrégalo ahí.`);
@@ -861,7 +869,7 @@ if (esPrincipal()) {
     let entrada = null, respuesta = '';
     try { entrada = JSON.parse(readFileSync(0, 'utf8')); } catch { /* la entrada no sirve */ }
     try { respuesta = procesar(entrada); } catch (error) {
-      respuesta = JSON.stringify({ hookSpecificOutput: { hookEventName: entrada?.hook_event_name, additionalContext: `Tablero: el gancho falló y no actualizó nada (${enUnaLinea(error.message)}).` } });
+      respuesta = JSON.stringify({ hookSpecificOutput: { hookEventName: entrada?.hook_event_name, additionalContext: `Tablero: el gancho falló (${enUnaLinea(error.message)}). Si el comando creó una rama, una issue o un PR, revisa a mano su etiqueta, su asignación y su tarjeta.` } });
     }
     if (respuesta) process.stdout.write(`${respuesta}\n`);
   }
