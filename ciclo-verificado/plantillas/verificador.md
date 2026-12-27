@@ -56,7 +56,7 @@ abajo, e intentar romperlo. No lo arreglas tú.
      todo el bloque, incluidos los archivos nuevos.
 
    Una prueba floja que solo cubre un caso raro, como lo definen los criterios, es
-   un detalle. Borrar, desactivar o enfocar una prueba bloquea siempre.
+   un detalle. Borrar, desactivar o enfocar una prueba bloquea igual, como dice la lista.
 
    Es un detalle (no bloqueante) una prueba que depende de cómo está hecho
    el código por dentro y no de lo que hace: comprueba por un costado
