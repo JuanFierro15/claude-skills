@@ -471,7 +471,8 @@ function estaQuieto(proceso) {
  *
  * Con `inicioRaiz` (el `inicio` de una lista anterior) la raiz tambien tiene que
  * comprobarse: si es otro proceso, o si no hubo ninguna lista, no se cierra.
- * Devuelve los que cerro, cada uno con su `pid` e `inicio`.
+ * Devuelve los que cerro, cada uno con su `pid` e `inicio`; un zombi ya habia
+ * terminado y no cuenta.
  */
 export function matarArbolUnix(raizPid, sistema = {}, inicioRaiz = undefined) {
   const { listar, senal, ahora, pausa, pidPropio } = { ...SISTEMA_UNIX, ...sistema };
@@ -509,6 +510,7 @@ export function matarArbolUnix(raizPid, sistema = {}, inicioRaiz = undefined) {
         congelado.inicio ??= actual?.inicio;
         if (actual && actual.inicio === congelado.inicio) {
           congelado.comprobado = true;
+          congelado.zombi = actual.estado.startsWith('Z');
           if (!estaQuieto(actual)) quieto = false;
           continue;
         }
@@ -540,9 +542,9 @@ export function matarArbolUnix(raizPid, sistema = {}, inicioRaiz = undefined) {
   // esta la raiz y se cierra sin comprobar, salvo que se esperara un `inicio`.
   const sinComprobar = [];
   const cerrados = [];
-  for (const [pid, { inicio, comprobado }] of [...congelados].reverse()) {
+  for (const [pid, { inicio, comprobado, zombi }] of [...congelados].reverse()) {
     if (!comprobado && inicio !== undefined) sinComprobar.push(pid);
-    else if (enviar(pid, 'SIGKILL') === undefined) cerrados.push({ pid, inicio });
+    else if (enviar(pid, 'SIGKILL') === undefined && !zombi) cerrados.push({ pid, inicio });
   }
   for (const pid of sinComprobar) enviar(pid, 'SIGCONT');
   return cerrados;
@@ -566,34 +568,24 @@ export function matarArbolProceso(child) {
 // Recibe por stdin una linea "<pid> <inicioMs>" por proceso y contesta cada una con
 // `cerrado` o `termino` delante; sin respuesta, no se sabe o sigue vivo. Primero abre
 // y comprueba todos: mientras un proceso esta abierto, Windows no le da su PID a otro.
-// Sin permiso, Handle devuelve $null sin lanzar, y StartTime abriria otro.
+// Sin permiso, Handle devuelve $null sin lanzar, y StartTime abriria otro. `catch {}`
+// deja al proceso sin respuesta.
 const SCRIPT_CERRAR_ELEGIDOS = [
   '$abiertos = @()',
-  '$dudosos = @()',
   "foreach ($linea in ([Console]::In.ReadToEnd() -split '\\n')) {",
-  '  $linea = $linea.Trim()',
-  '  if (-not $linea) { continue }',
   "  $partes = $linea -split ' '",
-  '  try { $p = [Diagnostics.Process]::GetProcessById([int]$partes[0]) }',
-  '  catch [ArgumentException] { [Console]::Out.WriteLine("termino $linea"); continue }',
-  '  catch { continue }',
   '  try {',
+  '    $p = [Diagnostics.Process]::GetProcessById([int]$partes[0])',
   '    $abierto = $p.Handle',
-  '    if ($null -eq $abierto -or $null -eq $p.StartTime) { $dudosos += $linea; continue }',
+  '    if ($null -eq $abierto) { continue }',
   '    $inicio = ([datetimeoffset]$p.StartTime).ToUnixTimeMilliseconds()',
-  '    if ([string]$inicio -ceq $partes[1] -and -not $p.HasExited) { $abiertos += [pscustomobject]@{ p = $p; linea = $linea } }',
+  '    if ([string]$inicio -ceq $partes[1]) { $abiertos += [pscustomobject]@{ p = $p; linea = $linea } }',
   '    else { [Console]::Out.WriteLine("termino $linea") }',
-  '  } catch {}',
+  '  } catch [ArgumentException] { [Console]::Out.WriteLine("termino $linea") } catch {}',
   '}',
   'foreach ($a in $abiertos) {',
   '  if (-not $a.p.HasExited) { taskkill.exe /PID $a.p.Id /T /F 2>&1 | Out-Null }',
   '  if ($a.p.WaitForExit(2000)) { [Console]::Out.WriteLine("cerrado $($a.linea)") }',
-  '}',
-  '# El que no se dejo abrir pudo terminar mientras tanto.',
-  'foreach ($linea in $dudosos) {',
-  "  try { $null = [Diagnostics.Process]::GetProcessById([int]($linea -split ' ')[0]) }",
-  '  catch [ArgumentException] { [Console]::Out.WriteLine("termino $linea") }',
-  '  catch {}',
   '}',
 ].join('\n');
 
@@ -603,7 +595,7 @@ const limiteCerrarElegidosMs = (cuantos) => 30000 + 3000 * cuantos;
 function cerrarElegidosWindows(elegidos, ejecutar) {
   const linea = ({ pid, inicioMs }) => `${pid} ${inicioMs}`;
   const res = ejecutar('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SCRIPT_CERRAR_ELEGIDOS], {
-    input: elegidos.map((proceso) => `${linea(proceso)}\n`).join(''),
+    input: elegidos.map(linea).join('\n'),
     encoding: 'utf8',
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'],

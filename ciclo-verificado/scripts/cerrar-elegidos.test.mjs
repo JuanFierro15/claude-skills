@@ -1,7 +1,7 @@
 // Pruebas del cierre de los elegidos al terminar un turno (issue 120): cada uno se
 // cierra solo si el que tiene ahora su PID es el mismo proceso de la foto.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -138,6 +138,32 @@ describe('cerrarElegidos en Windows si PowerShell falla', { skip: !EN_WINDOWS },
   test('uno que no se deja abrir queda como vivo', () => {
     // El PID 4 es el sistema: no se abre ni con permisos de administrador.
     assert.deepEqual(cerrarElegidos([{ pid: 4, inicioMs: 1 }]), ['vivo']);
+    // Un PID que PowerShell no puede leer.
+    assert.deepEqual(cerrarElegidos([{ pid: 3_000_000_000, inicioMs: 1 }]), ['vivo']);
+  });
+
+  test('uno que no se deja abrir pero si da su hora de inicio tambien queda como vivo', (t) => {
+    const buscar = `foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+      if ($null -eq $p.Handle -and $null -ne $p.StartTime) { $p.Id }
+    }`;
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', buscar], { encoding: 'utf8', windowsHide: true });
+    const pids = res.stdout.split(/\s+/).filter(Boolean).map(Number);
+    if (pids.length === 0) return t.skip('en este equipo no hay ninguno');
+    // Con una hora que no es la suya: aunque fallara la comprobacion, no se cierra.
+    const estados = cerrarElegidos(pids.map((pid) => ({ pid, inicioMs: 1 })));
+    assert.deepEqual(estados, pids.map(() => 'vivo'));
+  });
+
+  test('si taskkill no lo cierra, queda como vivo', async (t) => {
+    const hijo = lanzar(t);
+    const elegidos = await foto(hijo.pid);
+    const sinPath = Object.fromEntries(Object.entries(process.env).filter(([clave]) => !/^path$/i.test(clave)));
+    const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const ejecutar = (_cmd, args, opciones) =>
+      spawnSync(powershell, args, { ...opciones, env: { ...sinPath, PATH: os.tmpdir() } });
+    assert.deepEqual(cerrarElegidos(elegidos, { ejecutar }), ['vivo']);
+    assert.equal(vivo(hijo.pid), true);
+    assert.deepEqual(cerrarElegidos(elegidos), ['cerrado']);
   });
 });
 
@@ -166,6 +192,7 @@ describe('cerrarElegidos en Unix con un sistema simulado', () => {
         if (!proceso) throw Object.assign(new Error('no existe'), { code: 'ESRCH' });
         if (rechaza.includes(pid)) throw Object.assign(new Error('sin permiso'), { code: 'EPERM' });
         senales.push([pid, nombre]);
+        if (proceso.estado === 'Z') return;
         if (nombre === 'SIGSTOP') proceso.estado = 'T';
         if (nombre === 'SIGCONT') proceso.estado = 'S';
         if (nombre === 'SIGKILL') vivos.delete(pid);
@@ -238,6 +265,16 @@ describe('cerrarElegidos en Unix con un sistema simulado', () => {
     const e = equipo([{ pid: 100, estado: 'Z' }, { pid: 101 }, { pid: 102 }], { rechaza: [101] });
     assert.deepEqual(e.cerrar([elegido(100), elegido(101), elegido(102)]), ['termino', 'vivo', 'cerrado']);
     assert.deepEqual([...e.vivos.keys()], [100, 101]);
+  });
+
+  test('un zombi que cuelga de otro elegido tampoco sale cerrado, en cualquier orden', () => {
+    for (const alReves of [false, true]) {
+      const e = equipo([{ pid: 100 }, { pid: 101, ppid: 100, estado: 'Z' }]);
+      // Una senal a un zombi no falla y no cambia nada.
+      const elegidos = [elegido(100), elegido(101)];
+      const estados = e.cerrar(alReves ? elegidos.toReversed() : elegidos);
+      assert.deepEqual(alReves ? estados.toReversed() : estados, ['cerrado', 'termino'], `al reves: ${alReves}`);
+    }
   });
 
   test('el que cae con el arbol de otro sale cerrado; con otros ticks, no', () => {
