@@ -7187,9 +7187,9 @@ describe('Procesos que quedan vivos', () => {
     const turnos = ['r0-implementador', 'r0-verificador', 'r0-prueba'];
     assert.equal(res.resultado.avisosProcesos.length, 3, res.stderr);
     for (const [i, turno] of turnos.entries()) {
-      const texto = new RegExp(`${turno}:? no cerre PID ${pid} \\(.*puede seguir vivo$`, 'm');
-      assert.match(res.resultado.avisosProcesos[i], texto);
-      assert.match(res.stderr.replaceAll('\r\n', '\n'), texto);
+      const texto = `no cerre PID ${pid} \\(.*puede seguir vivo`;
+      assert.match(res.resultado.avisosProcesos[i], new RegExp(`^${turno}: ${texto}$`));
+      assert.match(res.stderr, new RegExp(`procesos: ${turno} ${texto}`));
     }
     assert.equal(procesoSigueVivo(pid), true);
   });

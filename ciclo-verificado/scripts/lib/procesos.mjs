@@ -863,7 +863,8 @@ function lista(esFinal) {
       inicioMs,
       vistoMs,
       ...(esFinal ? { huerfano: ppid === recolector && tieneMarca(m[1]), inicioExacto: reloj !== null, ticks } : {}),
-      ...(esFinal && recolector === undefined ? { sinRecolector: true } : {}),
+      // En macOS, sin /proc, no se sabe nunca: es un limite escrito, no algo que avisar.
+      ...(esFinal && recolector === undefined && process.platform !== 'darwin' ? { sinRecolector: true } : {}),
     });
   }
   return procesos;

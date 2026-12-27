@@ -850,7 +850,8 @@ demás motores no cambian.
      regla. La foto final lo dice (`sinRecolector`) y queda un aviso por turno
      en el log y en `avisosProcesos` (issue #123). Si quien los recoge es el
      propio ciclo, por ejemplo como PID 1 de un contenedor, tampoco se cierran,
-     pero es lo esperado y no se avisa.
+     pero es lo esperado y no se avisa. En macOS, sin `/proc`, esa regla nunca
+     cierra nada, y tampoco se avisa.
 
    Límites de la hora: en macOS, sin `/proc`, sigue `etimes`, así que un PID
    reutilizado dentro del mismo segundo todavía puede enlazar un proceso

@@ -357,9 +357,11 @@ describe('Observador de Unix: el campo huerfano', () => {
   }
 
   // Sin la variable de prueba, con `ps`, `getconf`, `sh` y /proc redirigidos por una precarga.
-  for (const [nombre, sh, esperado, seSabe] of [
+  // Con `darwin`, el observador cree que corre en macOS: ahi no se avisa.
+  for (const [nombre, sh, esperado, sinAviso, plataforma = process.platform] of [
     ['escribe el PID', '1\n', true, true],
     ['no escribe nada', '', false, false],
+    ['no escribe nada, en macOS', '', false, true, 'darwin'],
     ['no escribe un numero', 'abc\n', false, false],
     ['escribe 0', '0\n', false, false],
     ['escribe el PID de quien lanzo al observador', `${PID_REAL}\n`, false, true],
@@ -376,6 +378,7 @@ describe('Observador de Unix: el campo huerfano', () => {
         precarga,
         `const fs = require('node:fs');
         const cp = require('node:child_process');
+        Object.defineProperty(process, 'platform', { value: ${JSON.stringify(plataforma)} });
         const leer = fs.readFileSync;
         fs.readFileSync = (ruta, ...resto) =>
           leer(String(ruta).startsWith('/proc/') ? ${JSON.stringify(entorno.procRaiz)} + ruta.slice(5) : ruta, ...resto);
@@ -392,7 +395,7 @@ describe('Observador de Unix: el campo huerfano', () => {
         previos: ['-r', precarga],
       });
       assert.deepEqual(final.map((p) => p.huerfano), [esperado, false, false]);
-      assert.deepEqual(final.map((p) => p.sinRecolector), Array(3).fill(seSabe ? undefined : true));
+      assert.deepEqual(final.map((p) => p.sinRecolector), Array(3).fill(sinAviso ? undefined : true));
       // Un sh lanza el guion en otro, con su propio PID, y termina.
       const llamadas = fs.readFileSync(registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
       assert.deepEqual(llamadas, [[['-c', 'sh -c "$1" x $$ & exit 0', 'x', GUION_RECOLECTOR], 3000]]);
