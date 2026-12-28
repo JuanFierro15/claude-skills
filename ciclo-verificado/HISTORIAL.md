@@ -322,6 +322,11 @@ reglas de delegación y de cuotas está en
   contaba desde unos 70 ms antes, y en ese hueco cabía un hijo ajeno. No se restó
   un margen a esa hora: la raíz nació después en 72 de 72 lanzamientos, y si
   fallara, quedaría vivo uno propio.
+- **Aviso si no se sabe qué quedó vivo** (27-12-2026, issue #123): en Linux, si
+  no se averiguaba quién recoge a los huérfanos, el ciclo los dejaba vivos sin
+  decirlo. `avisosProcesos` va en `resultado.json` solo si hay algo que avisar.
+  También avisa si falló la lista de procesos del turno y si un elegido pudo quedar
+  vivo, que antes solo iban al log.
 
 ## agy (`referencia/agy.md`)
 
