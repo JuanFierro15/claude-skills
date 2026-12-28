@@ -216,6 +216,7 @@ export async function main() {
     accesosVariable: [],
     turnosSinAuditar: [],
     procesosCerrados: [],
+    avisosProcesos: [],
     cupoNan: null,
     salidasMovidas: [],
     senalesDebilitamiento: [],
@@ -259,6 +260,7 @@ export async function main() {
     accesosVariable: estadoCiclo.accesosVariable,
     turnosSinAuditar: estadoCiclo.turnosSinAuditar,
     procesosCerrados: estadoCiclo.procesosCerrados,
+    ...(estadoCiclo.avisosProcesos.length > 0 ? { avisosProcesos: estadoCiclo.avisosProcesos } : {}),
     cupoNan: estadoCiclo.cupoNan,
     salidasMovidas: estadoCiclo.salidasMovidas,
     senalesDebilitamiento: estadoCiclo.senalesDebilitamiento,
@@ -744,17 +746,25 @@ export async function main() {
         await observador?.detener?.();
         return;
       }
+      const avisar = (texto) => {
+        estadoCiclo.avisosProcesos.push(`${turno}: ${texto}`);
+        log(`procesos: ${turno} ${texto}`);
+      };
       let finales = null;
-      let motivo = observador?.motivo?.() ?? '';
+      let motivo = '';
       try {
         finales = observador ? await observador.finalizar() : null;
       } catch (err) {
         motivo = err instanceof Error ? err.message : String(err);
       }
       if (!Array.isArray(finales)) {
-        const detalle = motivo || 'no se pudo leer la lista de procesos';
-        log(`${turno}: no se pudo obtener la lista de procesos (${detalle}); sigo sin cerrar procesos`);
+        const detalle = motivo || observador?.motivo?.() || 'no se pudo leer la lista de procesos';
+        avisar(`no se pudo obtener la lista de procesos (${detalle}); no cerre ninguno y pueden seguir vivos`);
         return;
+      }
+
+      if (finales.some((proceso) => proceso.sinRecolector)) {
+        avisar('no se pudo averiguar que procesos quedaron huerfanos; pueden seguir vivos');
       }
 
       const seleccion = elegirProcesosACerrar({
@@ -767,12 +777,13 @@ export async function main() {
       });
       const estados = cerrarElegidos(seleccion);
       for (const [i, proceso] of seleccion.entries()) {
-        if (estados[i] !== 'cerrado') {
-          const causa =
-            estados[i] === 'termino'
-              ? 'ya termino'
-              : 'no se pudo comprobar que fuera el mismo o no se dejo cerrar; puede seguir vivo';
-          log(`procesos: ${turno} no cerre PID ${proceso.pid} (${proceso.nombre}): ${causa}`);
+        const noCerre = `no cerre PID ${proceso.pid} (${proceso.nombre})`;
+        if (estados[i] === 'termino') {
+          log(`procesos: ${turno} ${noCerre}: ya termino`);
+          continue;
+        }
+        if (estados[i] === 'vivo') {
+          avisar(`${noCerre}: no se pudo comprobar que fuera el mismo o no se dejo cerrar; puede seguir vivo`);
           continue;
         }
         const registro = {

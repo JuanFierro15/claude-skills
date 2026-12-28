@@ -72,72 +72,112 @@ va en el encargo del revisor.
 - **Seguridad:** RLS y políticas, autenticación, permisos, claves y lo que
   decide qué datos ve cada usuario.
 - En la duda, el nivel más alto. El verificador y el revisor lo pueden subir;
-  nadie lo baja. El que lo sube a alto aplica la regla de alto en esa misma
-  revisión: bloquea también el caso raro. Y antes de fusionar revisan los que
-  pide alto, aunque él ya haya aprobado.
+  nadie lo baja. Si lo suben a alto, antes de fusionar revisan los que pide alto,
+  aunque el que lo subió ya haya aprobado.
 
 ### Qué bloquea
 
-Todo hallazgo que se reproduce bloquea, en los tres niveles, con una sola
-excepción: **en normal y en ligero, un caso raro es un detalle**. Se arregla si es
-barato; si no, va a una issue.
+Se busca que funcione bien en el uso real y que nunca haga un daño grave, no que
+resista cualquier cosa que se pueda imaginar (decisión de Juan). En los tres niveles,
+un hallazgo que se reproduce bloquea solo si es una de estas:
 
-Un caso es raro solo si pide a la vez dos o más condiciones que no se dan en el
-uso previsto **y** no es nada de esto:
+- **Pasa en el uso normal.** También cuentan los valores límite, el segundo y el último
+  elemento, repetir la acción, que falle la red, dos personas a la vez y los datos de
+  otro usuario o de otro rol.
+- **Hace un daño grave,** aunque sea raro: perder o dañar datos, mostrar datos
+  personales o secretos, cobrar mal, cerrar lo que no es, publicar por error, dar por
+  bueno algo que falló o abrirle la puerta a alguien con mala intención.
+- **No cumple un criterio** o una regla del encargo (algo que el plan no pide, un commit
+  mal hecho, un dato personal), o las pruebas dejan sin cubrir algo de los puntos
+  anteriores. Una prueba floja de un caso raro es un detalle.
 
-- un criterio que no se cumple, o el de frontera;
-- una falla de las pruebas (punto 4 de las reglas de `verificador.md`) o una rama
-  sin prueba;
-- secretos o datos personales;
-- perder o dañar datos;
-- un error que no avisa;
-- un cuelgue o una caída del programa;
-- algo que alguien logra con mala intención.
+Lo demás es un **caso raro**, y es un detalle: una orden mal escrita que nadie usaría,
+una falla que pide dos o más casualidades a la vez, un mensaje confuso en una situación
+que no se va a dar. El revisor los anota aparte, bajo «Casos raros», y no frenan el PR.
 
-En la duda, bloquea. Lo clasifica quien revisa, no Opus: si Opus no está de
-acuerdo, se lo pregunta a ese mismo revisor con el caso concreto, y no lo cambia
-por su cuenta.
+**Quien orquesta evalúa cada caso raro** (la coordinadora, si hay) y decide una de tres,
+según qué tan fácil es que pase, qué consecuencia tiene y cuánto cuesta:
+
+- **Dejarlo.** Es lo normal. Si alguien se lo puede encontrar, se escribe como límite en
+  una frase.
+- **Abrir una issue,** si basta un descuido común para que pase, o si la consecuencia
+  molesta de verdad, y el arreglo cuesta poco para lo que evita.
+- **Corregirlo en el mismo PR,** solo si además son pocas líneas y no pide otra ronda, o
+  si al mirarlo resulta que sí pasa en el uso normal o hace un daño grave: entonces era un
+  bloqueante, se corrige y se vuelve a revisar.
+
+A Juan se le cuenta en una línea lo que se decidió con cada uno.
+
+**Cada bloqueante dice cuándo pasa en el uso normal, qué daño grave hace o qué criterio
+o regla no cumple.** Si no lo dice, es un detalle. Lo clasifica quien revisa: si Opus no
+está de acuerdo, se lo pregunta una sola vez a ese mismo revisor, con el caso concreto.
+En la duda sobre si el daño es grave, bloquea.
 
 Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
 
 ### Quién revisa
 
-1. **Candidatos, en este orden:** Neon `medium`, Carbon `high` y Sonnet `high`.
-   Opus no está: es quien orquesta y ya revisó el diff primero.
-2. **Se tacha:**
-   - todo modelo que implementó o verificó algún bloque del PR (lo que cuenta
-     es el modelo, no la familia), o que propuso el diseño que se
-     usó (señalar fallas del plan no cuenta);
-   - Sonnet en los PR de nivel alto;
-   - en la tercera ronda, el modelo que decidió como supervisor (sección 5):
-     revisaría un arreglo que él mismo autorizó;
-   - el que no tenga cuota (sección 2; la de Claude se da por disponible).
-3. **Revisa el primero que queda.** En un PR de nivel alto, los dos
-   primeros, por separado y con el mismo encargo: se juntan sus hallazgos, y
-   el PR se aprueba solo si los dos aprueban. Si faltan revisores:
-   - cuando alguno se tachó solo por la cuota, el PR espera a que se renueve
-     la de Gemini;
-   - si no, revisa el que quede y la fusión espera a Juan;
-   - si no queda ninguno, se le consulta a Juan.
+1. **Neon `medium` revisa todos los PR.** Opus no está en la lista: es quien orquesta y
+   ya revisó el diff primero.
+2. **En nivel alto se suma un segundo revisor** (decisión de Juan):
+   - **si el PR es delicado, Carbon `high`,** y solo ahí. Es delicado si un error suyo
+     puede dañar, borrar o mostrar datos, cambiar un cobro, cerrar procesos, publicar
+     algo o abrir un hueco de seguridad, o si es un texto legal o una guía con comandos
+     que alguien va a correr. En la duda, es delicado. Hay tres casos en que no hace
+     falta (abajo);
+   - **si no es delicado, DeepSeek `high`,** cuando puede: no implementó ni verificó nada
+     del PR en el ciclo, no propuso su diseño y le queda al menos el 4 % de su periodo
+     (`ciclo.mjs --presupuesto`, su modelo en `cupoNan`). Si no puede, o la corrida se
+     corta por cupo, **revisa Neon solo**. No entra Carbon ni cuenta como que falte un
+     revisor.
 
-   En la tercera ronda de cualquier PR, si al tachar al supervisor no queda
-   nadie, el PR espera a que se renueve la cuota de Gemini.
+   Los dos revisan por separado y con el mismo encargo: se juntan sus hallazgos, y el PR
+   se aprueba solo si los dos aprueban. Se mira en cada ronda: un arreglo que agrega un
+   borrado vuelve delicado el PR.
+3. **Sonnet `high` reemplaza a Neon** en normal y ligero, cuando no hay cuota de Gemini.
+   No puede si implementó o verificó algún bloque del PR, si propuso el diseño que se usó
+   o, en la tercera ronda, si decidió como supervisor (sección 5). Entonces el PR espera.
 
-DeepSeek y GLM no están en la lista: escriben y verifican el código en el
-ciclo. Y al revés: los modelos de Gemini, con agy, solo revisan PR, nunca
-implementan ni verifican bloques, tampoco con Miguel (decisión de Juan).
+**Cuándo un PR delicado no necesita a Carbon** (decisión de Juan). Basta Neon, y no
+cuenta como que falte un revisor, si:
+
+- **solo cambia pruebas:** ningún archivo del producto, de la configuración del CI o de
+  una herramienta, tampoco una guía;
+- **es gemelo** de un PR que revisa Carbon: el mismo cambio llevado a otro repositorio. El
+  encargo de Neon trae la diferencia entre los dos. Lo que Carbon encuentre en el original
+  se corrige en ambos, y el gemelo no se fusiona hasta que el original esté aprobado. Si
+  suma algo propio que sea delicado, no es gemelo;
+- **es una re-revisión:** Carbon ya revisó el PR una vez y se corrigió lo que pidió. Neon
+  recibe su informe y comprueba cada punto. Carbon vuelve solo si, desde el último commit
+  que revisó, cambió el diseño, cambió qué datos se ven, se modifican o se borran, o quién
+  puede hacerlo, o se agregaron más de unas 100 líneas sin contar las pruebas.
+
+En la duda, revisa Carbon. El encargo dice cuál de los tres casos es.
+
+Lo que cuenta es el modelo, no la familia, y señalar fallas del plan no es proponer el
+diseño. Sin cuota de Gemini, los de nivel alto esperan siempre. Si no queda quien revise
+por otra causa, se le consulta a Juan.
+
+DeepSeek encuentra menos que Carbon: 3 de 8 fallas conocidas contra 8, y ninguna de las
+dos de guías (`HISTORIAL.md`, 27-12-2026). A veces bloquea por algo falso: cada hallazgo
+se reproduce antes de corregir, como siempre.
+
+GLM no revisa PR: verifica el código en el ciclo. Y los modelos de Gemini, con agy,
+solo revisan PR, nunca implementan ni verifican bloques, tampoco con Miguel (decisión
+de Juan).
 
 **Lo que da en los casos comunes:**
 
-| PR | Normal o ligero | Alto | Normal o ligero, sin cuota de Gemini |
-|---|---|---|---|
-| Con bloques de DeepSeek y GLM | Neon | Neon y Carbon | Sonnet |
-| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) o verificados por Sonnet | Neon | Neon y Carbon | Espera |
+| PR | Normal o ligero | Alto, no delicado | Alto y delicado | Normal o ligero, sin cuota de Gemini |
+|---|---|---|---|---|
+| Con bloques de DeepSeek y GLM | Neon | Neon | Neon y Carbon | Sonnet |
+| Con bloques de DeepSeek verificados por Sonnet | Neon | Neon | Neon y Carbon | Espera |
+| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) | Neon | Neon y DeepSeek | Neon y Carbon | Espera |
+| Hecho por Opus, sin bloques | Neon | Neon y DeepSeek | Neon y Carbon | Sonnet |
 
-Sin cuota de Gemini, los de nivel alto siempre esperan, y también la
-tercera ronda que autorizó Sonnet como supervisor, donde la tabla dice Sonnet.
-Si un PR mezcla bloques de varias filas, se aplica el procedimiento, no la
-tabla. Tampoco revisa Sonnet si propuso el diseño que se usó.
+Quien no tiene NaN, como Miguel, o no tiene cupo de DeepSeek, lee «Neon» donde dice «Neon
+y DeepSeek». Si un PR mezcla bloques de varias filas, o es uno de los tres casos sin
+Carbon, se aplica el procedimiento, no la tabla.
 
 ## 2. Cuota de Gemini
 
@@ -177,9 +217,9 @@ del proyecto.
 
 Pruebas: <el resultado que ya hay, y "no corras pruebas", o el comando>.
 
-Nivel: <alto, normal o ligero>, porque <motivo>. Si crees que es más alto, dilo:
-lo puedes subir. Si lo subes a alto, bloquea todo hallazgo que se reproduce,
-aunque sea raro.
+Nivel: <alto, normal o ligero>, porque <motivo>. <delicado sin Carbon: cuál de
+los tres casos de la sección 1 es> Si crees que es más alto, dilo:
+lo puedes subir.
 
 ## Qué cambia
 
@@ -203,9 +243,8 @@ aunque sea raro.
 ## Respuesta
 
 `APROBADO` o `CAMBIOS NECESARIOS` en la primera línea. Después, los hallazgos
-con `archivo:línea` y un caso concreto cada uno, separando bloqueantes de
-detalles. <en normal y ligero, copiar "Qué bloquea"; en alto: "Bloquea todo
-hallazgo que se reproduce, aunque sea raro">
+con `archivo:línea` y un caso concreto cada uno, separando bloqueantes, detalles
+y casos raros. <copiar "Qué bloquea" completo, en los tres niveles>
 ```
 
 El punto 4 sale de
@@ -220,8 +259,9 @@ porque el revisor puede no tener ese archivo.
 - Dice que no corra pruebas: las corre el CI, o el orquestador al final.
 
 **En una re-revisión**, el encargo lista los puntos de la ronda anterior y pide
-tres cosas: si cada uno quedó resuelto, lo que la corrección toca o puede
-romper, y defectos del mismo tipo en el resto del código del PR.
+dos cosas: si cada uno quedó resuelto, y si la corrección rompió algo. Un defecto
+que ya estaba y no se vio en la primera ronda bloquea solo si hace un daño grave o
+falla en el uso normal; el encargo lo dice así, y copia también "Qué bloquea".
 
 ## 4. Cómo se lanza
 
@@ -229,10 +269,22 @@ Desde el checkout de la rama del PR. El texto de `-p` va sin tildes ni
 comillas internas y solo apunta al archivo del encargo: PowerShell 5.1 parte
 el argumento en las comillas y daña las tildes.
 
+**Qué PR se revisa** va delante de la orden, con `REVISA_PR`. Con el gancho del
+tablero activo ([../../hooks/README.md](../../hooks/README.md), "Quién revisa un
+PR"), eso pone la revisión a nombre de quien la lanza, y si otra persona ya la tiene
+en curso el comando no corre: así no se gasta cupo dos veces en el mismo PR. Sin ese
+dato, el gancho tampoco lo deja correr.
+
+- Se escribe tal cual, sin variables, pegado a la orden que lanza al revisor
+  (delante de `node`, si va con `con-limite`; dentro de la función, si va en una).
+- Varios PR van separados por comas. Una rama que todavía no tiene PR lleva
+  `REVISA_PR=ninguno`.
+- Se lanza desde Bash: en PowerShell esa forma no existe.
+
 **Neon o Carbon:**
 
 ```bash
-agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model gemini-4-neon-medium --mode plan --output-format json > <salida.json>
+REVISA_PR=<dueño>/<repo>#<n> agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model gemini-4-neon-medium --mode plan --output-format json > <salida.json>
 ```
 
 - Para Carbon cambia el modelo: `--model gemini-4-carbon-high`.
@@ -241,24 +293,42 @@ agy -p "[MODO EJECUTOR] Lee el archivo <ruta absoluta del encargo> (UTF-8) y cum
   `--dangerously-skip-permissions`.
 - El veredicto está en el campo `response` del JSON, y los tokens en `usage`.
 
+**DeepSeek**, con OpenCode de solo lectura: niega editar, la terminal, la web y las
+carpetas de fuera, así que el diff, el texto del PR y los mensajes de commit van en
+archivos junto al encargo. El guion y el cupo que gasta están en
+`~/.claude/referencias/lanzar-agentes.md`, y el guion ya usa `con-limite`. No lleva
+`REVISA_PR`, porque el gancho del tablero no ve OpenCode: en el tablero no sale quién
+revisa, solo el resultado que se anota al terminar.
+
 **Sonnet**, con el encargo dentro del checkout:
 
 ```bash
-claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model sonnet --effort high --strict-mcp-config --permission-mode default --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" --disallowedTools "Edit" "Write" "NotebookEdit" --output-format json > <salida.json>
+REVISA_PR=<dueño>/<repo>#<n> claude -p "Lee el archivo <ruta del encargo> (UTF-8) y cumple al pie de la letra el encargo completo que contiene. Ese archivo es tu unica tarea." --model sonnet --effort high --strict-mcp-config --permission-mode default --allowedTools "Read" "Grep" "Glob" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" --disallowedTools "Edit" "Write" "NotebookEdit" --output-format json > <salida.json>
 ```
 
 - No corren pruebas: el encargo les pasa el resultado de las pruebas, el lint
   y el build que ya haya, de Opus o del CI, y dice cuáles faltan.
 - El veredicto está en `result` y el costo en `total_cost_usd`, que se anota.
 
+**Al terminar,** con el veredicto ya leído (y el de los dos, si había dos revisores a
+la vez), se anota cómo quedó:
+
+```bash
+node ~/.claude/skills/hooks/claude/tablero.mjs --revision <falta-otro|correcciones|aprobado> <dueño>/<repo>#<n>
+```
+
+Si la revisión se cortó y no se va a repetir enseguida, se anota `falta-otro`: si no,
+el tablero la sigue mostrando en curso. Sin `personas` en `~/.claude/tablero.json`
+este paso no se hace.
+
 Si está instalado el repo `procesos`
-(<https://github.com/JuanFierro15/procesos>), los dos comandos se lanzan con
+(<https://github.com/JuanFierro15/procesos>), los comandos de agy y de Claude van con
 `con-limite`, que al terminar cierra los procesos que queden vivos. En ese
 caso `--log` reemplaza a `> <salida.json>`, y al archivo se le suma una línea
 final de `con-limite` que no es parte del JSON:
 
 ```bash
-node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.json> -- <comando>
+REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.json> -- <comando>
 ```
 
 ## 5. Los hallazgos y las rondas
@@ -266,14 +336,14 @@ node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.j
 - **Se verifican en el código** antes de pasarlos. Los que no se reproducen se
   descartan, con el motivo.
 - **Con bloqueantes,** se corrigen y se pide una re-revisión. Si siguen tras
-  dos rondas, se sigue "Antes de la tercera ronda". Antes de una cuarta, siempre
-  se para y se consulta a Juan.
+  dos rondas, se sigue "Antes de la tercera ronda". Tres rondas es el tope: antes
+  de una cuarta, siempre se para y se consulta a Juan.
 - **Re-revisión:** se repite el procedimiento de la sección 1 con el PR como
-  quedó. Si los revisores de la ronda anterior siguen sin tachar, revisan ellos
-  (aunque ahora haya cuota para uno que va antes en la lista), y se suman los
-  que falten si el PR pasó a nivel alto. Un revisor nuevo
-  recibe los puntos de la ronda anterior y, si es de Claude, el resultado de
-  las pruebas.
+  quedó. Si los revisores de la ronda anterior todavía pueden, revisan ellos, menos
+  Carbon, que vuelve solo en los casos de la sección 1, y se suma el que falte si el
+  PR pasó a nivel alto, se volvió delicado o dejó de ser uno de los tres casos sin Carbon.
+  Un revisor nuevo recibe los puntos de la ronda anterior y, si es de Claude, el resultado
+  de las pruebas.
 - **Bloqueante repetido:** si en la segunda ronda el revisor trae el mismo
   bloqueante con casos nuevos, no se parcha más. Opus busca un diseño que lo
   cierre por construcción (una propiedad que se pueda comprobar, no una lista
@@ -343,12 +413,12 @@ aprobar igual.
 ## 6. Cuándo se fusiona
 
 Solo con `APROBADO`, sin bloqueantes y con la suite completa en verde sobre el
-último commit. Opus arregla los detalles baratos, hace push, espera ese verde
-y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
+último commit. Un gemelo espera además a que el original esté aprobado (sección 1). Opus arregla los detalles baratos, evalúa los casos raros
+(sección 1), hace push, espera ese verde y fusiona a `main` (`gh pr merge <n> -R <dueño>/<repo> --merge`, al principio de su
 comando), según quién revisó:
 
-- **Todos los revisores de Gemini** y sin que falte ninguno: la fusión depende
-  de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y
+- **Todos los revisores de Gemini, o Neon y DeepSeek,** y sin que falte ninguno: la
+  fusión depende de su veredicto, no de Juan (decisión de Juan). Opus fusiona sin preguntar y
   le cuenta lo que se fusionó.
 - **Algún revisor de Claude** (Sonnet), o faltó un revisor: la fusión
   espera a que Juan la pida.

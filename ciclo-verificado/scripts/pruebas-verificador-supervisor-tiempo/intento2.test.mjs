@@ -204,7 +204,8 @@ test('C12: implementador extendido una vez y verificador sin aviso termina APROB
       { escribir: { 'src/a.js': 'a\n' }, esperarArchivo: bandera, salida: { conversation_id: 'ci', status: 'SUCCESS' } },
       { esperarMs: 20, salida: { conversation_id: 'cv', status: 'SUCCESS', structured_output: veredicto() } },
     ],
-    extraEnv: { CICLO_AVISO_TIEMPO_MS: '800', CICLO_TIMEOUT_AGY_MS: '5000' },
+    // El aviso va despues de un turno corto con arranque lento.
+    extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.resultado.estado, 'APROBADO');
@@ -231,7 +232,8 @@ test('C12: implementador extendido una vez y verificador sin aviso termina APROB
       { escribir: { 'src/a.js': 'b\n' }, esperarArchivo: bandera, salida: { conversation_id: 'ci2', status: 'SUCCESS' } },
       { esperarMs: 20, salida: { conversation_id: 'cv2', status: 'SUCCESS', structured_output: veredicto() } },
     ],
-    extraEnv: { CICLO_AVISO_TIEMPO_MS: '800', CICLO_TIMEOUT_AGY_MS: '5000' },
+    // El aviso va despues de un turno corto con arranque lento.
+    extraEnv: { CICLO_AVISO_TIEMPO_MS: '2500', CICLO_TIMEOUT_AGY_MS: '20000' },
   });
   assert.equal(r2.status, 0, r2.stderr);
   assert.equal(r2.resultado.estado, 'APROBADO');

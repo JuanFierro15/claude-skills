@@ -55,6 +55,9 @@ abajo, e intentar romperlo. No lo arreglas tú.
      apaga el resto de la suite. Revisa `git status` y `git diff HEAD` de
      todo el bloque, incluidos los archivos nuevos.
 
+   Una prueba floja que solo cubre un caso raro, como lo definen los criterios, es
+   un detalle. Borrar, desactivar o enfocar una prueba bloquea igual, como dice la lista.
+
    Es un detalle (no bloqueante) una prueba que depende de cómo está hecho
    el código por dentro y no de lo que hace: comprueba por un costado
    (consulta la base o el estado interno en vez de usar la función pública)
@@ -158,8 +161,7 @@ Responde con el formato JSON pedido:
   qué falla y cómo reproducirlo. Es bloqueante todo lo que una regla de
   arriba declara bloqueante y todo lo que incumple un criterio, rompe algo o
   es un riesgo; de lo demás, es un detalle lo que no cambia el
-  comportamiento. Si los criterios dicen que el nivel es normal o ligero, un
-  caso raro, como lo definen ahí, también es un detalle; pero si crees que el
-  nivel es alto, bloquea como todo lo demás.
+  comportamiento. Un caso raro, como lo definen los criterios, también es un
+  detalle, en cualquier nivel: su `descripcion` empieza por `Caso raro:`.
 - `resumen`: una o dos frases. Si crees que el nivel es más alto que el de los
   criterios, empieza por ahí: `Nivel: alto, porque <motivo>`.

@@ -86,6 +86,7 @@ export function parsearListaProcesos(salida) {
       ...(typeof proceso.huerfano === 'boolean' ? { huerfano: proceso.huerfano } : {}),
       ...(proceso.inicioExacto === true ? { inicioExacto: true } : {}),
       ...(Number.isSafeInteger(proceso.ticks) ? { ticks: proceso.ticks } : {}),
+      ...(proceso.sinRecolector === true ? { sinRecolector: true } : {}),
     });
   }
   return procesos;
@@ -804,8 +805,9 @@ function ticksDesdeProc(pid) {
   }
 }
 // Proceso al que pasan los huerfanos (el PID 1 o un subrecolector): el padre que le
-// queda a un sh cuando termina el que lo lanzo. null si no se sabe o si es quien
-// lanzo a este observador, porque entonces sus hijos vivos parecerian huerfanos.
+// queda a un sh cuando termina el que lo lanzo. null si es quien lanzo a este
+// observador, porque entonces sus hijos vivos parecerian huerfanos, y undefined si no
+// se sabe.
 function resolverRecolector() {
   let pid;
   if (prueba) {
@@ -816,10 +818,11 @@ function resolverRecolector() {
       const opciones = { encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] };
       pid = Number(execFileSync('sh', ['-c', 'sh -c "$1" x $$ & exit 0', 'x', guion], opciones));
     } catch {
-      return null;
+      return undefined;
     }
   }
-  return pid > 0 && pid !== process.ppid ? pid : null;
+  if (!(pid > 0)) return undefined;
+  return pid === process.ppid ? null : pid;
 }
 const recolector = resolverRecolector();
 function tieneMarca(pid) {
@@ -860,6 +863,8 @@ function lista(esFinal) {
       inicioMs,
       vistoMs,
       ...(esFinal ? { huerfano: ppid === recolector && tieneMarca(m[1]), inicioExacto: reloj !== null, ticks } : {}),
+      // En macOS, sin /proc, no se sabe nunca: es un limite escrito, no algo que avisar.
+      ...(esFinal && recolector === undefined && process.platform !== 'darwin' ? { sinRecolector: true } : {}),
     });
   }
   return procesos;

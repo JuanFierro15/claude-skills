@@ -36,8 +36,8 @@ Anexos, que se leen solo cuando hacen falta:
   repositorio o config.
 - No se usa para explorar, para correr pruebas sueltas ni para revisar un PR
   (eso sigue [referencia/revision-pr.md](referencia/revision-pr.md)).
-- Depurar no es un bloque: la causa la busca Sonnet (u Opus, si se resiste)
-  fuera del ciclo, con la skill `depurar`. El arreglo va como bloque, salvo
+- Depurar no es un bloque: la causa se busca fuera del ciclo, con la skill
+  `depurar`, que dice con qué modelo. El arreglo va como bloque, salvo
   que hacerlo directamente le cueste a Opus menos que preparar el encargo y
   lanzar el ciclo (se evalúa en cada caso, sin un número fijo de líneas).
   El arreglo directo también lleva la prueba de regresión que propuso
@@ -132,11 +132,11 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
 
 - **El nivel va primero:** Opus decide si el bloque es alto, normal o ligero
   ([referencia/revision-pr.md](referencia/revision-pr.md), sección 1) y lo escribe
-  en el plan con el motivo. `criterios.md` empieza con una línea que lo dice. En
-  normal y ligero, copia debajo la regla de "Qué bloquea" de esa sección, para
-  que el verificador sepa qué caso raro es un detalle:
+  en el plan con el motivo. `criterios.md` empieza con una línea que lo dice, y
+  debajo copia la regla de "Qué bloquea" de esa sección, para que el verificador
+  sepa qué caso raro es un detalle:
   `Nivel: normal, porque <motivo>. Si crees que es más alto, dilo en el
-  resumen; si es alto, bloquea también los casos raros.`
+  resumen.`
 - Uno por ítem, con id al inicio de la línea: `- C1: <qué debe pasar>`. Los
   ids no se repiten. Debajo, con sangría, `Cómo comprobarlo: <prueba, comando o
   revisión>` cuando no sea obvio, y `No debe: <efecto que no puede pasar>`
@@ -587,14 +587,15 @@ haya aprobado, leer siempre `accesosFuera`, `supervisor.accesosFuera` (si hay
   y siempre en o después del nacimiento real. En macOS, sin `/proc`, sale de
   `etimes` en segundos, y un PID reutilizado dentro del mismo segundo
   todavía podría enlazar un proceso ajeno (límite conocido, issue #40).
+- `avisosProcesos` (solo si lo hay): el turno pudo dejar procesos vivos.
+  Buscarlos y cerrar a mano los que sean suyos.
 
 Según el estado (al lanzar un bloque con `supervisor`, vigilar `avisos.md` y
 las líneas `AVISO supervisor:` con `Monitor`):
 
 - **`APROBADO`:** anotar en `INDICE-BLOQUES.md` (veredicto y correcciones).
-  Los `detalles` baratos se arreglan en la misma entrega. Si el `resumen` sube
-  el nivel a alto, el PR sube también, y un caso raro que haya quedado en
-  `detalles` se arregla antes de seguir.
+  Los `detalles` baratos se arreglan en la misma entrega, y los casos raros se
+  evalúan ("Qué bloquea", en `revision-pr.md`). Si el `resumen` sube el nivel a alto, el PR sube también.
 - **`ESCALADO`**, según `codigo`:
   - `NO_CONVERGE`: leer los hallazgos pendientes. Si el criterio exigía algo
     equivocado, corregirlo y relanzar. Si falló una prueba vieja que el
