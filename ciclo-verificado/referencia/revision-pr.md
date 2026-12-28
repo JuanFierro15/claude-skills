@@ -63,7 +63,7 @@ va en el encargo del revisor.
 | Nivel | Cuándo |
 |---|---|
 | **Alto** | Es de contratos o seguridad (abajo); toca datos personales, dinero, datos guardados o su forma, concurrencia, despliegue, configuración del servidor o dependencias; borra, mueve, cierra o publica algo; es código de las herramientas de trabajo (skills, ganchos, `procesos`, CI); o es un texto legal (salvo lo de abajo) o una guía con comandos que alguien va a correr |
-| **Normal** | El resto del código, y las reglas, plantillas y encargos que sigue un modelo |
+| **Normal** | El resto del código; las reglas, plantillas y encargos que sigue un modelo; y el texto legal donde solo cambia el contacto, la ortografía o el formato |
 | **Ligero** | Solo textos, estilos o documentos que no están arriba |
 
 - **Contrato:** el esquema de la base, las migraciones, las funciones RPC, una
@@ -72,8 +72,8 @@ va en el encargo del revisor.
 - **Seguridad:** RLS y políticas, autenticación, permisos, claves y lo que
   decide qué datos ve cada usuario.
 - **En un texto legal cuenta lo que cambia, no el archivo** (decisión de Juan). Es
-  normal, y no delicado, si solo cambian datos de contacto (teléfono, correo, enlace),
-  la ortografía o el formato. Es alto si cambia quién responde, qué datos se piden o
+  normal, y no delicado, si solo cambian los datos de contacto propios (teléfono,
+  correo, enlace de WhatsApp), la ortografía o el formato. Es alto si cambia quién responde, qué datos se piden o
   para qué, un derecho, un plazo, un precio, una condición o una casilla, aunque sea
   una palabra. Quien orquesta lee línea por línea el diff de los textos legales antes de
   ponerlo en normal, y el encargo le pide al revisor comprobar que el dato nuevo quedó
