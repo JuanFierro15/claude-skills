@@ -335,29 +335,39 @@ describe('Observador de Unix: el campo huerfano', () => {
     assert.deepEqual((await fotoFinal(t, entorno)).map((p) => p.huerfano), [true, false]);
   });
 
-  for (const [nombre, config] of [
-    ['no viene', {}],
-    ['es null', { recolector: null }],
-    ['es 0', { recolector: 0 }],
-    ['es el proceso que lanzo al observador', { recolector: PID_REAL }],
+  // `seSabe`: si es quien lanzo al observador, es lo esperado y no se avisa. El observador
+  // cree que corre en Linux, porque en macOS no se avisa nunca.
+  const enLinux = "data:text/javascript,Object.defineProperty(process, 'platform', { value: 'linux' })";
+  for (const [nombre, config, seSabe] of [
+    ['no viene', {}, false],
+    ['es null', { recolector: null }, false],
+    ['es 0', { recolector: 0 }, false],
+    ['es el proceso que lanzo al observador', { recolector: PID_REAL }, true],
   ]) {
     test(`es siempre false si el recolector ${nombre}`, async (t) => {
       const entorno = crearEntorno(t, config);
       const padres = [0, 1, PID_REAL];
       for (const i of padres.keys()) entorno.environ(9_100_001 + i, `${MARCA}=1\0`);
       entorno.salidaPs(padres.map((ppid, i) => `${9_100_001 + i} ${ppid} 5 node node a.js`));
-      assert.deepEqual((await fotoFinal(t, entorno)).map((p) => p.huerfano), [false, false, false]);
+      const observador = lanzarObservador(t, entorno, { previos: ['--import', enLinux] });
+      await observador.esperarPasada();
+      const final = await observador.terminar();
+      assert.deepEqual(final.map((p) => p.huerfano), [false, false, false]);
+      assert.deepEqual(final.map((p) => p.sinRecolector), Array(3).fill(seSabe ? undefined : true));
+      for (const p of observador.pasadas().flat()) assert.equal('sinRecolector' in p, false);
     });
   }
 
   // Sin la variable de prueba, con `ps`, `getconf`, `sh` y /proc redirigidos por una precarga.
-  for (const [nombre, sh, esperado] of [
-    ['escribe el PID', '1\n', true],
-    ['no escribe nada', '', false],
-    ['no escribe un numero', 'abc\n', false],
-    ['escribe 0', '0\n', false],
-    ['escribe el PID de quien lanzo al observador', `${PID_REAL}\n`, false],
-    ['falla', null, false],
+  // Con `darwin`, el observador cree que corre en macOS: ahi no se avisa.
+  for (const [nombre, sh, esperado, sinAviso, plataforma = 'linux'] of [
+    ['escribe el PID', '1\n', true, true],
+    ['no escribe nada', '', false, false],
+    ['no escribe nada, en macOS', '', false, true, 'darwin'],
+    ['no escribe un numero', 'abc\n', false, false],
+    ['escribe 0', '0\n', false, false],
+    ['escribe el PID de quien lanzo al observador', `${PID_REAL}\n`, false, true],
+    ['falla', null, false, false],
   ]) {
     test(`el recolector sale de un sh que corre una vez, con 3 s de limite: ${nombre}`, async (t) => {
       const entorno = crearEntorno(t);
@@ -370,6 +380,7 @@ describe('Observador de Unix: el campo huerfano', () => {
         precarga,
         `const fs = require('node:fs');
         const cp = require('node:child_process');
+        Object.defineProperty(process, 'platform', { value: ${JSON.stringify(plataforma)} });
         const leer = fs.readFileSync;
         fs.readFileSync = (ruta, ...resto) =>
           leer(String(ruta).startsWith('/proc/') ? ${JSON.stringify(entorno.procRaiz)} + ruta.slice(5) : ruta, ...resto);
@@ -386,6 +397,7 @@ describe('Observador de Unix: el campo huerfano', () => {
         previos: ['-r', precarga],
       });
       assert.deepEqual(final.map((p) => p.huerfano), [esperado, false, false]);
+      assert.deepEqual(final.map((p) => p.sinRecolector), Array(3).fill(sinAviso ? undefined : true));
       // Un sh lanza el guion en otro, con su propio PID, y termina.
       const llamadas = fs.readFileSync(registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
       assert.deepEqual(llamadas, [[['-c', 'sh -c "$1" x $$ & exit 0', 'x', GUION_RECOLECTOR], 3000]]);
@@ -624,7 +636,7 @@ describe('Observador de Unix: Linux de verdad', { skip: process.platform !== 'li
     });
     assert.equal(pids.length, 2);
     for (const pid of pids) assert.equal(final.find((p) => p.pid === pid)?.huerfano, true, `PID ${pid}`);
-    for (const p of final) assert.deepEqual([typeof p.huerfano, p.inicioExacto], ['boolean', true]);
+    for (const p of final) assert.deepEqual([typeof p.huerfano, p.inicioExacto, p.sinRecolector], ['boolean', true, undefined]);
   });
 
   test('sin la marca, o con ella y el padre vivo, sale con huerfano: false', async (t) => {

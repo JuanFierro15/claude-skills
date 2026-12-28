@@ -321,6 +321,15 @@ describe('Datos con los que se comprueba', () => {
     for (const ticks of [null, '1234', 1.5]) assert.equal('ticks' in leer(ticks), false, String(ticks));
   });
 
+  test('la foto conserva sinRecolector solo si es true', () => {
+    const base = { pid: 7, ppid: 1, nombre: 'node', comando: '', inicioMs: 1 };
+    const leer = (extra) => parsearListaProcesos(JSON.stringify([{ ...base, ...extra }]))[0];
+    assert.equal(leer({ sinRecolector: true }).sinRecolector, true);
+    for (const sinRecolector of [false, 'true', 1, null]) {
+      assert.equal('sinRecolector' in leer({ sinRecolector }), false, String(sinRecolector));
+    }
+  });
+
   test('ejecutarProcesoConLimite devuelve la hora de antes de lanzar, tambien si no arranca o vence', async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanzado-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
