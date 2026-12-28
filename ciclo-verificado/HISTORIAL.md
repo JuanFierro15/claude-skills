@@ -489,6 +489,12 @@ reglas de delegación y de cuotas está en
 - **Carbon solo en lo delicado** (decisión de Juan, 27-12-2026, horas después de la
   anterior sobre DeepSeek): si en un PR de nivel alto que no es delicado DeepSeek no puede
   revisar, revisa Neon solo y se fusiona. Antes entraba Carbon, y su cuota no alcanza.
+- **En un texto legal cuenta lo que cambia, no el archivo** (decisión de Juan,
+  28-12-2026). El PR #71 de `pharos-dev` puso el teléfono y el correo del negocio en
+  cinco borradores legales, unas 15 líneas y ninguna condición, y la regla lo mandaba a
+  nivel alto con Carbon, que no tenía cuota semanal hasta seis días después. Neon lo
+  aprobó sin bloqueantes. Queda en normal solo una lista cerrada (contacto, ortografía y
+  formato), porque «redacción» es justo donde una palabra cambia una obligación.
 - **Tres casos delicados sin Carbon** (decisión de Juan, 26-12-2026; escrita el 27-12).
   Medidas sus 22 revisiones del 24 al 26-12, casi todas después de un `APROBADO` de Neon:
 
