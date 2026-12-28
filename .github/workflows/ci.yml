@@ -67,6 +67,7 @@ jobs:
           node --test
           ciclo-verificado/scripts/pruebas-verificador-issue27/c4-arbol-tiempo.test.mjs
           ciclo-verificado/scripts/arbol-unix.test.mjs
+          ciclo-verificado/scripts/cerrar-elegidos.test.mjs
           ciclo-verificado/scripts/pruebas-verificador-arbol-unix/verificador-arbol-unix.test.mjs
           ciclo-verificado/scripts/observador-unix.test.mjs
           ciclo-verificado/scripts/pruebas-verificador-etimes-unix/verificador-etimes-unix.test.mjs

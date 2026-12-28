@@ -71,6 +71,7 @@ const DIR_SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_SKILL = path.resolve(DIR_SCRIPTS, '..');
 const RUTA_CICLO = path.join(DIR_SCRIPTS, 'ciclo.mjs');
 const RUTA_AGY_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'agy-falso.mjs');
+const RUTA_LIB_PROCESOS = new URL('./lib/procesos.mjs', import.meta.url).href;
 const RUTA_ESQUEMA = path.join(RAIZ_SKILL, 'esquemas', 'veredicto.json');
 const PLANTILLA_VERIF = fs.readFileSync(path.join(RAIZ_SKILL, 'plantillas', 'verificador.md'), 'utf8');
 
@@ -6971,8 +6972,201 @@ describe('Procesos que quedan vivos', () => {
     assert.equal(fs.existsSync(rutaAgente), false, 'el observador no consumio la raiz del turno');
     assert.equal(fs.existsSync(rutaPrueba), false, 'el observador no consumio la raiz de la prueba');
     assert.deepEqual(res.resultado.procesosCerrados, []);
+    // Tampoco se eligieron: un elegido que no se cierra deja su linea.
+    assert.equal(res.stderr.includes('no cerre PID'), false, res.stderr);
     assert.equal(procesoSigueVivo(dummyAgente), true);
     assert.equal(procesoSigueVivo(dummyPrueba), true);
+  });
+
+  // Para llamar antes que a `crearEntorno`: si un `after` falla, node no corre los que
+  // siguen, y borrar la carpeta falla mientras un proceso trabaje en ella.
+  function cerrarAlTerminar(t) {
+    const procesos = [];
+    t.after(() => {
+      for (const { pids, marca } of procesos) for (const pid of pids()) matarProcesoDePrueba(pid, marca);
+    });
+    return (pids, marca) => procesos.push({ pids, marca });
+  }
+
+  // Observador que entrega la foto final real, cambiada por `cambiar`: recibe un
+  // proceso de la foto y devuelve como sale, o null para quitarlo.
+  function crearObservadorQueCambia(raiz, cambiar) {
+    const ruta = path.join(raiz, 'observador-que-cambia.mjs');
+    fs.writeFileSync(
+      ruta,
+      [
+        "import fs from 'node:fs';",
+        `import { iniciarObservadorProcesos } from ${JSON.stringify(RUTA_LIB_PROCESOS)};`,
+        'delete process.env.CICLO_PROCESOS_CMD;',
+        `const cambiar = ${cambiar};`,
+        'const observador = iniciarObservadorProcesos(1000);',
+        'while (!fs.existsSync(process.argv[2])) await new Promise((r) => setTimeout(r, 20));',
+        'const finales = await observador.finalizar();',
+        "console.log('FINAL ' + JSON.stringify(finales.map(cambiar).filter(Boolean)));",
+      ].join('\n'),
+      'utf8',
+    );
+    return ruta;
+  }
+
+  test('#120: si el PID de un elegido ya es de otro proceso, no se cierra y se dice en el log; el que sigue igual si', async (t) => {
+    const cerrar = cerrarAlTerminar(t);
+    const env = crearEntorno(t, { pasos: [] });
+    const ajeno = crearScriptVivo(env.repo, 'ajeno.mjs');
+    const propio = crearScriptVivo(env.repo, 'propio.mjs');
+    const pidAjeno = lanzarProcesoVivo(ajeno, os.tmpdir());
+    cerrar(() => [pidAjeno], ajeno);
+    const pidPath = path.join(env.raiz, 'propio.pid');
+    cerrar(() => (fs.existsSync(pidPath) ? [pidDeArchivo(pidPath)] : []), propio);
+    fs.writeFileSync(
+      env.escenario,
+      JSON.stringify([
+        {
+          lanzarProceso: { archivoPid: pidPath, script: propio },
+          esperarArchivo: pidPath,
+          salida: { conversation_id: 'ci-1', status: 'SUCCESS' },
+        },
+        pasoVerifAgy(hacerVeredicto('APROBADO')),
+      ]),
+      'utf8',
+    );
+    // La foto trae al dueño anterior de ese PID: nacio en el turno y era del repo.
+    const observador = crearObservadorQueCambia(
+      env.raiz,
+      `(p) => {
+        if (p.comando.includes('ajeno.mjs')) return { ...p, ppid: 0, huerfano: true, inicioMs: Date.now(), ticks: p.ticks + 1 };
+        return p.comando.includes('propio.mjs') ? { ...p, ppid: 0, huerfano: true } : null;
+      }`,
+    );
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: observador });
+    assert.equal(res.status, 0, res.stderr);
+    const pidPropio = pidDeArchivo(pidPath);
+    assert.equal(procesoSigueVivo(pidAjeno), true, res.stderr);
+    assert.equal(await esperarHasta(() => !procesoSigueVivo(pidPropio), 3000), true, res.stderr);
+    assert.deepEqual(res.resultado.procesosCerrados.map((p) => [p.turno, p.pid]), [['r0-implementador', pidPropio]]);
+    assert.match(res.stderr, new RegExp(`procesos: r0-implementador no cerre PID ${pidAjeno} .*ya termino`));
+  });
+
+  // Precarga que, en ciclo.mjs, lanza `vivo` dos veces por turno: `antes`, despues de
+  // arrancar el observador, y `despues`, cuando ya lanzo la raiz. Lo anota en `datos`.
+  function crearGanchoLanzador(raiz, { observador, vivo, datos }) {
+    const gancho = path.join(raiz, 'gancho.mjs');
+    fs.writeFileSync(
+      gancho,
+      [
+        "import cp from 'node:child_process';",
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        "if (process.argv[1]?.endsWith('ciclo.mjs')) {",
+        '  const real = cp.spawn;',
+        '  let turno = 0;',
+        '  let faltaRaiz = false;',
+        `  const anotar = (dato) => fs.appendFileSync(${JSON.stringify(datos)}, JSON.stringify({ turno, ...dato }) + '\\n');`,
+        '  const lanzar = (momento) => {',
+        '    const dormir = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);',
+        '    dormir();',
+        `    const hijo = real(process.execPath, [${JSON.stringify(vivo)}], { detached: true, stdio: 'ignore', windowsHide: true });`,
+        '    hijo.unref();',
+        '    anotar({ momento, pid: hijo.pid });',
+        '    dormir();',
+        '  };',
+        '  cp.spawn = (...args) => {',
+        '    const hijo = real(...args);',
+        `    if (args[1]?.[0] === ${JSON.stringify(observador)}) {`,
+        '      turno += 1;',
+        '      faltaRaiz = true;',
+        "      lanzar('antes');",
+        '    } else if (faltaRaiz) {',
+        '      faltaRaiz = false;',
+        '      anotar({ raiz: hijo.pid });',
+        "      lanzar('despues');",
+        '    }',
+        '    return hijo;',
+        '  };',
+        '  syncBuiltinESMExports();',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    return pathToFileURL(gancho).href;
+  }
+
+  const leerLanzados = (datos) =>
+    fs.existsSync(datos) ? fs.readFileSync(datos, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+
+  test('#120: un proceso nacido entre el inicio del turno y su raiz no es de ella, aunque su padre tuviera el mismo PID', (t) => {
+    const cerrar = cerrarAlTerminar(t);
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    const vivo = crearScriptVivo(env.raiz, 'vivo.mjs');
+    const datos = path.join(env.raiz, 'lanzados.jsonl');
+    cerrar(() => leerLanzados(datos).map((l) => l.pid), vivo);
+    const observador = crearObservadorQueCambia(
+      env.raiz,
+      `(p) => {
+        const lineas = fs.readFileSync(${JSON.stringify(datos)}, 'utf8').trim().split('\\n').map((l) => JSON.parse(l));
+        const lanzado = lineas.find((l) => l.pid === p.pid);
+        return lanzado ? { ...p, ppid: lineas.find((l) => l.turno === lanzado.turno && l.raiz).raiz } : null;
+      }`,
+    );
+    const gancho = crearGanchoLanzador(env.raiz, { observador, vivo, datos });
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_PROCESOS_CMD: observador,
+      NODE_OPTIONS: `--import=${gancho}`,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const lanzados = leerLanzados(datos).filter((l) => l.momento);
+    assert.equal(lanzados.length, 6, 'dos por turno: implementador, verificador y prueba');
+    const cerrados = res.resultado.procesosCerrados.map((p) => p.pid);
+    for (const { momento, pid, turno } of lanzados) {
+      assert.equal(cerrados.includes(pid), momento === 'despues', `turno ${turno}, ${momento}: ${res.stderr}`);
+      if (momento === 'antes') assert.equal(procesoSigueVivo(pid), true, `turno ${turno}`);
+    }
+  });
+
+  test('#120: si la raiz no llega a arrancar, no se cierra nada', (t) => {
+    const cerrar = cerrarAlTerminar(t);
+    const env = crearEntorno(t, { pasos: [] });
+    const vivo = crearScriptVivo(env.repo, 'vivo.mjs');
+    const datos = path.join(env.raiz, 'lanzados.jsonl');
+    cerrar(() => leerLanzados(datos).map((l) => l.pid), vivo);
+    const observador = crearObservadorQueCambia(
+      env.raiz,
+      "(p) => (p.comando.includes('vivo.mjs') ? { ...p, ppid: 0, huerfano: true } : null)",
+    );
+    const res = ejecutarCiclo(env.bloque, env.escenario, {
+      CICLO_AGY: 'motor-que-no-existe',
+      CICLO_PROCESOS_CMD: observador,
+      NODE_OPTIONS: `--import=${crearGanchoLanzador(env.raiz, { observador, vivo, datos })}`,
+    });
+    assert.equal(res.resultado.codigo, 'AGY_NO_DISPONIBLE', res.stderr);
+    const lanzados = leerLanzados(datos).filter((l) => l.momento);
+    assert.equal(lanzados.length, 2);
+    for (const { pid } of lanzados) assert.equal(procesoSigueVivo(pid), true, res.stderr);
+    assert.deepEqual(res.resultado.procesosCerrados, []);
+  });
+
+  test('#120: un elegido que no se pudo comprobar sigue vivo y se dice en el log', (t) => {
+    const cerrar = cerrarAlTerminar(t);
+    const env = crearEntorno(t, { pasos: [pasoImpl(), pasoVerifAgy(hacerVeredicto('APROBADO'))] });
+    // En Windows, el PID 4 es el sistema y no se deja abrir; en Linux, a la foto le faltan los ticks.
+    let pid = 4;
+    if (process.platform !== 'win32') {
+      const script = crearScriptVivo(env.raiz, 'sin-ticks.mjs');
+      pid = lanzarProcesoVivo(script, os.tmpdir());
+      cerrar(() => [pid], script);
+    }
+    const observador = crearObservadorQueCambia(
+      env.raiz,
+      `({ ticks, ...p }) =>
+        p.pid === ${pid} ? { ...p, ppid: 0, huerfano: true, comando: ${JSON.stringify(env.repo)}, inicioMs: Date.now() } : null`,
+    );
+    const res = ejecutarCiclo(env.bloque, env.escenario, { CICLO_PROCESOS_CMD: observador });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.resultado.procesosCerrados, []);
+    for (const turno of ['r0-implementador', 'r0-verificador', 'r0-prueba']) {
+      assert.match(res.stderr, new RegExp(`procesos: ${turno} no cerre PID ${pid} \\(.*puede seguir vivo`));
+    }
+    assert.equal(procesoSigueVivo(pid), true);
   });
 
   async function lanzarAuxiliarParaPrueba(t, prefijo, nombre) {
