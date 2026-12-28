@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { validarFoto } from '../ciclo.mjs';
+import { cerrarAlTerminar, pidsDeArchivo, TOPE_CICLO_MS } from '../pruebas/cerrar-procesos.mjs';
 
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RUTA_CICLO = path.join(DIR, 'ciclo.mjs');
@@ -67,6 +68,7 @@ function correr(env, { agy = [], claude = [], extraEnv = {}, sufijo = '' } = {})
     cwd: env.raiz,
     encoding: 'utf8',
     windowsHide: true,
+    timeout: TOPE_CICLO_MS,
     env: {
       ...process.env,
       CICLO_AGY: AGY_FALSO,
@@ -127,19 +129,8 @@ function vivo(pid) {
   }
 }
 
-function matar(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-  }
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    // ya termino
-  }
-}
-
 test('cancelar con el observador de procesos real: el proceso ajeno lanzado antes sigue vivo y el del turno se cierra', async (t) => {
+  const cerrar = cerrarAlTerminar(t);
   const env = crearEntorno(t);
   const dirProc = path.join(env.repo, '.procesos');
   fs.mkdirSync(dirProc, { recursive: true });
@@ -150,12 +141,10 @@ test('cancelar con el observador de procesos real: el proceso ajeno lanzado ante
   // El ajeno nombra el repo en su linea de comandos y nace antes del ciclo.
   const ajeno = spawn(process.execPath, [scriptAjeno], { stdio: 'ignore', windowsHide: true, detached: true });
   ajeno.unref();
-  t.after(() => matar(ajeno.pid));
+  cerrar(() => [ajeno.pid], scriptAjeno);
   await new Promise((r) => setTimeout(r, 300));
   const pidTurno = path.join(env.raiz, 'turno.pid');
-  t.after(() => {
-    if (fs.existsSync(pidTurno)) matar(Number(fs.readFileSync(pidTurno, 'utf8')));
-  });
+  cerrar(pidsDeArchivo(pidTurno), scriptTurno);
 
   const r = correr(env, {
     claude: [

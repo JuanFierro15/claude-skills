@@ -14,6 +14,7 @@ import {
   parsearPorcelain,
   validarVeredicto,
 } from '../ciclo.mjs';
+import { TOPE_CICLO_MS, cerrarAlTerminar, pidsDeArchivo } from '../pruebas/cerrar-procesos.mjs';
 
 const DIR_ACTUAL = path.dirname(fileURLToPath(import.meta.url));
 const DIR_SCRIPTS = path.resolve(DIR_ACTUAL, '..');
@@ -115,6 +116,7 @@ function correr(bloque, escenario, extraEnv = {}) {
   // cwd fuera de todo repositorio: el agy falso de C8 cambia de rama en su carpeta actual, y el script
   // tambien lo llama para leer la cuota; desde la carpeta de las pruebas cambiaria la rama del repo real.
   const res = spawnSync(process.execPath, [RUTA_CICLO, bloque], {
+    timeout: TOPE_CICLO_MS,
     cwd: path.dirname(bloque),
     encoding: 'utf8',
     windowsHide: true,
@@ -539,6 +541,7 @@ describe('Verificacion independiente C3..C13', () => {
   });
 
   test('C14: comandoPrueba que no termina mata arbol completo (incluido nieto), deja codigo null y genera descripcion exacta', (t) => {
+    const cerrar = cerrarAlTerminar(t);
     const env = crearEntornoVerif(t, {
       ciclo: { timeoutMinutos: 35, maxCorrecciones: 0 },
       pasos: [
@@ -555,6 +558,8 @@ describe('Verificacion independiente C3..C13', () => {
 
     const pidHijoPath = path.join(env.raiz, 'hijo.pid');
     const pidNietoPath = path.join(env.raiz, 'nieto.pid');
+    cerrar(pidsDeArchivo(pidHijoPath), 'colgado-arbol.mjs');
+    cerrar(pidsDeArchivo(pidNietoPath), 'nieto.mjs');
     fs.writeFileSync(
       path.join(env.repo, 'nieto.mjs'),
       [

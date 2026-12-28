@@ -59,6 +59,7 @@ describe('verificador a3: la copia de main esta intacta', () => {
     copiar('ciclo.test.mjs');
     copiar('pruebas/auditoria-main.mjs');
     copiar('pruebas/pid-fijo.mjs');
+    copiar('pruebas/cerrar-procesos.mjs');
     fs.mkdirSync(path.join(sandbox, 'plantillas'), { recursive: true });
     fs.copyFileSync(path.join(DIR_SCRIPTS, '..', 'plantillas', 'verificador.md'), path.join(sandbox, 'plantillas', 'verificador.md'));
     fs.mkdirSync(path.join(sandbox, 'esquemas'), { recursive: true });
@@ -104,6 +105,7 @@ describe('verificador a3: la copia de main esta intacta', () => {
     copiar('ciclo.test.mjs');
     copiar('pruebas/auditoria-main.mjs');
     copiar('pruebas/pid-fijo.mjs');
+    copiar('pruebas/cerrar-procesos.mjs');
     fs.mkdirSync(path.join(sandbox, 'plantillas'), { recursive: true });
     fs.copyFileSync(path.join(DIR_SCRIPTS, '..', 'plantillas', 'verificador.md'), path.join(sandbox, 'plantillas', 'verificador.md'));
     fs.mkdirSync(path.join(sandbox, 'esquemas'), { recursive: true });
