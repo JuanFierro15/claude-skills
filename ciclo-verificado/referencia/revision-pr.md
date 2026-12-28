@@ -29,6 +29,10 @@ a la vez que la revisión la duplica: cualquier arreglo obliga a repetirla.
   ([../../hooks/README.md](../../hooks/README.md)).
 - **Sin CI,** el orden es: pruebas de lo que cambió, revisión, arreglos y una
   sola suite completa sobre el último commit, antes de fusionar.
+- **En el PC va siempre con su turno,** para que dos sesiones no la corran a la vez:
+  `con-limite.mjs --turno suite --minutos <n> --log <archivo> -- <comando>`, o
+  `--turno suite,navegador` si abre navegadores. Si está ocupado, espera y arranca sola
+  (sección 4, "El turno").
 - **La suite va antes de la revisión** solo cuando es probable que algo esté
   roto y la revisión se desperdicie: se unieron varios bloques o ramas, el PR
   es de nivel alto, o cambia código que usan muchas partes. Con CI,
@@ -328,8 +332,22 @@ caso `--log` reemplaza a `> <salida.json>`, y al archivo se le suma una línea
 final de `con-limite` que no es parte del JSON:
 
 ```bash
-REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log <salida.json> -- <comando>
+REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mjs --turno gemini --minutos 30 --log <salida.json> -- <comando>
 ```
+
+**El turno.** `--turno gemini` va en los comandos de agy, no en los de Claude: así dos
+sesiones del mismo PC no gastan la cuota a la vez.
+
+- Si está ocupado, espera hasta 60 minutos (`--espera <min>` lo cambia) y arranca solo.
+  `--minutos` cuenta desde que arranca. Se lanza en segundo plano.
+- Si sale con 75, no corrió nada: el mensaje dice quién tiene el turno. No se lanza sin
+  turno para saltarse la fila.
+- `node ~/.claude/herramientas/procesos/turnos.mjs` muestra quién tiene cada turno y
+  quién sigue.
+- No reserva cuota ni vale entre dos PC: la cuota se mira justo antes de lanzar (sección 2)
+  y, si hubo que esperar, el que la gastó pudo ser el anterior.
+- Si `turnos.mjs` no existe en esa carpeta, la versión de `procesos` es anterior a los
+  turnos: se lanza igual, sin `--turno`.
 
 ## 5. Los hallazgos y las rondas
 

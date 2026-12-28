@@ -508,6 +508,12 @@ reglas de delegación y de cuotas está en
   `pharos-dev` #42 (5) y `procesos` #23 (4). Son pocos y de tamaños distintos: apoya el
   tope de tres rondas, no lo prueba.
 
+- **Turnos de `procesos`** (decisión de Juan, 27-12-2026): dos sesiones que coordinan
+  proyectos distintos en el mismo PC se pedían por mensaje el turno de agy, de la suite y
+  de los navegadores. Si la otra estaba ocupada tardaba, si se cerró el turno quedaba
+  tomado, y si alguien olvidaba preguntar se cruzaban. Ahora lo toma `con-limite`
+  (`procesos` #37).
+
 ## Poda del 10-12-2026
 
 El `SKILL.md` pasó de 982 líneas a un cuerpo con lo de cada bloque y dos
