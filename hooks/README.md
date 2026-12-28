@@ -222,7 +222,7 @@ revisa, con `REVISA_PR` pegado a la orden que lo lanza:
 
 ```sh
 REVISA_PR=<dueño>/<repo>#<n> agy -p "$(cat pedido.md)" --mode plan
-REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mjs --minutos 30 --log revision.log -- agy -p "$(cat pedido.md)" --mode plan
+REVISA_PR=<dueño>/<repo>#<n> node ~/.claude/herramientas/procesos/con-limite.mjs --turno gemini --minutos 30 --log revision.log -- agy -p "$(cat pedido.md)" --mode plan
 ```
 
 - `<dueño>/<repo>#<n>`, o varios separados por comas sin espacios.
