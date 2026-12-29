@@ -507,6 +507,12 @@ reglas de delegación y de cuotas está en
   #108). El quinto era quién puede ver datos (`plantilla-sitios` #28), y por eso es una
   excepción. Costo: deja pasar huecos como esos cuatro. Si se escapa algo que Carbon habría
   visto, se anota en `escapes-del-ciclo.md` y se revisa la regla.
+- **Neon es el único revisor en lo que no es comercial** (decisión de Juan, 28-12-2026), en
+  todos los niveles y también en las herramientas. Carbon queda para lo que se vende o se
+  entrega a un cliente. Cada revisión suya gasta de 20 a 36 puntos del límite de 5 h y de 6
+  a 8 de la semanal, y los PR de herramientas esperaban días por ella. Lo que se pierde: en
+  la medición del 27-12, Neon encontró 3 de 8 fallas conocidas y Carbon, 8. Si se escapa
+  algo que Carbon habría visto, se anota en `escapes-del-ciclo.md` y se revisa la regla.
 - **Comparación de la línea `Rigor`** (27-12-2026, 41 PR desde el 25-12). Los de nivel
   normal de `plantilla-sitios` tuvieron de 0 a 2 rondas y ningún bloqueante. Los de nivel
   alto con el diseño atacado antes (#59, #62, #63 y #64) tampoco pasaron de 2. Los largos
