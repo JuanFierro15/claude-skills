@@ -66,8 +66,8 @@ va en el encargo del revisor.
 
 | Nivel | Cuándo |
 |---|---|
-| **Alto** | Es de contratos o seguridad (abajo); toca datos personales, dinero, datos guardados o su forma, concurrencia, despliegue, configuración del servidor o dependencias; borra, mueve, cierra o publica algo; es código de las herramientas de trabajo (skills, ganchos, `procesos`, CI); o es un texto legal o una guía con comandos que alguien va a correr |
-| **Normal** | El resto del código, y las reglas, plantillas y encargos que sigue un modelo |
+| **Alto** | Es de contratos o seguridad (abajo); toca datos personales, dinero, datos guardados o su forma, concurrencia, despliegue, configuración del servidor o dependencias; borra, mueve, cierra o publica algo; es código de las herramientas de trabajo (skills, ganchos, `procesos`, CI); o es un texto legal (salvo lo de abajo) o una guía con comandos que alguien va a correr |
+| **Normal** | El resto del código; las reglas, plantillas y encargos que sigue un modelo; y el texto legal donde solo cambia el contacto, la ortografía o el formato |
 | **Ligero** | Solo textos, estilos o documentos que no están arriba |
 
 - **Contrato:** el esquema de la base, las migraciones, las funciones RPC, una
@@ -75,6 +75,14 @@ va en el encargo del revisor.
   una configuración que usan otros módulos o los compañeros.
 - **Seguridad:** RLS y políticas, autenticación, permisos, claves y lo que
   decide qué datos ve cada usuario.
+- **En un texto legal cuenta lo que cambia, no el archivo** (decisión de Juan). Es
+  normal, y no delicado, si solo cambian los datos de contacto propios (teléfono,
+  correo, enlace de WhatsApp), la ortografía o el formato. Es alto si cambia quién responde, qué datos se piden o
+  para qué, un derecho, un plazo, un precio, una condición o una casilla, aunque sea
+  una palabra. Quien orquesta lee línea por línea el diff de los textos legales antes de
+  ponerlo en normal, y el encargo le pide al revisor comprobar que el dato nuevo quedó
+  igual en todos. Si el cambio va en una versión nueva del documento, se compara con la
+  anterior.
 - En la duda, el nivel más alto. El verificador y el revisor lo pueden subir;
   nadie lo baja. Si lo suben a alto, antes de fusionar revisan los que pide alto,
   aunque el que lo subió ya haya aprobado.
@@ -126,8 +134,8 @@ Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
 2. **En nivel alto se suma un segundo revisor** (decisión de Juan):
    - **si el PR es delicado, Carbon `high`,** y solo ahí. Es delicado si un error suyo
      puede dañar, borrar o mostrar datos, cambiar un cobro, cerrar procesos, publicar
-     algo o abrir un hueco de seguridad, o si es un texto legal o una guía con comandos
-     que alguien va a correr. En la duda, es delicado. Hay tres casos en que no hace
+     algo o abrir un hueco de seguridad, o si es un texto legal de nivel alto o una guía
+     con comandos que alguien va a correr. En la duda, es delicado. Hay tres casos en que no hace
      falta (abajo);
    - **si no es delicado, DeepSeek `high`,** cuando puede: no implementó ni verificó nada
      del PR en el ciclo, no propuso su diseño y le queda al menos el 4 % de su periodo
