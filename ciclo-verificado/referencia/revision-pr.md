@@ -357,8 +357,8 @@ sesiones del mismo PC no gastan la cuota a la vez.
 
 - Si está ocupado, espera hasta 60 minutos (`--espera <min>` lo cambia) y arranca solo.
   `--minutos` cuenta desde que arranca. Se lanza en segundo plano.
-- Si sale con 75, no corrió nada: el mensaje dice quién tiene el turno. No se lanza sin
-  turno para saltarse la fila.
+- Si sale con 75, no corrió nada: el mensaje dice por qué (casi siempre, quién tiene el
+  turno) y qué hacer. No se lanza sin turno para saltarse la fila.
 - `node ~/.claude/herramientas/procesos/turnos.mjs` muestra quién tiene cada turno y
   quién sigue.
 - No reserva cuota ni vale entre dos PC: la cuota se mira justo antes de lanzar (sección 2)
