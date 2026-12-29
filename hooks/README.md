@@ -186,7 +186,9 @@ Necesita Node y `gh` con la sesión iniciada. Se desactiva quitando ese bloque.
 # Gancho de Claude Code: el tablero al día
 
 `hooks/claude/tablero.mjs` mantiene al día las issues, los PR y su tablero de
-GitHub Projects, para que se vea quién trabaja en qué y quién revisa qué:
+GitHub Projects, para que se vea quién trabaja en qué y quién revisa qué. La
+tabla es para un repositorio con tablero; en uno sin tablero puede cuidar solo la
+etiqueta y la asignación (ver «Repositorios de solo etiqueta»):
 
 | Cuando Claude… | El gancho… |
 |---|---|
@@ -224,6 +226,21 @@ para eso, lo dice.
 Si GitHub falla o no responde, el comando sigue y el gancho dice qué quedó sin
 hacer. Antes del comando espera como máximo 4 segundos por las ramas y 10 por
 la revisión.
+
+## Repositorios de solo etiqueta
+
+Un repositorio que usa la etiqueta pero no tiene tablero va en `soloEtiqueta`, en
+`tablero.json` (ver «Cómo se activa»). Ahí el gancho:
+
+- al crear la rama de una issue, pone la etiqueta y la asigna, no deja correr el comando
+  si la issue es de otra persona y recuerda la rama sin número;
+- al fusionar un PR o cerrar una issue, quita la etiqueta, y `--cerradas` también lo mira;
+- no consulta ni cambia ningún tablero: al crear una issue o abrir un PR no hace ni dice
+  nada, y al lanzar un revisor no anota quién revisa. `REVISA_PR` se pide igual si algún
+  tablero tiene `personas`, porque se pide antes de saber qué PR es, y `--revision` dice
+  que ahí no se anotan revisiones y no lo cuenta como falla.
+
+Si el repositorio también está en un tablero, manda el tablero.
 
 ## Quién revisa un PR
 
@@ -280,9 +297,10 @@ node ~/.claude/skills/hooks/claude/tablero.mjs --cerradas --quitar --todos
 ```
 
 La primera muestra las issues cerradas con la etiqueta de los repositorios de
-`tablero.json`, sin cambiar nada. Las otras se la quitan a las de esos repositorios, o a
-las de todos. Lee hasta 100 por repositorio y dice si hay más. Sale con 0 si todo salió
-bien, con 1 si algo falló (y dice qué y por qué) y con 2 si está mal escrita.
+`tablero.json`, también los de solo etiqueta, sin cambiar nada. Las otras se la quitan a
+las de esos repositorios, o a las de todos. Lee hasta 100 por repositorio y dice si hay
+más. Sale con 0 si todo salió bien, con 1 si algo falló (y dice qué y por qué) y con 2 si
+está mal escrita.
 
 ## El nombre de la rama
 
@@ -324,6 +342,20 @@ los que no van justo después del tipo (`fix/v2-39`, `main2`).
 
    Si el campo de las columnas no se llama `Status`, se agrega `"campo"`.
 
+   Los repositorios sin tablero van en `soloEtiqueta`, opcional, que se agrega a mano. Va
+   en la raíz, junto a `tableros`: dentro de un tablero no hace nada. `tableros` sigue
+   siendo obligatoria.
+
+   ```json
+   {
+     "etiqueta": "en proceso",
+     "tableros": [
+       { "url": "https://github.com/users/<dueño>/projects/<n>", "repos": ["<dueño>/<repo>"] }
+     ],
+     "soloEtiqueta": ["<dueño>/<repo-sin-tablero>"]
+   }
+   ```
+
    Para la revisión, cada tablero admite además, todos opcionales:
 
    ```json
@@ -363,12 +395,14 @@ los que no van justo después del tipo (`fix/v2-39`, `main2`).
    ```
 
 Necesita Node y `gh` con la sesión iniciada y el permiso `project`
-(`gh auth refresh -s project`; sin él, solo pone la etiqueta y la asignación).
+(`gh auth refresh -s project`; sin él, solo pone la etiqueta y la asignación). Un
+repositorio de solo etiqueta no necesita ese permiso.
 Sin `tablero.json` no hace nada. Con él, en las ramas, issues y PR de un
-repositorio que no está en su lista tampoco; la excepción es uno que falta en la
-lista pero es de un dueño que sí aparece: al crear la rama de una issue, avisa
-en una línea que no la tocó. Un revisor, en cambio, pide `REVISA_PR` se lance
-desde donde se lance, si algún tablero tiene `personas`.
+repositorio que no está en ningún tablero ni en `soloEtiqueta` tampoco; la excepción
+es uno que falta en las dos listas pero es de un dueño que aparece en un tablero: al
+crear la rama de una issue, avisa en una línea que no la tocó. Un revisor, en
+cambio, pide `REVISA_PR` se lance desde donde se lance, si algún tablero tiene
+`personas`.
 
 ## Límites
 
@@ -380,6 +414,10 @@ desde donde se lance, si algún tablero tiene `personas`.
   no la detiene: la revisa después de creada, y solo con `git switch` y `git
   checkout`.
 - **En PowerShell solo recuerda** hacerlo a mano: no frena nada ni toca GitHub.
+- Si no sabe de qué repositorio es, el aviso nombra la tarjeta aunque el repositorio sea de
+  solo etiqueta. Le pasa en PowerShell, donde no lee la carpeta, con el recordatorio de las
+  ramas, el de los revisores y el de una issue o un PR creado sin `-R` y sin enlace a la
+  vista; en Bash, cuando no sabe en qué carpeta corre la orden; y cuando el gancho falla.
 - No ve un revisor lanzado desde un script guardado en un archivo, ni con el
   nombre del programa en una variable, ni detrás de `xargs`, `find -exec`, `ssh` u
   otro envoltorio que no conoce, ni de uno con el valor de una opción suelto
@@ -436,11 +474,11 @@ desde donde se lance, si algún tablero tiene `personas`.
   admite `-q`, `-p` y `-n`, juntas o en su forma larga, `--depth=<n>` y tuberías a
   `tail`, `head`, `grep` o `cat`. De otra forma (con `;`, con otra orden en el medio,
   con `pull/<n>/head`) cuenta como empezar la rama. Si la rama es nueva y lleva el
-  número de una issue del tablero, después mira que su commit esté en `FETCH_HEAD` con
-  ese nombre. Si no está (el `fetch` falló y quedó otra rama de antes, o el mismo
-  comando siguió con un commit u otro `fetch`), avisa y no toca nada. No mira si está
-  al día: si el `fetch` falló y `FETCH_HEAD` ya tenía esa misma rama, nace en el commit
-  viejo y no avisa.
+  número de una issue de un repositorio de `tablero.json`, después mira que su commit
+  esté en `FETCH_HEAD` con ese nombre. Si no está (el `fetch` falló y quedó otra rama de
+  antes, o el mismo comando siguió con un commit u otro `fetch`), avisa y no toca nada.
+  No mira si está al día: si el `fetch` falló y `FETCH_HEAD` ya tenía esa misma rama, nace
+  en el commit viejo y no avisa.
 - Un nombre que no se lee en el comando (`x=$(...)`, o una variable sin definir) se
   mira después, en la rama en la que quedó la carpeta, y solo cuenta si nació con el
   comando. Con `git branch "$x"` o `git worktree add -b "$x"` no se entera; sin
@@ -472,8 +510,9 @@ desde donde se lance, si algún tablero tiene `personas`.
   mano.
 - Con `run_in_background`, el gancho mira el resultado apenas se lanza el
   comando: puede no encontrar todavía la rama, la issue o el PR.
-- Al crear una issue o un PR busca el enlace que imprime `gh`. Si el comando lo
-  guarda en una variable o lo manda a un archivo, avisa que no movió la tarjeta.
+- Al crear una issue o un PR en un repositorio con tablero busca el enlace que imprime
+  `gh`. Si el comando lo guarda en una variable o lo manda a un archivo, avisa que no
+  movió la tarjeta.
 - Un `Closes` agregado después de abrir el PR no mueve la tarjeta de la issue, y
   solo cuentan las issues del mismo repositorio que el PR.
 - Los agentes del ciclo verificado (`CICLO_TURNO=1`) y las sesiones de

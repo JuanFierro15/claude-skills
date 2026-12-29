@@ -84,10 +84,15 @@ export function validarConfig(datos) {
     };
   });
   if (datos.etiqueta !== undefined && !esTexto(datos.etiqueta)) throw new Error('«etiqueta» debe ser un texto no vacío');
-  return { etiqueta: datos.etiqueta ?? 'en proceso', tableros };
+  const { soloEtiqueta = [] } = datos;
+  // Una lista dentro de la lista también pasaría por REPO, que la convierte en texto.
+  if (!Array.isArray(soloEtiqueta) || !soloEtiqueta.every((r) => esTexto(r) && REPO.test(r))) throw new Error('«soloEtiqueta» debe ser una lista de <dueño>/<repo>');
+  return { etiqueta: datos.etiqueta ?? 'en proceso', tableros, soloEtiqueta };
 }
 const igual = (a, b) => a.toLowerCase() === b.toLowerCase();
 const tableroDe = (config, repo) => config.tableros.find((t) => t.repos.some((r) => igual(r, repo)));
+// Los de «soloEtiqueta» no tienen tablero, pero sí se les cuida la etiqueta y la asignación.
+const atendido = (config, repo) => Boolean(tableroDe(config, repo)) || config.soloEtiqueta.some((r) => igual(r, repo));
 const duenoConocido = (config, repo) => config.tableros.some((t) => [t.dueno, ...t.repos.map((r) => r.split('/')[0])].some((d) => igual(d, repo.split('/')[0])));
 // Sin «personas», un tablero tiene apagado todo lo de las revisiones.
 const conRevisiones = (tablero) => Boolean(tablero?.personas);
@@ -237,11 +242,11 @@ function moverTarjetas(consultar, tablero, proyecto, issues, elegir, rotulo = de
   return { hechas, quietas, fallas };
 }
 
+// Sin `tablero` (un repositorio de solo etiqueta) no hay tarjeta que mover ni que nombrar.
 function tomar(consultar, config, tablero, repo, numeros) {
-  const { etiqueta } = config, { enProceso, enRevision } = tablero.columnas;
-  const lineas = [], fallas = [];
+  const { etiqueta } = config, lineas = [], fallas = [];
   const c = consultarIssues(consultar, repo, numeros, etiqueta, tablero);
-  if (c.fallo) return { lineas, fallas: [`etiqueta, asignación y tarjeta de ${lista(numeros)}: ${c.fallo}`] };
+  if (c.fallo) return { lineas, fallas: [`${tablero ? 'etiqueta, asignación y tarjeta' : 'etiqueta y asignación'} de ${lista(numeros)}: ${c.fallo}`] };
   const mias = [];
   for (const [n, issue] of c.issues) {
     if (!issue) { lineas.push(`#${n} no es una issue de ${repo}: no se tocó nada.`); continue; }
@@ -273,11 +278,16 @@ function tomar(consultar, config, tablero, repo, numeros) {
     for (const { number: n } of sinAsignar) if (mal(`a${n}`) || !quedo(n)) fallas.push(`asignación de #${n}: ${motivo}`);
   }
 
-  // Una segunda rama de una issue que ya tiene su PR no la devuelve.
-  const t = moverTarjetas(consultar, tablero, c.proyecto, mias, (actual) => (actual !== null && igual(actual, enRevision) ? null : enProceso));
-  fallas.push(...t.fallas);
-  for (const q of t.quietas) if (!igual(q.columna, enProceso)) lineas.push(`La tarjeta de #${q.n} sigue en «${q.columna}».`);
-  if (!fallas.length && (partes.length || t.hechas.length)) lineas.push(`Issue ${lista(mias.map((i) => i.number))} tomada: etiqueta, asignación y tarjeta al día.`);
+  let movidas = 0;
+  if (tablero) {
+    const { enProceso, enRevision } = tablero.columnas;
+    // Una segunda rama de una issue que ya tiene su PR no la devuelve.
+    const t = moverTarjetas(consultar, tablero, c.proyecto, mias, (actual) => (actual !== null && igual(actual, enRevision) ? null : enProceso));
+    fallas.push(...t.fallas);
+    for (const q of t.quietas) if (!igual(q.columna, enProceso)) lineas.push(`La tarjeta de #${q.n} sigue en «${q.columna}».`);
+    movidas = t.hechas.length;
+  }
+  if (!fallas.length && (partes.length || movidas)) lineas.push(`Issue ${lista(mias.map((i) => i.number))} tomada: ${tablero ? 'etiqueta, asignación y tarjeta al día' : 'etiqueta y asignación al día (repositorio de solo etiqueta)'}.`);
   return { lineas, fallas };
 }
 
@@ -515,7 +525,10 @@ export function cerrarRevision([como, ...textos], env = process.env, gh = ejecut
 
   const consultar = crearConsulta({ env, gh }, LIMITE_DESPUES_MS), hechas = [], fallas = [];
   const falla = (pr, motivo) => fallas.push(`Tablero: no se anotó ${nombrePr(pr)}: ${motivo}.`);
-  for (const pr of prs) if (!tableroDe(config, pr.repo)) falla(pr, 'el repositorio no está en tablero.json');
+  for (const pr of prs) {
+    if (!atendido(config, pr.repo)) falla(pr, 'el repositorio no está en tablero.json');
+    else if (!tableroDe(config, pr.repo)) hechas.push(`Tablero: no hay nada que anotar en ${nombrePr(pr)}: es de un repositorio de solo etiqueta, donde no se anotan revisiones.`);
+  }
   for (const [tablero, grupo] of porTablero(prs, config)) {
     const c = consultarRevision(consultar, tablero, grupo);
     if (c.fallo) { for (const pr of grupo) falla(pr, c.fallo); continue; }
@@ -630,8 +643,10 @@ function antesDeRamas(acciones, config, medio) {
     if (a.tipo === 'cambio' || (a.tipo === 'bajada' && !issuesDeRama(a.rama).length)) continue;
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
+      // Crear una issue o un PR solo mueve tarjetas: sin tablero no hay nada que hacer.
+      const sirve = a.tipo === 'issue' || a.tipo === 'pr' ? tableroDe : atendido;
       // Al cerrar una issue sin decir el repositorio, manda el que imprima gh.
-      if (!repo || tableroDe(config, repo) || (a.tipo === 'cierre' && a.repo === null)) utiles.push({ ...a, repo, ...(a.tipo === 'bajada' && comoEstaba(a)) });
+      if (!repo || sirve(config, repo) || (a.tipo === 'cierre' && a.repo === null)) utiles.push({ ...a, repo, ...(a.tipo === 'bajada' && comoEstaba(a)) });
       continue;
     }
     const repo = repoEn(a.carpeta);
@@ -641,7 +656,7 @@ function antesDeRamas(acciones, config, medio) {
       if (sinRepo && (a.rama === null || issuesDeRama(a.rama).length)) utiles.push({ tipo: 'rama', carpeta: null, rama: a.rama });
       continue;
     }
-    if (!tableroDe(config, repo) && !duenoConocido(config, repo)) continue;
+    if (!atendido(config, repo) && !duenoConocido(config, repo)) continue;
     // La rama en la que estará la carpeta cuando le toque a esta orden.
     const previa = enCarpeta.has(a.carpeta) ? enCarpeta.get(a.carpeta) : ramaActual(a.carpeta);
     if (a.actual) enCarpeta.set(a.carpeta, a.rama);
@@ -649,7 +664,7 @@ function antesDeRamas(acciones, config, medio) {
     utiles.push({ ...a, antes: previa, ...estaba });
     // Una que ya existía no empieza la issue. Si el comando la borra y la crea otra vez,
     // se mira después.
-    if (!estaba.existia && tableroDe(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
+    if (!estaba.existia && atendido(config, repo)) porRepo.set(repo, [...(porRepo.get(repo) ?? []), ...issuesDeRama(a.rama)]);
   }
 
   const consultar = crearConsulta(medio, LIMITE_ANTES_MS), avisos = [];
@@ -702,7 +717,7 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
     // Sin saber su nombre, la rama en la que quedó puede ser una de antes.
     if ((a.existia || a.rama === null) && !esNueva({ ...a, rama }, inicio)) continue;
     const numeros = issuesDeRama(rama);
-    if (!tableroDe(config, repo)) {
+    if (!atendido(config, repo)) {
       if (numeros.length && duenoConocido(config, repo)) lineas.push(`${repo} no está en tablero.json: no se tocó ${lista(numeros)}. Si va en el tablero, agrégalo ahí.`);
       continue;
     }
@@ -722,7 +737,7 @@ function despuesDeRamas(acciones, inicio, config, consultar) {
 
 // FETCH_HEAD dice de qué rama es cada commit que trajo el último fetch. Si no es la que se
 // creó, el fetch falló y la rama salió de lo que había antes.
-function despuesDeBajar(acciones, inicio) {
+function despuesDeBajar(acciones, inicio, config) {
   const lineas = [];
   for (const a of acciones) {
     const { carpeta, rama, repo } = a;
@@ -731,7 +746,8 @@ function despuesDeBajar(acciones, inicio) {
     let traidas = '';
     try { traidas = readFileSync(resolve(carpeta, gitEn(carpeta, 'rev-parse', '--git-path', 'FETCH_HEAD')), 'utf8'); } catch { /* sin él no se comprueba */ }
     if (traidas.split('\n').some((l) => l.startsWith(punta) && l.includes(`\tbranch '${rama}' of `))) continue;
-    lineas.push(`No se comprobó que ${rama} sea la rama que bajaste: no coincide con FETCH_HEAD. No se tocó ${lista(issuesDeRama(rama))}. Si la estás empezando, mira quién la tiene y pon a mano la etiqueta, la asignación y la tarjeta.`);
+    const que = tableroDe(config, repo) ? 'la etiqueta, la asignación y la tarjeta' : 'la etiqueta y la asignación (repositorio de solo etiqueta)';
+    lineas.push(`No se comprobó que ${rama} sea la rama que bajaste: no coincide con FETCH_HEAD. No se tocó ${lista(issuesDeRama(rama))}. Si la estás empezando, mira quién la tiene y pon a mano ${que}.`);
   }
   return { lineas, fallas: [] };
 }
@@ -909,8 +925,8 @@ function issuesPorCerrar(acciones, texto, fallido, config, consultar) {
   const cierres = acciones.filter((a) => a.tipo === 'cierre');
   if (cierres.length) {
     const dichas = [...texto.matchAll(CERRADA)];
-    for (const [, repo, n] of dichas) if (tableroDe(config, repo)) sumar(repo, Number(n), true);
-    if (!dichas.length && !fallido && cierres.some((a) => !a.repo || tableroDe(config, a.repo))) fallas.push('etiqueta de la issue que se cerró: el comando no mostró cuál es');
+    for (const [, repo, n] of dichas) if (atendido(config, repo)) sumar(repo, Number(n), true);
+    if (!dichas.length && !fallido && cierres.some((a) => !a.repo || atendido(config, a.repo))) fallas.push('etiqueta de la issue que se cerró: el comando no mostró cuál es');
   }
   return { porRepo, lineas, fallas };
 }
@@ -962,10 +978,10 @@ export function limpiarCerradas([quitar, ...cuales], env = process.env, gh = eje
   if (quitar !== undefined && (quitar !== '--quitar' || !cuales.length || !(todos || cuales.every((r) => REPO.test(r))))) return { codigo: 2, lineas: [USO_CERRADAS] };
   const config = leerConfig(env);
   if (!config || config.error) return { codigo: 1, lineas: [`Tablero: ${config?.error ?? `no existe ${rutaConfig(env)}`}. No se tocó nada.`] };
-  const fuera = todos ? [] : cuales.filter((r) => !tableroDe(config, r));
+  const fuera = todos ? [] : cuales.filter((r) => !atendido(config, r));
   if (fuera.length) return { codigo: 2, lineas: [`${fuera.join(', ')} no está en tablero.json.`, USO_CERRADAS] };
 
-  const repos = config.tableros.flatMap((t) => t.repos)
+  const repos = [...config.tableros.flatMap((t) => t.repos), ...config.soloEtiqueta]
     .filter((r, i, lista) => lista.findIndex((o) => igual(o, r)) === i && (!quitar || todos || cuales.some((c) => igual(c, r))));
   const consultar = crearConsulta({ env, gh }, LIMITE_CERRADAS_MS), hechas = [], fallas = [], conMas = [];
   for (const repo of repos) {
@@ -1007,7 +1023,7 @@ function recordar(acciones, texto, config, fallido) {
     lineas.push(`Pon a mano la tarjeta de ${que}.`);
   }
   const cerradas = [...texto.matchAll(CERRADA)].map(([, repo]) => repo);
-  const cerro = acciones.some((a) => a.tipo === 'fusion' || (a.tipo === 'cierre' && (!cerradas.length || cerradas.some((r) => tableroDe(config, r)))));
+  const cerro = acciones.some((a) => a.tipo === 'fusion' || (a.tipo === 'cierre' && (!cerradas.length || cerradas.some((r) => atendido(config, r)))));
   if (cerro && !fallido) lineas.push(`Quita a mano la etiqueta «${config.etiqueta}» de las issues que se cerraron.`);
   return lineas.length ? { aviso: `Tablero: en PowerShell no se actualiza solo. ${lineas.join(' ')}` } : null;
 }
@@ -1022,7 +1038,7 @@ function despues(entrada, medio) {
   if (nota.ps) return recordar(nota.acciones, texto, config, fallido);
   const consultar = crearConsulta(medio, LIMITE_DESPUES_MS);
   const partes = [despuesDeRamas(nota.acciones.filter((a) => a.tipo === 'rama'), nota.inicio, config, consultar)];
-  partes.push(despuesDeBajar(nota.acciones.filter((a) => a.tipo === 'bajada'), nota.inicio));
+  partes.push(despuesDeBajar(nota.acciones.filter((a) => a.tipo === 'bajada'), nota.inicio, config));
   // Si el comando falló y no hay enlace, lo normal es que no se haya creado nada.
   if (nota.acciones.some((a) => a.tipo === 'issue') && !(fallido && !enlaces(texto, 'issues').size)) partes.push(despuesDeIssues(texto, config, consultar));
   if (nota.acciones.some((a) => a.tipo === 'pr') && !(fallido && !enlaces(texto, 'pull').size)) partes.push(despuesDePr(texto, config, consultar, nota.acciones));
