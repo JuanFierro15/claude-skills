@@ -7,7 +7,6 @@ import { ENV, RAIZ, antes, despues, estado, etiquetasQuitadas, ghFalso, git, iss
 
 const NOTAS = 'Equipo/notas', EN_NOTAS = 'git@github.com:Equipo/notas.git';
 const TABLERO = { url: 'https://github.com/users/Equipo/projects/1', repos: ['equipo/App'], personas: { yo: 'Miguel' } };
-const PS = { tool_name: 'PowerShell' };
 const suya = (n, extra = {}) => issue(n, { id: `N_${n}`, ...extra });
 const cerrada = (n) => suya(n, { state: 'CLOSED', etiquetas: ['en proceso'], asignados: ['yo'] });
 const configurar = (extra = {}) => ponerConfig({ tableros: [TABLERO], soloEtiqueta: [NOTAS], ...extra });
