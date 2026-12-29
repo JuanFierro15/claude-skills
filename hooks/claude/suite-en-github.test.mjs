@@ -912,6 +912,7 @@ test('C10: reconoce las formas equivalentes de la suite del CI', (t) => {
     'npm run check && npm test',
     'bash -c "npm run check && npm test"',
     'node x/con-limite.mjs --minutos 5 -- npm test',
+    'node x/con-limite.mjs --turno suite,navegador --minutos 5 -- npm test',
     'echo listo; npm test',
     '(npm test)',
     'npm test 2>&1',

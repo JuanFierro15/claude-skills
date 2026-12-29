@@ -466,7 +466,10 @@ node "$HOME/.claude/herramientas/procesos/con-limite.mjs" --minutos 360 --etique
   e2e no corren en paralelo, ni en worktrees distintos: el script cierra los
   navegadores headless huérfanos de cada turno sin poder saber de qué ciclo
   son, porque el perfil de Playwright va en `%TEMP%` y no en el
-  repositorio.
+  repositorio. Por eso el ciclo de un bloque con pruebas de navegador lleva
+  `--turno navegador` en su `con-limite`, antes de `--minutos`: si otra
+  sesión lo tiene, espera y arranca solo ([referencia/revision-pr.md](referencia/revision-pr.md),
+  sección 4, "El turno"; ahí dice qué hacer si `procesos` no trae turnos).
 - En un worktree no existe `planificacion/`, porque está excluida de git. Lo
   que el bloque use de ahí va con ruta absoluta o dentro de la carpeta del
   bloque. Los agentes corren en el `repo`, pero una ruta relativa en

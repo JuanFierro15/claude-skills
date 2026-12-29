@@ -29,7 +29,7 @@ test('claude de solo lectura con sonnet u opus', () => {
 });
 
 test('detrás de un envoltorio y dentro de funciones, bucles, subshells y bash -c', () => {
-  for (const c of [`node /x/con-limite.mjs --minutos 30 --log x -- ${AGY}`, `timeout 100 ${AGY}`, `env A=1 ${AGY}`, `f() { ${AGY}; }`, `for n in 1 2; do ${AGY}; done`,
+  for (const c of [`node /x/con-limite.mjs --minutos 30 --log x -- ${AGY}`, `node /x/con-limite.mjs --turno gemini --minutos 30 -- ${AGY}`, `timeout 100 ${AGY}`, `env A=1 ${AGY}`, `f() { ${AGY}; }`, `for n in 1 2; do ${AGY}; done`,
     `( cd x && ${AGY} )`, `true && ${AGY}`, `cat x | ${AGY}`, `${AGY} &`, `sleep 1 & ${AGY}`, `echo "$(${AGY})"`, `bash -c "${AGY}"`, `bash -lc '${AGY}'`,
     `sh -c '${AGY}'`, `zsh -c '${AGY}'`, `dash -c '${AGY}'`, `/usr/bin/bash.exe -c '${AGY}'`, `timeout 5 bash -c '${AGY}'`, `bash --norc -c '${AGY}'`, `bash -c -- '${AGY}'`]) {
     assert.deepEqual(programas(c), ['agy'], c);
