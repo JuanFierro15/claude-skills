@@ -131,7 +131,15 @@ Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
 
 1. **Neon `medium` revisa todos los PR.** Opus no está en la lista: es quien orquesta y
    ya revisó el diff primero.
-2. **En nivel alto se suma un segundo revisor** (decisión de Juan):
+2. **Si el proyecto no es comercial, Neon es el único revisor en todos los niveles**
+   (decisión de Juan): no entran Carbon ni DeepSeek, tampoco si el PR es delicado. No es
+   comercial lo que no se vende ni se entrega a un cliente: los proyectos personales y las
+   herramientas de trabajo (skills, ganchos, `procesos` y la configuración). Son
+   comerciales los sitios de clientes y su plantilla, y los productos que se venden. En la
+   duda, es comercial. Lo demás no cambia: el nivel, el ataque al diseño, qué bloquea y que
+   los de nivel alto esperan cuando no hay cuota de Gemini.
+3. **En un proyecto comercial, en nivel alto se suma un segundo revisor** (decisión de
+   Juan):
    - **si el PR es delicado, Carbon `high`,** y solo ahí. Es delicado si un error suyo
      puede dañar, borrar o mostrar datos, cambiar un cobro, cerrar procesos, publicar
      algo o abrir un hueco de seguridad, o si es un texto legal de nivel alto o una guía
@@ -146,7 +154,7 @@ Las rondas, las mutaciones y la re-revisión son iguales en los tres niveles.
    Los dos revisan por separado y con el mismo encargo: se juntan sus hallazgos, y el PR
    se aprueba solo si los dos aprueban. Se mira en cada ronda: un arreglo que agrega un
    borrado vuelve delicado el PR.
-3. **Sonnet `high` reemplaza a Neon** en normal y ligero, cuando no hay cuota de Gemini.
+4. **Sonnet `high` reemplaza a Neon** en normal y ligero, cuando no hay cuota de Gemini.
    No puede si implementó o verificó algún bloque del PR, si propuso el diseño que se usó
    o, en la tercera ronda, si decidió como supervisor (sección 5). Entonces el PR espera.
 
@@ -187,9 +195,10 @@ de Juan).
 | Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) | Neon | Neon y DeepSeek | Neon y Carbon | Espera |
 | Hecho por Opus, sin bloques | Neon | Neon y DeepSeek | Neon y Carbon | Sonnet |
 
-Quien no tiene NaN, como Miguel, o no tiene cupo de DeepSeek, lee «Neon» donde dice «Neon
-y DeepSeek». Si un PR mezcla bloques de varias filas, o es uno de los tres casos sin
-Carbon, se aplica el procedimiento, no la tabla.
+La tabla es para proyectos comerciales: en los demás, donde dice «Neon y DeepSeek» o «Neon
+y Carbon» se lee «Neon». Quien no tiene NaN, como Miguel, o no tiene cupo de DeepSeek,
+también lee «Neon» donde dice «Neon y DeepSeek». Si un PR mezcla bloques de varias filas,
+o es uno de los tres casos sin Carbon, se aplica el procedimiento, no la tabla.
 
 ## 2. Cuota de Gemini
 
