@@ -209,6 +209,29 @@ test('crear issues y PR', () => {
   for (const c of ['gh issue list', 'gh pr view create', 'gh pr create --help', 'gh pr create --dry-run', 'gh repo create', 'gh label create issue', 'echo gh pr create', 'gh']) assert.deepEqual(tipos(c), [], c);
 });
 
+test('fusionar un PR: cuál es y de qué repositorio', () => {
+  const de = (c) => analizar(c, BASE).map(({ tipo, repo, carpeta, numero }) => [tipo, repo, carpeta, numero]);
+  for (const c of ['gh pr merge 50 -R a/b --merge', 'gh pr merge 50 --repo a/b -s -d', 'gh pr merge 50 --repo=a/b --merge', 'gh -R a/b pr merge 50 --merge', 'gh.exe pr merge 50 -R a/b', 'r=a/b; gh pr merge 50 -R "$r"']) assert.deepEqual(de(c), [['fusion', 'a/b', BASE, 50]], c);
+  assert.deepEqual(de('gh pr merge 999999999 -R a/b'), [['fusion', 'a/b', BASE, 999999999]]);
+  // Sin un número justo después de `merge`, o sin repositorio, no se sabe cuál es.
+  for (const c of ['gh pr merge -R a/b', 'gh pr merge -t 12 50 -R a/b', 'gh pr merge fix/39-x -R a/b', 'gh pr merge "$n" -R a/b', 'gh pr merge 0 -R a/b', 'gh pr merge 5x -R a/b', 'gh pr merge 1234567890 -R a/b']) assert.deepEqual(de(c), [['fusion', 'a/b', BASE, null]], c);
+  assert.deepEqual(de('gh pr merge 50 --merge'), [['fusion', null, BASE, null]]);
+  // Con un `-R` que no se lee, la carpeta no dice cuál es.
+  for (const c of ['gh pr merge 50 -R "$r"', 'gh pr merge 50 --repo "$r"']) assert.deepEqual(de(c), [['fusion', null, null, null]], c);
+  for (const c of ['gh pr merge --help', 'gh pr view merge', 'gh issue merge 5', 'gh merge pr 5', 'git merge pr', `echo "gh pr merge 50 -R a/b"`]) assert.deepEqual(de(c), [], c);
+});
+
+test('cerrar una issue: de qué repositorio es, si se puede leer', () => {
+  const de = (c) => analizar(c, BASE).map(({ tipo, repo, carpeta }) => [tipo, repo, carpeta]);
+  for (const c of ['gh issue close 39', 'gh issue close "$n"', 'gh issue close -c hola 39', 'gh issue close']) assert.deepEqual(de(c), [['cierre', null, BASE]], c);
+  for (const c of ['gh issue close 39 -R a/b', 'gh issue close 39 -R github.com/a/b', 'gh issue close 39 -R https://github.com/a/b', 'gh issue close https://github.com/a/b/issues/39', 'gh issue close http://github.com/a/b/issues/39', 'gh issue close HTTPS://GitHub.com/a/b/issues/39', 'gh issue close https://github.com/a/b/pull/39 -R c/d']) assert.deepEqual(de(c), [['cierre', 'a/b', BASE]], c);
+  // Un enlace en el comentario no es la issue que se cierra.
+  for (const c of ['gh issue close 39 -c https://github.com/a/b/issues/3', 'gh issue close --comment=https://github.com/a/b/issues/3 39', 'gh issue close https://github.com/a/b/issues/nueva', 'gh issue close https://github.com/x/a/b/issues/3']) assert.deepEqual(de(c), [['cierre', null, BASE]], c);
+  assert.deepEqual(de('gh issue close 39 -R "$r"'), [['cierre', null, null]]);
+  assert.deepEqual(de('for n in 1 2; do gh issue close $n; done'), [['cierre', null, null]]);
+  for (const c of ['gh pr close 39', 'gh issue view close', 'gh issue close --help', 'gh issue reopen 39']) assert.deepEqual(de(c), [], c);
+});
+
 test('un comando raro o enorme termina pronto y no lanza', () => {
   const inicio = Date.now();
   for (const c of ['git switch -c', "git switch -c 'abierta", 'git switch -c "abierta $(', 'cat <<', 'cat <<EOF\nsin cerrar', ')))', '$(', '`', '\\', '((((', '$((', '${',
