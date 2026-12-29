@@ -1,6 +1,7 @@
-// Lee un comando de Bash o PowerShell y dice qué ramas, issues y PR crearía, sin
-// ejecutar nada. Separa las órdenes como lo hace la terminal: un texto entre
-// comillas, un comentario o el cuerpo de un heredoc no son órdenes.
+// Lee un comando de Bash o PowerShell y dice qué ramas, issues y PR crearía, y qué
+// PR fusionaría o issues cerraría, sin ejecutar nada. Separa las órdenes como lo hace
+// la terminal: un texto entre comillas, un comentario o el cuerpo de un heredoc no son
+// órdenes.
 
 import { homedir } from 'node:os';
 import { statSync } from 'node:fs';
@@ -296,17 +297,28 @@ function accionDeGit(args, carpeta, irA) {
 function accionDeGh(args, carpeta) {
   if (args.some((a) => a === '--help' || a === '-h' || a === '--dry-run')) return null;
   const propias = [];
-  let repo = null;
+  let repo = null, ilegible = false;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '-R' || args[i] === '--repo') repo = args[++i] ?? null;
+    if (args[i] === '-R' || args[i] === '--repo') { repo = args[++i] ?? null; ilegible = repo === null; }
     else if (args[i]?.startsWith('--repo=')) repo = args[i].slice(7);
     else if (typeof args[i] !== 'string' || !args[i].startsWith('-')) propias.push(args[i]);
   }
-  if (propias[1] !== 'create' && propias[1] !== 'new') return null;
-  return propias[0] === 'issue' || propias[0] === 'pr' ? { tipo: propias[0], repo, carpeta } : null;
+  const [tipo, orden] = propias, pedido = args[args.indexOf(orden) + 1] ?? '';
+  // Con un `-R` que no se puede leer, la carpeta no dice de qué repositorio es.
+  const donde = ilegible ? null : carpeta;
+  if (tipo === 'pr' && orden === 'merge') return { tipo: 'fusion', repo, carpeta: donde, numero: repo !== null && /^[1-9]\d{0,8}$/.test(pedido) ? Number(pedido) : null };
+  if (tipo === 'issue' && orden === 'close') {
+    // Como en gh, el repositorio de la URL manda sobre el `-R`, que admite `[host/]dueño/repo`.
+    const deUrl = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/(?:issues|pull)\/\d+/i.exec(pedido)?.[1];
+    return { tipo: 'cierre', repo: deUrl ?? repo?.split('/').slice(-2).join('/') ?? null, carpeta: donde };
+  }
+  if (orden !== 'create' && orden !== 'new') return null;
+  return tipo === 'issue' || tipo === 'pr' ? { tipo, repo, carpeta } : null;
 }
 
-// Lista de { tipo, ... }: 'rama' (crea una), 'cambio' (pasa a otra), 'issue' y 'pr'.
+// Lista de { tipo, ... }: 'rama' (crea una), 'cambio' (pasa a otra), 'issue' y 'pr'
+// (los crea), 'fusion' (de un PR; `numero` es null si no se sabe cuál) y 'cierre' (de
+// una issue: cuál lo dice gh al terminar).
 //
 // `carpeta` es null si no se sabe con certeza en cuál corre la orden, y ante la
 // duda es null. Un `cd` solo vale si va a una carpeta que existe, escrita en el

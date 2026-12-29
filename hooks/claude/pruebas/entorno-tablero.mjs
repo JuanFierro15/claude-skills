@@ -24,6 +24,14 @@ Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(RAIZ, 'gitconfig'), GIT_CON
 // GitHub de mentira: aplica sobre `e` las consultas del gancho.
 const CAMPOS = { Revisa: ['Miguel', 'Juan'], 'Estado revisión': ['En curso', 'Falta otro revisor', 'Correcciones', 'Aprobado'] };
 let e, hechas = [], esperas = [], alEsperar = null;
+// Cada etiqueta tiene su identificador. Las issues de `e.issues` son de Equipo/app; las de
+// otro repositorio van en `e.otros`, por su nombre en minúsculas y con un `id` propio.
+const idEtiqueta = (name) => (/^en proceso$/i.test(name) ? 'L_1' : 'L_' + name);
+// Como el de verdad, el identificador solo llega si la consulta lo pide.
+const etiquetaLeida = (query) => (name) => ({ ...(query.includes('labels(first:100){nodes{id name}}') && { id: idEtiqueta(name) }), name });
+const issuesDe = (v) => e.otros?.[`${v.dueno}/${v.nombre}`.toLowerCase()] ?? e.issues;
+// Cada etiqueta quitada, con el estado de su issue en la última lectura.
+let quitadas = [], leidas = {};
 export function ghFalso(cuerpo) {
   const { query, variables: v } = JSON.parse(cuerpo);
   hechas.push(query);
@@ -32,7 +40,7 @@ export function ghFalso(cuerpo) {
   if (e.sinPermiso && /ProjectV2/.test(query)) return { status: 1, stdout: '{"errors":[{"message":"Your token has not been granted the required scopes to execute this query."}]}', stderr: '' };
   const data = {}, errors = [];
   // Las tarjetas de PR viven en el propio PR, con `id` PR_<n>.
-  const porId = (id) => Object.values(e.issues).find((i) => i.id === id) ?? e.prs[id.replace('PR_', '')];
+  const porId = (id) => [e.issues, ...Object.values(e.otros ?? {})].flatMap((r) => Object.values(r)).find((i) => i.id === id) ?? e.prs[id.replace('PR_', '')];
   const nodos = (l) => ({ nodes: l });
   const mal = (clave, message) => { data[clave] = null; errors.push({ message, path: [clave] }); };
   const campos = e.campos ?? CAMPOS;
@@ -81,15 +89,28 @@ export function ghFalso(cuerpo) {
   } else if (query.includes('pullRequest(')) {
     const pr = e.prs[v.n];
     data.repository = { pullRequest: pr ? { id: 'PR_' + v.n, isDraft: false, state: 'OPEN', body: '', headRefName: 'fix/x', ...pr, closingIssuesReferences: nodos((pr.cierra ?? []).map(([repo, number]) => ({ number, repository: { nameWithOwner: repo } }))) } : null };
+    if (pr?.fallaEnlaces) { data.repository.pullRequest.closingIssuesReferences = null; errors.push({ message: 'no se pudieron leer las issues', path: ['repository', 'pullRequest', 'closingIssuesReferences'] }); }
+  } else if (query.includes('issues(first:100,states:CLOSED,labels:[$etiqueta])')) {
+    const repo = `${v.dueno}/${v.nombre}`.toLowerCase();
+    if (e.ilegibles?.includes(repo)) mal('repository', 'sin acceso al repositorio');
+    else {
+      // Con `listaTodo` devuelve también las que no se pidieron.
+      const todas = Object.entries(issuesDe(v)).filter(([, i]) => e.listaTodo || (i.state === 'CLOSED' && i.etiquetas.some((l) => l.toLowerCase() === v.etiqueta.toLowerCase())));
+      for (const [, i] of todas) leidas[i.id] = i.state;
+      data.repository = { issues: { pageInfo: { hasNextPage: todas.length > 100 }, nodes: todas.slice(0, 100).map(([n, i]) => ({ id: i.id, number: Number(n), state: i.state, labels: nodos(i.etiquetas.map(etiquetaLeida(query))) })) } };
+      if (e.listaAMedias) errors.push({ message: 'faltan issues', path: ['repository', 'issues', 'nodes', 0] });
+    }
   } else if (/^query/.test(query)) {
     data.viewer = { id: 'U_yo', login: 'yo' };
     data.repository = e.sinRepo ? null : { id: 'R_1', label: e.sinEtiqueta ? null : { id: 'L_1' } };
     for (const m of query.matchAll(/i(\d+):issue/g)) {
-      const i = e.issues[m[1]];
+      const i = issuesDe(v)[m[1]];
       if (!data.repository) break;
+      if (i?.fallaLeer) { data.repository['i' + m[1]] = null; errors.push({ message: i.fallaLeer, path: ['repository', 'i' + m[1]] }); continue; }
       if (!i) { data.repository['i' + m[1]] = null; errors.push({ type: 'NOT_FOUND', message: 'Could not resolve to an Issue' }); continue; }
       data.repository['i' + m[1]] = { id: i.id, number: Number(m[1]), state: i.state, assignees: nodos(i.asignados.map((login) => ({ login }))),
-        labels: nodos(i.etiquetas.map((name) => ({ name }))), timelineItems: nodos((i.eventos ?? []).map(([login, name]) => ({ actor: login && { login }, label: { name } }))) };
+        labels: nodos(i.etiquetas.map(etiquetaLeida(query))), timelineItems: nodos((i.eventos ?? []).map(([login, name]) => ({ actor: login && { login }, label: { name } }))) };
+      leidas[i.id] = i.state;
     }
     if (v.duenoTablero) data.tablero = { projectV2: e.sinTablero ? null : { id: 'P_1', field: { id: 'F_1', options: e.columnas.map((name) => ({ id: 'O_' + name, name })) } } };
   }
@@ -97,6 +118,13 @@ export function ghFalso(cuerpo) {
     for (const m of query.matchAll(/(\w+):addLabelsToLabelable\(input:\{labelableId:"(\w+)"/g)) {
       if (e.fallaEtiqueta) { mal(m[1], 'sin permiso para etiquetar'); continue; }
       porId(m[2]).etiquetas.push('en proceso'); data[m[1]] = { clientMutationId: null };
+    }
+    for (const [, alias, id, etiqueta] of query.matchAll(/(\w+):removeLabelsFromLabelable\(input:\{labelableId:"(\w+)",labelIds:\["([^"]+)"\]\}\)/g)) {
+      const i = porId(id);
+      quitadas.push({ id, etiqueta, leida: leidas[id] });
+      if (i.fallaQuitar) { mal(alias, i.fallaQuitar); continue; }
+      i.etiquetas = i.etiquetas.filter((name) => idEtiqueta(name) !== etiqueta);
+      data[alias] = { clientMutationId: null };
     }
     for (const m of query.matchAll(/(\w+):addAssigneesToAssignable\(input:\{assignableId:"(\w+)"/g)) {
       const i = porId(m[2]);
@@ -158,8 +186,9 @@ export const estado = () => structuredClone(e);
 // Cambia el estado sin empezar de cero, p. ej. quién tiene la sesión de gh.
 export const tocar = (cambiar) => cambiar(e);
 export const llamadas = () => [...hechas];
+export const etiquetasQuitadas = () => [...quitadas];
 export const notas = () => (existsSync(NOTAS) ? readdirSync(NOTAS) : []);
-beforeEach(() => { ponerConfig(); ponerEstado(); hechas = []; esperas = []; alEsperar = null; rmSync(NOTAS, { recursive: true, force: true }); });
+beforeEach(() => { ponerConfig(); ponerEstado(); hechas = []; esperas = []; alEsperar = null; quitadas = []; leidas = {}; rmSync(NOTAS, { recursive: true, force: true }); });
 
 // La espera del gancho no espera: se anota y puede cambiar el estado, como lo
 // haría una automatización del tablero mientras tanto.

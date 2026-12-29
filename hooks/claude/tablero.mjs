@@ -1,6 +1,6 @@
 // Gancho de Claude Code: mantiene al día el tablero de GitHub cuando se toma una
-// issue, se crea una, se abre un PR o se lanza su revisión. Qué hace y cómo se
-// activa: ../README.md.
+// issue, se crea una, se abre un PR o se lanza su revisión, y quita la etiqueta de
+// las issues que se cierran. Qué hace y cómo se activa: ../README.md.
 //
 // Corre dos veces por comando. Antes (PreToolUse) lee el comando, detiene la rama
 // de una issue que tiene otra persona y la revisión de un PR que ya lleva otra,
@@ -9,7 +9,8 @@
 // verdad y actualiza GitHub. Así el segundo paso no vuelve a leer el comando ni
 // depende de la carpeta en la que quedó la sesión.
 //
-// `--revision` anota a mano cómo terminó una revisión.
+// `--revision` anota a mano cómo terminó una revisión, y `--cerradas` muestra las
+// issues cerradas que siguen con la etiqueta, o se la quita.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -30,8 +31,15 @@ export const LIMITE_TOTAL_MS = 38000;
 // La segunda lectura y lo que repone: su propio límite, y lo menos que vale la pena.
 const LIMITE_REPONER_MS = 10000;
 const MINIMO_REPONER_MS = 2000;
+// GitHub cierra las issues de un PR hasta 2 s después de fusionarlo.
+const ESPERA_CIERRE_MS = 1500;
+const ESPERAS_CIERRE = 3;
+const LIMITE_CERRADAS_MS = 60000;
 const LIMITE_LLAMADA_MS = 10000;
 const NOTA_VIEJA_MS = 24 * 60 * 60 * 1000;
+// Una fusión que el CI rechaza deja su nota sin recoger, y mientras haya una, cada
+// comando arranca node. Una hora alcanza para esperar una aprobación.
+const NOTA_DE_CIERRE_VIEJA_MS = 60 * 60 * 1000;
 const COLUMNAS = { planteado: 'Planteado', enProceso: 'En proceso', enRevision: 'En revisión' };
 const ESTADOS_REVISION = { enCurso: 'En curso', faltaOtro: 'Falta otro revisor', correcciones: 'Correcciones', aprobado: 'Aprobado' };
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -39,7 +47,7 @@ const TABLERO = /^https:\/\/github\.com\/(?:users|orgs)\/([\w-]+)\/projects\/(\d
 
 // Lo primero que se mira: casi todos los comandos salen aquí.
 const deRamas = (comando) => (/\bgit\b/i.test(comando) && /\b(?:switch|checkout|branch|worktree)\b/.test(comando))
-  || (/\bgh\b/i.test(comando) && /\b(?:issue|pr)\b/.test(comando) && /\b(?:create|new)\b/.test(comando));
+  || (/\bgh\b/i.test(comando) && /\b(?:issue|pr)\b/.test(comando) && /\b(?:create|new|merge|close)\b/.test(comando));
 // Sin nada que no sea letra o guion, para no perder un nombre escrito con comillas,
 // escapes o continuaciones de línea: si de verdad es un revisor lo decide
 // `revisores`. `--print` y `--prompt` también llevan `-p`.
@@ -149,7 +157,7 @@ function proyectoDe({ data, errores }) {
 
 function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
   const [dueno, nombre] = repo.split('/');
-  const pedidas = numeros.map((n) => `i${n}:issue(number:${n}){id number state assignees(first:20){nodes{login}} labels(first:100){nodes{name}} timelineItems(last:50,itemTypes:LABELED_EVENT){nodes{... on LabeledEvent{actor{login} label{name}}}}}`);
+  const pedidas = numeros.map((n) => `i${n}:issue(number:${n}){id number state assignees(first:20){nodes{login}} labels(first:100){nodes{id name}} timelineItems(last:50,itemTypes:LABELED_EVENT){nodes{... on LabeledEvent{actor{login} label{name}}}}}`);
   const proyecto = tablero ? ' tablero:repositoryOwner(login:$duenoTablero){... on ProjectV2Owner{projectV2(number:$numero){id field(name:$campo){... on ProjectV2SingleSelectField{id options{id name}}}}}}' : '';
   const r = consultar(
     `query($dueno:String!,$nombre:String!,$etiqueta:String!${tablero ? ',$duenoTablero:String!,$numero:Int!,$campo:String!' : ''}){viewer{id login} repository(owner:$dueno,name:$nombre){id label(name:$etiqueta){id} ${pedidas.join(' ')}}${proyecto}}`,
@@ -160,7 +168,14 @@ function consultarIssues(consultar, repo, numeros, etiqueta, tablero = null) {
   if (r.fallo) return r;
   if (!r.data.viewer || !r.data.repository) return { fallo: enUnaLinea(r.errores[0]?.message) || 'respuesta inesperada de GitHub' };
   const issues = new Map(numeros.map((n) => [n, r.data.repository[`i${n}`] ?? null]));
-  return { yo: r.data.viewer, repositorio: r.data.repository, issues, proyecto: proyectoDe(r) };
+  return { yo: r.data.viewer, repositorio: r.data.repository, issues, proyecto: proyectoDe(r), errores: r.errores };
+}
+
+function consultarPr(consultar, repo, n) {
+  const [dueno, nombre] = repo.split('/');
+  const r = consultar('query($dueno:String!,$nombre:String!,$n:Int!){repository(owner:$dueno,name:$nombre){pullRequest(number:$n){id state isDraft body headRefName closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}', { dueno, nombre, n });
+  const pr = r.data?.repository?.pullRequest;
+  return pr ? { pr, errores: r.errores } : { fallo: r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no devolvió el PR') };
 }
 
 // Quién tiene la issue, si es otra persona: los asignados sin contar conmigo o,
@@ -532,15 +547,24 @@ const QUE_HACER = 'Díselo a la persona con la que trabajas: hay que hablar con 
 const carpetaNotas = (env) => env.TABLERO_NOTAS || join(homedir(), '.claude', 'tablero-notas');
 const rutaNota = (env, id) => (typeof id === 'string' && /^[\w-]{1,200}$/.test(id) ? join(carpetaNotas(env), `${id}.json`) : null);
 
+const esDeCierre = (a) => a.tipo === 'fusion' || a.tipo === 'cierre';
+
+// Las de comandos que no llegaron a correr no las recoge nadie.
+function borrarNotasViejas(carpeta) {
+  if (!existsSync(carpeta)) return;
+  for (const f of readdirSync(carpeta)) {
+    const nota = join(carpeta, f);
+    try {
+      const edad = Date.now() - statSync(nota).mtimeMs;
+      if (edad > NOTA_VIEJA_MS || (edad > NOTA_DE_CIERRE_VIEJA_MS && JSON.parse(readFileSync(nota, 'utf8')).acciones.every(esDeCierre))) rmSync(nota);
+    } catch { /* la borró otra sesión, o está dañada y espera las 24 h */ }
+  }
+}
 function guardarNota(env, id, nota) {
   const ruta = rutaNota(env, id);
   if (!ruta) throw new Error('el comando no trae identificador');
   mkdirSync(dirname(ruta), { recursive: true });
-  // Las de comandos que no llegaron a correr no las recoge nadie.
-  for (const f of readdirSync(dirname(ruta))) {
-    const vieja = join(dirname(ruta), f);
-    try { if (Date.now() - statSync(vieja).mtimeMs > NOTA_VIEJA_MS) rmSync(vieja); } catch { /* la borró otra sesión */ }
-  }
+  borrarNotasViejas(dirname(ruta));
   writeFileSync(ruta, JSON.stringify(nota));
 }
 function sacarNota(env, id) {
@@ -606,7 +630,8 @@ function antesDeRamas(acciones, config, medio) {
     if (a.tipo === 'cambio' || (a.tipo === 'bajada' && !issuesDeRama(a.rama).length)) continue;
     if (a.tipo !== 'rama') {
       const repo = a.repo ?? repoEn(a.carpeta);
-      if (!repo || tableroDe(config, repo)) utiles.push({ ...a, repo, ...(a.tipo === 'bajada' && comoEstaba(a)) });
+      // Al cerrar una issue sin decir el repositorio, manda el que imprima gh.
+      if (!repo || tableroDe(config, repo) || (a.tipo === 'cierre' && a.repo === null)) utiles.push({ ...a, repo, ...(a.tipo === 'bajada' && comoEstaba(a)) });
       continue;
     }
     const repo = repoEn(a.carpeta);
@@ -799,15 +824,14 @@ function despuesDePr(texto, config, consultar, acciones) {
     return { lineas, fallas: [`${que}: el comando no mostró el enlace del PR`] };
   }
   for (const [repo, numeros] of abiertos) {
-    const tablero = tableroDe(config, repo), [dueno, nombre] = repo.split('/');
+    const tablero = tableroDe(config, repo);
     if (!tablero) continue;
     const propia = conRevisiones(tablero);
     for (const n of numeros) {
-      const r = consultar('query($dueno:String!,$nombre:String!,$n:Int!){repository(owner:$dueno,name:$nombre){pullRequest(number:$n){id state isDraft body headRefName closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}', { dueno, nombre, n });
-      const pr = r.data?.repository?.pullRequest;
-      if (!pr) {
+      const { pr, fallo } = consultarPr(consultar, repo, n);
+      if (fallo) {
         const que = propia ? `tarjeta del PR #${n} y de la issue que cierra` : `tarjeta de la issue del PR #${n}`;
-        fallas.push(`${que}: ${r.fallo ?? (enUnaLinea(r.errores[0]?.message) || 'GitHub no devolvió el PR')}`);
+        fallas.push(`${que}: ${fallo}`);
         continue;
       }
       if (pr.state !== 'OPEN') continue;
@@ -834,6 +858,141 @@ function despuesDePr(texto, config, consultar, acciones) {
   return { lineas, fallas, nuevas };
 }
 
+const etiquetaDe = (issue, etiqueta) => issue.labels.nodes.find((l) => igual(l.name, etiqueta));
+
+// Le quita su etiqueta a cada { id, etiqueta, nombre }: quien llama ya leyó que
+// está cerrada. De a 10, porque cada llamada a gh tiene su límite.
+function quitarEtiqueta(consultar, issues) {
+  const hechas = [], fallas = [];
+  for (let i = 0; i < issues.length; i += 10) {
+    const tanda = issues.slice(i, i + 10);
+    const r = consultar(`mutation{${tanda.map((q, k) => `q${k}:removeLabelsFromLabelable(input:{labelableId:${JSON.stringify(q.id)},labelIds:[${JSON.stringify(q.etiqueta)}]}){clientMutationId}`).join(' ')}}`);
+    tanda.forEach((q, k) => {
+      if (!r.fallo && r.data[`q${k}`]) hechas.push(q.nombre);
+      else fallas.push(`etiqueta de ${q.nombre}: ${motivoEn(r, `q${k}`) || 'GitHub no la quitó'}`);
+    });
+  }
+  return { hechas, fallas };
+}
+
+// Lo que gh escribe al principio de su línea al cerrar una issue, o si ya lo estaba.
+const CERRADA = /^(?:✓ Closed issue|! Issue(?=.* is already closed$)) ([\w.-]+\/[\w.-]+)#(\d+) \(/gm;
+
+// Las issues que cierran los PR fusionados y las que gh dijo que cerró, en
+// `porRepo`: repositorio → número → si hay que esperar a que GitHub la cierre.
+function issuesPorCerrar(acciones, texto, fallido, config, consultar) {
+  const lineas = [], fallas = [], porRepo = new Map();
+  const sumar = (repo, n, esperar) => {
+    const clave = [...porRepo.keys()].find((r) => igual(r, repo)) ?? repo, numeros = porRepo.get(clave) ?? new Map();
+    porRepo.set(clave, numeros.set(n, esperar || numeros.get(n) === true));
+  };
+  for (const { repo, numero } of acciones.filter((a) => a.tipo === 'fusion')) {
+    if (numero === null) {
+      if (!fallido) fallas.push('etiqueta de las issues del PR fusionado: no se pudo leer en el comando cuál es');
+      continue;
+    }
+    const cual = nombrePr({ repo, numero }), { pr, fallo, errores } = consultarPr(consultar, repo, numero);
+    if (fallo) { fallas.push(`etiqueta de las issues del PR ${cual}: ${fallo}`); continue; }
+    if (pr.state !== 'MERGED') {
+      if (!fallido) lineas.push(`El PR ${cual} no está fusionado: no se tocó ninguna etiqueta.`);
+      continue;
+    }
+    // GitHub puede devolver el PR sin alguna de sus issues, o sin ninguna.
+    if (errores.length) fallas.push(`etiqueta de alguna issue del PR ${cual}: ${motivoDe(errores[0])}`);
+    const enlazadas = (pr.closingIssuesReferences?.nodes ?? []).filter(Boolean);
+    for (const { number: n, repository: { nameWithOwner } } of enlazadas) {
+      if (igual(nameWithOwner, repo)) sumar(repo, n, true);
+      else lineas.push(`${nameWithOwner}#${n} es de otro repositorio: no se tocó.`);
+    }
+    for (const n of [...issuesQueCierra({ ...pr, closingIssuesReferences: { nodes: enlazadas } }, repo), ...issuesDeRama(pr.headRefName)]) sumar(repo, n, false);
+  }
+  const cierres = acciones.filter((a) => a.tipo === 'cierre');
+  if (cierres.length) {
+    const dichas = [...texto.matchAll(CERRADA)];
+    for (const [, repo, n] of dichas) if (tableroDe(config, repo)) sumar(repo, Number(n), true);
+    if (!dichas.length && !fallido && cierres.some((a) => !a.repo || tableroDe(config, a.repo))) fallas.push('etiqueta de la issue que se cerró: el comando no mostró cuál es');
+  }
+  return { porRepo, lineas, fallas };
+}
+
+// Quita la etiqueta de las issues que quedaron cerradas. Una abierta no se toca.
+function despuesDeCerrar(acciones, texto, fallido, config, medio) {
+  const resta = () => LIMITE_TOTAL_MS - (Date.now() - medio.inicio), consultar = crearConsulta(medio, resta());
+  const { porRepo, lineas, fallas } = issuesPorCerrar(acciones, texto, fallido, config, consultar);
+  const nombre = (repo, n) => `${porRepo.size > 1 ? repo : ''}#${n}`, quitadas = [];
+  let turno = porRepo;
+  for (let esperas = 0; turno.size; esperas++) {
+    const abiertas = new Map();
+    for (const [repo, numeros] of turno) {
+      const c = consultarIssues(consultar, repo, [...numeros.keys()], config.etiqueta), porQuitar = [];
+      if (c.fallo) { fallas.push(`etiqueta de ${[...numeros.keys()].map((n) => nombre(repo, n)).join(', ')}: ${c.fallo}`); continue; }
+      for (const [n, issue] of c.issues) {
+        if (!issue?.labels) {
+          // El número de una rama puede no ser de una issue, y gh también cierra PR.
+          const error = c.errores.find((e) => e.path?.includes(`i${n}`)) ?? c.errores.find((e) => !e.path);
+          if (error?.type !== 'NOT_FOUND') fallas.push(`etiqueta de ${nombre(repo, n)}: ${motivoDe(error) ?? 'GitHub no la devolvió'}`);
+        } else if (issue.state === 'CLOSED') {
+          const etiqueta = etiquetaDe(issue, config.etiqueta);
+          if (etiqueta) porQuitar.push({ id: issue.id, etiqueta: etiqueta.id, nombre: nombre(repo, n) });
+        } else if (numeros.get(n)) abiertas.set(repo, (abiertas.get(repo) ?? new Map()).set(n, true));
+        else lineas.push(`${nombre(repo, n)} sigue abierta: no se tocó.`);
+      }
+      const r = quitarEtiqueta(consultar, porQuitar);
+      quitadas.push(...r.hechas);
+      fallas.push(...r.fallas);
+    }
+    const faltan = [...abiertas].flatMap(([repo, numeros]) => [...numeros.keys()].map((n) => nombre(repo, n)));
+    if (!faltan.length) break;
+    if (esperas === ESPERAS_CIERRE) { lineas.push(...faltan.map((f) => `${f} sigue abierta: no se tocó.`)); break; }
+    if (resta() <= ESPERA_CIERRE_MS) { fallas.push(...faltan.map((f) => `etiqueta de ${f}: sigue abierta y no quedaba tiempo para esperar a que se cierre`)); break; }
+    medio.esperar(ESPERA_CIERRE_MS);
+    turno = abiertas;
+  }
+  if (quitadas.length) lineas.unshift(`Etiqueta «${config.etiqueta}» quitada de ${quitadas.join(', ')}.`);
+  return { lineas, fallas };
+}
+
+const QUITAR_CERRADAS = 'node tablero.mjs --cerradas --quitar <dueño>/<repo> [<dueño>/<repo> ...], o node tablero.mjs --cerradas --quitar --todos';
+const USO_CERRADAS = `uso: node tablero.mjs --cerradas, para verlas. Para quitarles la etiqueta: ${QUITAR_CERRADAS}`;
+
+// Muestra las issues cerradas que siguen con la etiqueta, o se la quita. Devuelve
+// { codigo, lineas }: 0 todo bien, 1 algo falló, 2 mal escrito.
+export function limpiarCerradas([quitar, ...cuales], env = process.env, gh = ejecutarGh) {
+  const todos = cuales.length === 1 && cuales[0] === '--todos';
+  if (quitar !== undefined && (quitar !== '--quitar' || !cuales.length || !(todos || cuales.every((r) => REPO.test(r))))) return { codigo: 2, lineas: [USO_CERRADAS] };
+  const config = leerConfig(env);
+  if (!config || config.error) return { codigo: 1, lineas: [`Tablero: ${config?.error ?? `no existe ${rutaConfig(env)}`}. No se tocó nada.`] };
+  const fuera = todos ? [] : cuales.filter((r) => !tableroDe(config, r));
+  if (fuera.length) return { codigo: 2, lineas: [`${fuera.join(', ')} no está en tablero.json.`, USO_CERRADAS] };
+
+  const repos = config.tableros.flatMap((t) => t.repos)
+    .filter((r, i, lista) => lista.findIndex((o) => igual(o, r)) === i && (!quitar || todos || cuales.some((c) => igual(c, r))));
+  const consultar = crearConsulta({ env, gh }, LIMITE_CERRADAS_MS), hechas = [], fallas = [], conMas = [];
+  for (const repo of repos) {
+    const [dueno, nombre] = repo.split('/');
+    const r = consultar(
+      'query($dueno:String!,$nombre:String!,$etiqueta:String!){repository(owner:$dueno,name:$nombre){issues(first:100,states:CLOSED,labels:[$etiqueta]){pageInfo{hasNextPage} nodes{id number state labels(first:100){nodes{id name}}}}}}',
+      { dueno, nombre, etiqueta: config.etiqueta },
+    );
+    const pagina = r.data?.repository?.issues;
+    if (!pagina || r.errores.length) fallas.push(`leer ${repo}: ${r.fallo ?? motivoDe(r.errores[0]) ?? 'respuesta inesperada de GitHub'}`);
+    if (!pagina) continue;
+    const cerradas = pagina.nodes.filter((i) => i?.state === 'CLOSED' && i.labels && etiquetaDe(i, config.etiqueta))
+      .map((i) => ({ id: i.id, etiqueta: etiquetaDe(i, config.etiqueta).id, nombre: `${repo}#${i.number}` }));
+    const q = quitar ? quitarEtiqueta(consultar, cerradas) : { hechas: cerradas.map((i) => i.nombre), fallas: [] };
+    hechas.push(...q.hechas);
+    fallas.push(...q.fallas);
+    if (pagina.pageInfo.hasNextPage) conMas.push(repo);
+  }
+  const lineas = [];
+  if (hechas.length) lineas.push(...(quitar ? [`Etiqueta «${config.etiqueta}» quitada de ${hechas.join(', ')}.`] : [`Issues cerradas con la etiqueta «${config.etiqueta}»:`, ...hechas]));
+  else if (!fallas.length) lineas.push(`No hay issues cerradas con la etiqueta «${config.etiqueta}».`);
+  for (const repo of conMas) lineas.push(`En ${repo} hay más de 100: ${quitar ? 'corre la orden otra vez para seguir' : 'estas son las primeras'}.`);
+  if (fallas.length) lineas.push(`Quedó sin hacer: ${fallas.join('; ')}.`);
+  if (!quitar && hechas.length) lineas.push(`Se quita con: ${QUITAR_CERRADAS}`);
+  return { codigo: fallas.length ? 1 : 0, lineas };
+}
+
 // En PowerShell el gancho solo recuerda: no se interpreta el comando.
 function recordar(acciones, texto, config, fallido) {
   const lineas = [];
@@ -847,13 +1006,16 @@ function recordar(acciones, texto, config, fallido) {
     if (tipo === 'pr') que = conTarjetaDePr(config, acciones, repos) ? 'la issue que cierra el PR y la del PR' : 'la issue que cierra el PR';
     lineas.push(`Pon a mano la tarjeta de ${que}.`);
   }
+  const cerradas = [...texto.matchAll(CERRADA)].map(([, repo]) => repo);
+  const cerro = acciones.some((a) => a.tipo === 'fusion' || (a.tipo === 'cierre' && (!cerradas.length || cerradas.some((r) => tableroDe(config, r)))));
+  if (cerro && !fallido) lineas.push(`Quita a mano la etiqueta «${config.etiqueta}» de las issues que se cerraron.`);
   return lineas.length ? { aviso: `Tablero: en PowerShell no se actualiza solo. ${lineas.join(' ')}` } : null;
 }
 
 function despues(entrada, medio) {
   const { env } = medio;
   const nota = sacarNota(env, entrada.tool_use_id);
-  if (!nota) return null;
+  if (!nota) { borrarNotasViejas(carpetaNotas(env)); return null; }
   const config = leerConfig(env);
   if (!config || config.error) return null;
   const texto = salidaDelComando(entrada), fallido = entrada.hook_event_name === 'PostToolUseFailure';
@@ -867,6 +1029,8 @@ function despues(entrada, medio) {
   // Cuando lo demás terminó, para esperar una sola vez.
   const nuevas = partes.flatMap((p) => p.nuevas ?? []);
   if (nuevas.length) partes.push(reponerTarjetas(medio, nuevas));
+  // De último: puede esperar a GitHub, y no debe quitarle tiempo a lo demás.
+  if (nota.acciones.some(esDeCierre)) partes.push(despuesDeCerrar(nota.acciones, texto, fallido, config, medio));
   const lineas = partes.flatMap((p) => p.lineas), fallas = partes.flatMap((p) => p.fallas);
   if (fallas.length) lineas.push(`Quedó sin hacer: ${fallas.join('; ')}. El trabajo sigue; hazlo a mano cuando se pueda.`);
   return lineas.length ? { aviso: `Tablero: ${lineas.join('\n')}` } : null;
@@ -896,8 +1060,8 @@ function esPrincipal() {
 if (esPrincipal()) {
   if (process.argv[2] === '--configurar') {
     try { console.log(configurar(process.argv.slice(3), process.env)); } catch (error) { console.error(error.message); process.exitCode = 1; }
-  } else if (process.argv[2] === '--revision') {
-    const { codigo, lineas } = cerrarRevision(process.argv.slice(3));
+  } else if (process.argv[2] === '--revision' || process.argv[2] === '--cerradas') {
+    const { codigo, lineas } = (process.argv[2] === '--revision' ? cerrarRevision : limpiarCerradas)(process.argv.slice(3));
     console[codigo ? 'error' : 'log'](lineas.join('\n'));
     process.exitCode = codigo;
   } else {
@@ -905,7 +1069,7 @@ if (esPrincipal()) {
     let entrada = null, respuesta = '';
     try { entrada = JSON.parse(readFileSync(0, 'utf8')); } catch { /* la entrada no sirve */ }
     try { respuesta = procesar(entrada); } catch (error) {
-      respuesta = JSON.stringify({ hookSpecificOutput: { hookEventName: entrada?.hook_event_name, additionalContext: `Tablero: el gancho falló (${enUnaLinea(error.message)}). Si el comando creó una rama, una issue o un PR, revisa a mano su etiqueta, su asignación y su tarjeta.` } });
+      respuesta = JSON.stringify({ hookSpecificOutput: { hookEventName: entrada?.hook_event_name, additionalContext: `Tablero: el gancho falló (${enUnaLinea(error.message)}). Si el comando creó una rama, una issue o un PR, revisa a mano su etiqueta, su asignación y su tarjeta. Si fusionó un PR o cerró una issue, quita a mano la etiqueta de las que se cerraron.` } });
     }
     if (respuesta) process.stdout.write(`${respuesta}\n`);
   }

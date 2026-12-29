@@ -196,6 +196,8 @@ GitHub Projects, para que se vea quién trabaja en qué y quién revisa qué:
 | crea una issue | la agrega al tablero en «Planteado» |
 | lanza un revisor (`agy` o `claude` de solo lectura) sobre un PR | pone «Revisa» y «Estado revisión» en «En curso» antes de que corra; si otra persona ya la tiene en curso, no deja correrlo |
 | abre un PR | pasa a «En revisión» las tarjetas de las issues que cierra (`Closes #39`), y la suya a «En revisión», o a «En proceso» si es borrador |
+| fusiona un PR (`gh pr merge`) | les quita la etiqueta `en proceso` a las issues que cierra (y a las del nombre de su rama), si quedaron cerradas |
+| cierra una issue (`gh issue close`) | le quita la etiqueta |
 
 Pasar a «Hecho» lo hace la automatización del tablero al cerrar la issue.
 
@@ -210,6 +212,14 @@ La tarjeta del PR solo sale de sin columna, «Planteado» o «En proceso» (en
 borrador, de sin columna o «Planteado»). Si no tenía columna, el gancho espera
 10 segundos y, si una automatización del tablero la devolvió a «Planteado», la
 mueve otra vez. Si no le queda tiempo para eso, lo dice.
+
+Al cerrarse una issue solo se quita la etiqueta: la asignación, la columna y las demás
+etiquetas quedan igual. La fusión se lee escrita como en «La forma de fusionar», con el
+número justo después de `merge` y el `-R`; de otra forma avisa que quedó sin hacer. Una
+issue que sigue abierta no se toca, y se dice en una línea. GitHub
+cierra las de un PR hasta 2 segundos después de fusionarlo: si alguna sigue abierta, el
+gancho espera 1,5 segundos y la mira otra vez, hasta tres veces. Si no le queda tiempo
+para eso, lo dice.
 
 Si GitHub falla o no responde, el comando sigue y el gancho dice qué quedó sin
 hacer. Antes del comando espera como máximo 4 segundos por las ramas y 10 por
@@ -258,6 +268,21 @@ admite varios PR. Con dos revisores a la vez, se corre cuando acaban los dos.
 Solo escribe si «Revisa» es quien lo corre. Sale con 0 si anotó todo, con 1 si
 algo no se anotó (y dice cuál y por qué) y con 2 si los argumentos no tienen esa
 forma.
+
+## Issues cerradas que siguen con la etiqueta
+
+Las que se cierran de otra forma (desde la web, por ejemplo) se limpian a mano:
+
+```sh
+node ~/.claude/skills/hooks/claude/tablero.mjs --cerradas
+node ~/.claude/skills/hooks/claude/tablero.mjs --cerradas --quitar <dueño>/<repo> [<dueño>/<repo> ...]
+node ~/.claude/skills/hooks/claude/tablero.mjs --cerradas --quitar --todos
+```
+
+La primera muestra las issues cerradas con la etiqueta de los repositorios de
+`tablero.json`, sin cambiar nada. Las otras se la quitan a las de esos repositorios, o a
+las de todos. Lee hasta 100 por repositorio y dice si hay más. Sale con 0 si todo salió
+bien, con 1 si algo falló (y dice qué y por qué) y con 2 si está mal escrita.
 
 ## El nombre de la rama
 
@@ -368,6 +393,18 @@ desde donde se lance, si algún tablero tiene `personas`.
   (`bash script.sh "agy -p ... --mode plan"`): se pasa con `REVISA_PR=ninguno`.
 - Si el comando no llega a correr o la revisión se corta, el PR queda «En
   curso» hasta que se corrija.
+- La etiqueta no se quita sola en estos casos. Si el repositorio de la issue está en
+  `tablero.json`, se limpian con `--cerradas --quitar`:
+  - la issue se cierra, o el PR se fusiona, desde la web, en PowerShell (solo lo recuerda)
+    o fuera de Claude Code;
+  - es de otro repositorio que el PR (lo dice), o el `Closes` está solo en un commit y no
+    en el texto del PR;
+  - el PR se fusiona después: con `gh pr merge --auto` dice que todavía no está
+    fusionado, y con `run_in_background` el gancho mira antes de que termine;
+  - no se ve lo que escribe `gh issue close` (va a un archivo o a `/dev/null`), o el `gh`
+    es anterior a marzo de 2024, que no escribe el repositorio: avisa que quedó sin hacer;
+  - el permiso para correr el comando tarda más de una hora en aprobarse: lo que el gancho
+    anota antes de una fusión o un cierre vale ese tiempo.
 - Dos personas que lanzan la revisión en el mismo segundo pueden pasar las dos.
 - `--revision` solo encuentra la tarjeta entre las primeras 100 de PR abiertos
   de su repositorio.
