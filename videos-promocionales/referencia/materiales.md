@@ -6,7 +6,7 @@ no en este repositorio.
 ```
 materiales/
 ├── sonidos/*.wav      recortados y nivelados; las tomas de una familia: carta-1, carta-2...
-├── emoji/*.png        personajes 3D
+├── modelos/*.glb      objetos para la escena 3D
 ├── musica/*.mp3
 ├── sonidos.json       { "carta-1": { "golpe": 0.003, "dura": 0.45 }, ... }
 └── creditos.json      una línea por archivo o por carpeta
@@ -32,7 +32,8 @@ en la página del archivo, no en el resultado de un buscador.
 | Música con ánimo | OpenGameArt, «Funk collection» de HoliznaCC0 (6 temas, unos 100 a 120 pulsos por minuto) | CC0 |
 | Efectos de cartas, monedas, clics, logros y remates | Los paquetes de Kenney, en OpenGameArt | CC0 |
 | Barridos, golpes, brillos | Los 19 que trae HyperFrames (`media-use/audio/assets/sfx`) | Pixabay |
-| Personajes | [Fluent Emoji](https://github.com/microsoft/fluentui-emoji), carpeta `3D` | MIT |
+| Escenas 3D | [three.js](https://threejs.org), con formas sencillas armadas en el código | MIT |
+| Modelos 3D | Sketchfab, con filtro de licencia. Casi todos piden crédito, y se anota si se modificó | la de cada modelo |
 | Efectos sueltos | Openverse, con `license=cc0` | la de cada archivo |
 
 - Openverse sin cuenta tiene un tope diario: al pasarlo, no responde por casi un día.
@@ -61,6 +62,11 @@ Sirve un tramo con el pulso parejo tan largo como el video; `musica(..., { desde
 arranca en el primer pulso de ese tramo, nunca en una introducción suave. Al volver de
 la pausa, la música entra donde iría si no hubiera parado: `desde` más el segundo del
 video. Sin voz va cerca de 0,42 de volumen; debajo de la voz, entre 0,14 y 0,2.
+
+## Dónde va un crédito obligatorio
+
+En letra pequeña en la pantalla final, dentro de la zona segura: qué es, de quién, la
+licencia y «modificado» si se cambió. Los enlaces van en el texto de la publicación.
 
 ## Imagen real
 

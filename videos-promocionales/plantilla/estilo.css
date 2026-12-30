@@ -1,25 +1,33 @@
 /* Montserrat viene con HyperFrames. Otra letra necesita su @font-face con el archivo en assets/fonts/. */
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:1080px;height:1920px;overflow:hidden;background:#000}
-#root{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:Montserrat,sans-serif;color:#fff}
+:root{--marca:#f5b84a;--marca-oscura:#c8321f;--tinta:#10242f}
+#root{position:relative;width:1080px;height:1920px;overflow:hidden;font-family:Montserrat,sans-serif;color:#fdfaf2}
+#escena{position:absolute;inset:0;width:1080px;height:1920px;z-index:0}
 .mundo,.dentro,#encima{position:absolute;inset:0;overflow:hidden}
-.textura{position:absolute;left:-1200px;top:-800px;width:3480px;height:3480px;opacity:.13}
-.rayos{background:repeating-conic-gradient(#fff 0 10deg,transparent 10deg 20deg)}
-.puntos{background:radial-gradient(circle,#fff 13px,transparent 14px) 0 0/90px 90px}
-.rayas{background:repeating-linear-gradient(115deg,#fff 0 46px,transparent 46px 130px)}
 #encima{z-index:80;pointer-events:none}
-.franja{position:absolute;top:-10%;left:0;width:150%;height:120%;transform:skewX(-14deg)}
-.franja:nth-of-type(1){background:var(--f1,#fff)}.franja:nth-of-type(2){background:var(--f2,#ffd23f)}.franja:nth-of-type(3){background:var(--f3,#111)}
 /* Lo que se lee va entre 288 y 1248 de alto, y entre 192 y 888 de ancho (hasta 780 si está debajo de 840):
    lo demás lo tapan los botones de TikTok, Reels o Shorts. */
 .sub{position:absolute;left:192px;width:696px;z-index:90;display:flex;justify-content:center;text-align:center}
-.sub-arriba{top:304px;align-items:flex-start}
+.sub-arriba{top:322px;align-items:flex-start}
 .sub-medio{top:560px;height:270px;align-items:center}
-.sub-abajo{left:130px;width:640px;top:1050px;height:190px;align-items:center}
-.renglon{font-weight:900;font-size:78px;line-height:1.12;text-transform:uppercase;letter-spacing:-.02em}
+.sub-abajo{width:588px;top:1050px;height:190px;align-items:center}
+.renglon{font-weight:800;font-size:62px;line-height:1.16;letter-spacing:-.035em}
 .renglon>*{display:inline-block}
-.renglon b{font-weight:900;padding:0 18px;border-radius:18px;background:var(--marca,#ffd23f);color:var(--marca-texto,#111)}
-.sub-oscuro .renglon b{background:#161616;color:var(--marca,#ffd23f)}
-.sub-claro .renglon{color:#fff}.sub-oscuro .renglon{color:#161616}
-.emoji{display:block;width:100%;height:100%}
-.confeti{position:absolute;left:540px;top:1100px;width:0;height:0}.confeti i{position:absolute}
+.renglon b{font-weight:800;color:var(--marca)}
+.sub-oscuro .renglon{color:var(--tinta)}.sub-oscuro .renglon b{color:var(--marca-oscura)}
+/* Sombra detrás del subtítulo cuando el fondo es la escena 3D. */
+.velo{position:absolute;inset:0 0 auto 0;height:760px;background:linear-gradient(180deg,#05090c 0,#05090ce6 45%,transparent)}
+/* Un celular o una tableta: lo escribe aparato(). Va dentro de un .plano, que le da la perspectiva. */
+.plano{position:absolute;inset:0;perspective:2400px;perspective-origin:50% 52%}
+.aparato{position:absolute;transform-style:preserve-3d}
+.canto{position:absolute;inset:0;border-radius:inherit;background:linear-gradient(100deg,#aab2b6 0%,#30383e 9%,#6a757c 28%,#262d33 52%,#7f8b92 80%,#333b41 92%,#c0c8cc 100%)}
+.aparato .canto:first-child{box-shadow:0 70px 110px 6px #1a2b3466,0 24px 40px #1a2b3440}
+.frente{position:absolute;inset:3px;border-radius:inherit;background:#030507;transform:translateZ(1px)}
+.pantalla{position:absolute;inset:15px;overflow:hidden;background:#fff;color:var(--tinta);transform:translateZ(2px)}
+.reflejo{position:absolute;left:-60%;top:-20%;width:90%;height:140%;background:linear-gradient(100deg,transparent 30%,#ffffff10 45%,#ffffff24 50%,#ffffff08 56%,transparent 70%)}
+.eti{position:absolute;padding:20px 32px 22px;border-radius:20px;background:var(--tinta);color:#fdfaf2;font-weight:700;font-size:40px;letter-spacing:-.02em;white-space:nowrap;box-shadow:0 22px 50px #10242f55}
+.eti small{display:block;font-size:27px;font-weight:500;color:#c3d0d6;letter-spacing:0}
+.dedo{position:absolute;width:80px;height:80px;margin:-40px 0 0 -40px;border-radius:50%;background:#10242f99;border:5px solid #fff}
+/* Oscurece todo menos un dato: va dentro de la pantalla, con su left, top, width y height. */
+.foco{position:absolute;border-radius:24px;box-shadow:0 0 0 2400px #0a161dad;outline:5px solid var(--marca)}

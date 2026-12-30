@@ -7,18 +7,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const LIMITES = { ancho: 1080, alto: 1920, minimo: 5, quieto: 1.5, final: 2.5, mudo: 1.5, lufs: [-16, -13], pico: -1 };
-const FPS = 15, UMBRAL = 0.3;
+const FPS = 15, UMBRAL = 0.3, CIERRE = 6;
 
-// La racha del final se mide aparte: ahí se lee el contacto y puede ser más larga.
+// Las rachas que empiezan en el cierre (los últimos segundos) se miden aparte: ahí se lee el contacto y pueden ser más largas.
 export function rachas(movimiento) {
-  let fin = movimiento.length;
-  while (fin > 0 && movimiento[fin - 1] < UMBRAL) fin--;
-  let ahora = 0, mayor = 0, donde = 0;
-  for (let i = 0; i < fin; i++) {
-    ahora = movimiento[i] < UMBRAL ? ahora + 1 : 0;
-    if (ahora > mayor) { mayor = ahora; donde = i - ahora + 1; }
-  }
-  return { quieto: mayor / FPS, donde: donde / FPS, final: (movimiento.length - fin) / FPS };
+  const cierre = movimiento.length - CIERRE * FPS;
+  let ahora = 0, mayor = 0, donde = 0, final = 0;
+  movimiento.forEach((m, i) => {
+    ahora = m < UMBRAL ? ahora + 1 : 0;
+    const empieza = i - ahora + 1;
+    if (empieza >= cierre) final = Math.max(final, ahora);
+    else if (ahora > mayor) { mayor = ahora; donde = empieza; }
+  });
+  return { quieto: mayor / FPS, donde: donde / FPS, final: final / FPS };
 }
 
 // Lee lo que escribió ffmpeg. Lo que no entiende es un error, nunca un «cumple».
@@ -28,7 +29,7 @@ export function leer({ ficha, cuadros, negros, sonido }) {
   const [, h, min, s] = saca('la duración', ficha, /Duration: (\d+):(\d+):([\d.]+)/);
   const dura = +h * 3600 + +min * 60 + +s;
   const movimiento = [...cuadros.matchAll(/YAVG=([\d.]+)/g)].map((x) => +x[1]);
-  if (movimiento.length < (dura - 0.5) * FPS) throw new Error(`no se pudo medir el movimiento: ${movimiento.length} cuadros en ${dura} s`);
+  if (!movimiento.length || movimiento.length < (dura - 0.5) * FPS) throw new Error(`no se pudo medir el movimiento: ${movimiento.length} cuadros en ${dura} s`);
   const m = { ancho: +ancho, alto: +alto, dura, ...rachas(movimiento), negros: [...negros.matchAll(/black_start:([\d.]+)/g)].map((x) => +x[1]), mudos: [], lufs: null, pico: null };
   if (sonido === null) return m;
   const resumen = sonido.slice(sonido.lastIndexOf('Summary:'));
@@ -44,7 +45,7 @@ export function fallas(m) {
   if (m.ancho !== L.ancho || m.alto !== L.alto) f.push(`mide ${m.ancho}×${m.alto} y debe medir ${L.ancho}×${L.alto}`);
   if (m.dura < L.minimo) f.push(`dura ${n(m.dura)} s (mínimo ${L.minimo}): ¿se cortó al exportar?`);
   if (m.quieto > L.quieto) f.push(`se queda quieto ${n(m.quieto)} s desde el segundo ${n(m.donde)} (máximo ${L.quieto})`);
-  if (m.final > L.final) f.push(`el final se queda quieto ${n(m.final)} s (máximo ${L.final})`);
+  if (m.final > L.final) f.push(`el cierre se queda quieto ${n(m.final)} s (máximo ${L.final})`);
   if (m.negros.length) f.push(`tiene cuadros negros en el segundo ${m.negros.map(n).join(', ')}`);
   if (m.lufs === null) return [...f, 'no tiene sonido'];
   if (m.lufs < L.lufs[0] || m.lufs > L.lufs[1]) f.push(`suena a ${n(m.lufs)} LUFS (entre ${L.lufs.join(' y ')})`);

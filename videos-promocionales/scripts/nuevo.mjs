@@ -12,8 +12,9 @@ export function crear(destino, materiales) {
     if (!fs.existsSync(path.join(materiales, f))) throw new Error(`en ${materiales} no está ${f} (ver referencia/materiales.md)`);
   }
   if (fs.existsSync(destino) && fs.readdirSync(destino).length) throw new Error(`${destino} ya existe y tiene archivos`);
-  const gsap = path.join(path.dirname(destino), 'node_modules', 'gsap', 'dist', 'gsap.min.js');
-  if (!fs.existsSync(gsap)) throw new Error(`no está ${gsap}: el video va dentro del taller, donde se instaló gsap`);
+  const modulos = path.join(path.dirname(destino), 'node_modules'), gsap = path.join(modulos, 'gsap', 'dist', 'gsap.min.js');
+  const faltan = [['gsap', gsap], ['three', path.join(modulos, 'three')], ['esbuild', path.join(modulos, 'esbuild')]].filter(([, ruta]) => !fs.existsSync(ruta)).map(([n]) => n);
+  if (faltan.length) throw new Error(`en ${modulos} falta ${faltan.join(', ')}: el video va dentro del taller, donde se instalaron`);
   fs.mkdirSync(path.join(destino, 'assets'), { recursive: true });
   fs.mkdirSync(path.join(destino, 'salida'));
   fs.cpSync(PLANTILLA, destino, { recursive: true });

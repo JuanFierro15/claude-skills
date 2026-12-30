@@ -1,4 +1,4 @@
-// Ejemplo de 17,5 s sin voz, con un negocio inventado: se cambia escena por escena.
+// Ejemplo de 19 s sin voz, con un negocio y una aplicación inventados: se cambia escena por escena.
 // Con voz, los instantes salen de v.voz(tiempos, pausas) en vez de P(n).
 import { crearVideo } from './motor.mjs';
 import { fileURLToPath } from 'node:url';
@@ -6,74 +6,52 @@ import fs from 'node:fs';
 import path from 'node:path';
 const carpeta = path.dirname(fileURLToPath(import.meta.url));
 const P = (n) => n * 0.5; // 120 pulsos por minuto
+const CLARO = 'radial-gradient(1100px 1100px at 50% 56%,#fffdf7 0%,#f3ecdd 60%,#e4dac5 100%)';
 
 const estilo = `
-.celu{position:absolute;left:250px;top:575px;width:580px;height:800px;border-radius:76px;background:#0b0d10;padding:16px;box-shadow:0 40px 0 #0002}
-.pantalla{position:relative;width:100%;height:100%;border-radius:62px;overflow:hidden;background:#efe7dc}
-.barra{height:128px;background:#0b6b5c;color:#fff;font-weight:800;font-size:36px;padding:56px 34px 0}
-.msj{position:absolute;max-width:500px;padding:18px 26px 20px;border-radius:28px;font-size:36px;font-weight:600;line-height:1.2;color:#1b1b1b;background:#fff;box-shadow:0 5px 0 #0001}
-.msj.mio{background:#c9f5bd;right:22px}.msj.suyo{left:22px}
-.globo{position:absolute;display:grid;place-items:center;border-radius:50%;background:#111;color:#ffd23f;font-weight:900}
-.cosa{position:absolute}
-.cartel{position:absolute;left:192px;width:696px;text-align:center;font-weight:900;text-transform:uppercase;letter-spacing:-.03em;line-height:1}
-#m9 .boton{position:absolute;left:192px;width:696px;top:850px;height:150px;border-radius:75px;background:#1fa855;display:grid;place-items:center;font-weight:900;font-size:54px;box-shadow:0 14px 0 #14763b}
-.sello{position:absolute;left:192px;width:696px;top:1150px;text-align:center;font-weight:700;font-size:30px;opacity:.85}
+.barra{height:250px;padding:92px 44px 0;background:var(--tinta);color:#fdfaf2;font-weight:800;font-size:44px;letter-spacing:-.02em}
+.barra small{display:block;font-weight:500;font-size:26px;color:#c3d0d6;letter-spacing:0}
+.fila{position:relative;height:150px;margin:0 32px;padding:36px 0 0 6px;border-bottom:2px solid #10242f1f;font-weight:700;font-size:32px}
+.fila small{display:block;font-weight:500;font-size:24px;color:#5b6d76}
+.fila b{position:absolute;right:0;top:42px;padding:14px 24px 16px;border-radius:34px;background:#178a45;color:#fff;font-size:26px}
+.centro{position:absolute;left:192px;width:696px;text-align:center;color:var(--tinta)}
+.boton{height:158px;border-radius:79px;background:#178a45;color:#fff;font-weight:800;font-size:60px;letter-spacing:-.02em;padding-top:40px;box-shadow:0 26px 50px #178a4555}
+.nota{font-weight:500;font-size:25px;color:#5b6d76}
 `;
-const v = crearVideo({ titulo: 'Ejemplo: un negocio inventado', dura: 17.5, carpeta, materiales: path.resolve(carpeta, JSON.parse(fs.readFileSync(path.join(carpeta, 'materiales.json'), 'utf8'))), estilo });
-const cosa = (id, emoji, x, y, w) => `<div class="cosa" id="${id}" style="left:${x}px;top:${y}px;width:${w}px;height:${w}px">${v.emoji(emoji)}</div>`;
+const v = crearVideo({ titulo: 'Ejemplo: un negocio inventado', dura: 19, carpeta, materiales: path.resolve(carpeta, JSON.parse(fs.readFileSync(path.join(carpeta, 'materiales.json'), 'utf8'))), estilo });
+const toque = P(21), regresan = toque + 0.25, cierre = P(29);
+v.escena3d({ negocio: 'Tu negocio', apagan: P(5), vuelven: regresan + 0.1, corte: P(15) });
 
-// 1. El problema: los mensajes se amontonan
-const quejas = ['Hola 👋', '¿Tienen cita hoy?', '¿Cuánto vale?', '¿Siguen ahí?', 'Bueno, voy a otro lado'];
-v.mundo('m1', { de: 0, fondo: '#ff4b3e', textura: 'rayas', html: `<div class="celu" id="c1"><div class="pantalla"><div class="barra">Clientes</div>${quejas.map((q, i) => `<div class="msj suyo" id="q${i}" style="top:${150 + i * 108}px">${q}</div>`).join('')}</div></div>
-<div class="globo" id="n27" style="left:680px;top:560px;width:230px;height:230px;font-size:104px">3</div>${cosa('susto', 'exploding_head', 650, 880, 270)}` });
-v.subtitulo('¿CUÁNTOS MENSAJES *SIN_LEER?', { de: 0, a: P(5) - .02 });
-quejas.forEach((_, i) => { const t = i < 2 ? 0 : P([.5, 1, 2][i - 2]); if (t) { v.anima(`salta("#q${i}",${t},{desde:.5,dura:.25});`); v.sonar('gota', t + .05, .5); } });
-v.anima(`cuenta("#n27",3,27,${P(1)},1.3,"",false);tiembla("#c1",${P(3)},16);tiembla("#c1",${P(4)},22);late("#n27",${P(4)},1.25);salta("#susto",${P(3)},{giro:-8});brinca("#susto",${P(4)},50);`);
-v.sonar('fallo', P(4), .5); v.sonar('pop', P(3), .5);
+// 1. El problema, explicado en 3D: los caminos se apagan
+v.mundo('m1', { de: 0, fondo: 'transparent', html: '<div class="velo"></div>' });
+v.subtitulo('Tus clientes vienen *una_vez', { de: 0, a: P(5) - 0.1 });
+v.subtitulo('y después se *olvidan.', { de: P(5) - 0.1, a: P(10) });
+[0, 2, 4, 6].forEach((n) => v.sonar('interruptor', P(5) + n * 0.13, 0.3)); v.sonar('golpe-1', P(5) + 0.15, 0.4);
 
-// 2. Tú, ocupado
-v.mundo('m2', { de: P(5), entra: 'barrido', fondo: '#ffd23f', textura: 'puntos', html: `${cosa('cara', 'weary_face', 290, 640, 500)}${cosa('tj', 'scissors', 130, 560, 230)}${cosa('cf', 'hot_beverage', 720, 560, 230)}${cosa('rl', 'alarm_clock', 700, 1060, 250)}${cosa('jb', 'soap', 130, 1070, 230)}` });
-v.subtitulo('Y TÚ CON LAS MANOS *OCUPADAS', { de: P(5) + .2, a: P(9) - .02, tono: 'oscuro' });
-v.anima(`salta("#cara",${P(5) + .25});salta("#tj",${P(6)},{giro:-18});salta("#cf",${P(6) + .25},{giro:12});salta("#rl",${P(7)},{giro:10});salta("#jb",${P(7) + .25},{giro:-10});tiembla("#rl",${P(8)},20);tiembla("#cara",${P(8)},14);`);
-v.sonar('barrido', P(5) + .18, .5); [6, 6.5, 7, 7.5].forEach((n) => v.sonar('cuerda', P(n) + .05, .6)); v.sonar('aviso', P(8), .3);
+// 2. El producto en uso: la cámara llega, se acerca al dato que se nombra y un dedo toca
+const filas = [['Laura', 40], ['Andrés', 46], ['Marta', 52]].map(([n, d]) => `<div class="fila">${n}<small>Vino hace ${d} días</small><b>Escribir</b></div>`).join('');
+v.mundo('m2', { de: P(10), entra: 'iris', y: 800, fondo: CLARO, html: `<div class="plano">${v.aparato('celu', `<div class="barra">Sin volver<small>3 clientes</small></div>${filas}<i class="dedo" style="left:445px;top:319px"></i>`, { y: 450 })}</div>
+<div class="eti" id="e1" style="left:192px;top:1150px">Quién dejó de venir</div><div class="centro nota" style="top:289px">Muestra con datos inventados</div>` });
+v.subtitulo('Aquí ves *quién_falta', { de: P(10) + 0.4, a: P(17), tono: 'oscuro' });
+v.subtitulo('y le escribes con *un_toque.', { de: P(17), a: regresan, tono: 'oscuro' });
+v.anima(`de("#celu",{y:1500,rotationY:-52,rotationX:16},{y:0,rotationY:-20,rotationX:6,duration:1,ease:"expo.out"},${P(10) + 0.25});va("#celu",{rotationY:16,rotationX:2},${P(12.5)},2,"sine.inOut");brillo("#celu",${P(11.5)},2);
+etiqueta("#e1",${P(13)},${P(17)});va("#celu",{scale:1.45,x:-120,y:330,rotationY:-4},${P(17)},.8);toca("#m2 .dedo",${toque});late("#m2 .fila b",${toque},.92);`);
+v.hito(P(13), 'la etiqueta nombra la lista'); v.hito(P(17), 'se acerca al botón');
+v.sonar('barrido', P(10) + 0.4, 0.45); v.sonar('clic', P(13), 0.4); v.sonar('barrido', P(17) + 0.3, 0.3); v.sonar('clic', toque, 0.7);
 
-// 3. Silencio
-v.mundo('m3', { de: P(9), entra: 'corte', fondo: '#101014', html: `${cosa('ojos', 'eyes', 390, 860, 300)}` });
-v.subtitulo('¿Y SI RESPONDE *SOLO?', { de: P(9), a: P(12) - .02, sitio: 'medio' });
-v.anima(`salta("#ojos",${P(10)},{desde:.2});tl.to("#ojos",{x:-26,duration:.1},${P(11)});tl.to("#ojos",{x:26,duration:.12},${P(11) + .22});`);
-v.sonar('rasguno-2', P(9), .7); v.sonar('pop', P(10), .5);
+// 3. El resultado: del botón al barrio, y los caminos se encienden
+v.mundo('m3', { de: regresan, entra: 'cierra', x: 674, y: 987, fondo: 'transparent', html: '<div class="velo"></div>' });
+v.subtitulo('Y *regresan.', { de: regresan + 0.3, a: cierre });
+v.sonar('barrido', regresan + 0.12, 0.4); v.sonar('ping', regresan + 0.75, 0.35); [1.3, 1.43, 1.56, 1.69, 1.82].forEach((d) => v.sonar('gota', regresan + d, 0.35)); v.sonar('brillo', regresan + 1.4, 0.3);
 
-// 4. La solución
-const charla = [['suyo', '¿Tienen cita hoy?', 160], ['mio', '¡Sí! ¿A las 3:00 o a las 4:30?', 274], ['suyo', 'A las 3:00', 432], ['mio', '¡Cita lista! ✅', 546]];
-v.mundo('m4', { de: P(12), entra: 'franjas', fondo: '#0a9486', textura: 'puntos', html: `<div class="celu" id="c4"><div class="pantalla"><div class="barra">Tu negocio</div>${charla.map(([c, t, y], i) => `<div class="msj ${c}" id="h${i}" style="top:${y}px">${t}</div>`).join('')}</div></div>${cosa('cohete', 'rocket', 620, 1170, 270)}` });
-v.subtitulo('TU WHATSAPP *RESPONDE', { de: P(12) + .3, a: P(16) - .02 });
-v.subtitulo('EN *SEGUNDOS', { de: P(16), a: P(19) - .02 });
-v.anima(`de("#c4",{y:1300,rotation:9},{y:0,rotation:0,duration:.55,ease:"back.out(1.3)"},${P(12) + .2});`);
-charla.forEach(([c], i) => { const t = P(13.5 + i); v.anima(`salta("#h${i}",${t},{desde:.6,dura:.26});`); v.sonar(c === 'mio' ? 'logro' : 'gota', t + .04, .5); });
-v.anima(`late("#c4",${P(16.5)},1.05);de("#cohete",{x:-900,y:900,rotation:0},{x:0,y:0,rotation:0,duration:.5,ease:"back.out(1.4)"},${P(17)});tl.to("#cohete",{x:700,y:-1500,duration:.45,ease:"power3.in"},${P(18.2)});`);
-v.sonar('barrido', P(12) + .25, .6); v.sonar('golpe-1', P(12) + .32, .35); v.sonar('sube-2', P(18.4), .5);
+// 4. El cierre: qué es, un solo pedido y el producto girando
+v.mundo('m4', { de: cierre, entra: 'iris', y: 760, fondo: CLARO, html: `<div class="centro" id="marca" style="top:360px;font-weight:800;font-size:112px;letter-spacing:-.05em">Tu negocio</div><div class="centro" id="que" style="top:510px;font-weight:600;font-size:43px;color:#4a606c">Lo que haces, en una línea</div>
+<div class="centro boton" id="btn" style="top:640px">Escríbenos</div><div class="centro nota" id="nota" style="top:830px">Muestra con datos inventados</div><div class="plano">${v.aparato('fin', `<div class="barra">Volvieron<small>3 clientes</small></div>${['Laura', 'Andrés', 'Marta'].map((n) => `<div class="fila">${n}<small>Vino esta semana</small></div>`).join('')}`, { y: 960 })}</div>` });
+v.anima(`sube("#marca",${cierre + 0.3});sube("#que",${cierre + 0.45});asienta("#btn",${P(31)});sube("#nota",${P(31)},16);late("#btn",${P(34)});late("#btn",${P(36)});
+de("#fin",{y:1000,rotationY:-60},{y:0,rotationY:-32,duration:.9,ease:"expo.out",immediateRender:false},${cierre + 0.4});va("#fin",{rotationY:26},${cierre + 1.3},${19 - cierre - 1.3},"none");brillo("#fin",${P(33)},2);`);
+v.sonar('barrido', cierre + 0.3, 0.45); v.sonar('golpe-2', P(31), 0.4); v.sonar('brillo', P(34), 0.25);
 
-// 5 a 7. Tres mundos, uno por compás corto
-[['m5', '#7b3ff2', 'sube', 'calendar', 'AGENDA *CITAS', 'claro', 'carta'], ['m6', '#ff8a1f', 'barrido', 'money_bag', 'DICE *PRECIOS', 'oscuro', 'monedas'], ['m7', '#1c2f7c', 'cae', 'sleeping_face', 'HASTA *DORMIDO', 'claro', 'baja-1']].forEach(([id, fondo, entra, emoji, texto, tono, son], i) => {
-  const t = P(19 + i * 2);
-  v.mundo(id, { de: t, entra, desde: i % 2 ? 'izquierda' : 'derecha', fondo, textura: 'rayos', html: cosa(`g${i}`, emoji, 240, 560, 600) });
-  v.subtitulo(texto, { de: t + .16, a: t + 1 - .02, tono });
-  v.anima(`salta("#g${i}",${t + .14},{giro:${i % 2 ? 6 : -6},dura:.36});brinca("#g${i}",${t + .5},90);`);
-  v.sonar('barrido', t + .16, .45); v.sonar(son, t + .5, .7);
-});
-
-// 8. El premio
-v.mundo('m8', { de: P(25), entra: 'iris', x: 540, y: 860, fondo: '#ffd23f', textura: 'rayos', html: `<div class="confeti" id="cf8"></div>${cosa('cool', 'smiling_face_with_sunglasses', 240, 560, 600)}` });
-v.subtitulo('Y TÚ, A LO *TUYO', { de: P(25) + .3, a: P(29) - .02, tono: 'oscuro' });
-v.anima(`golpea("#cool",${P(26)});confeti("#cf8",${P(26)},["#ff4b3e","#7b3ff2","#0fb5a2","#fff","#ff8a1f"],70);brinca("#cool",${P(27)},90);brinca("#cool",${P(28)},90);`);
-v.sonar('golpe-2', P(26), .5); v.sonar('brillo', P(26) + .05, .5); v.sonar('campana', P(28), .3);
-
-// 9. Cierre
-v.mundo('m9', { de: P(29), entra: 'franjas', desde: 'izquierda', fondo: '#112f48', textura: 'rayos', html: `<div class="cartel" id="marca" style="top:420px;font-size:110px">Tu<br>negocio</div><div class="boton" id="btn">Escríbenos</div>${cosa('mano', 'bell', 750, 750, 180)}<div class="sello">Muestra con datos inventados</div>` });
-v.anima(`salta("#marca",${P(29) + .3},{desde:.5});golpea("#btn",${P(31)});salta("#mano",${P(32)},{giro:10});brinca("#mano",${P(33)},70);late("#btn",${P(33)},1.07);late("#btn",${P(34)},1.07);`);
-v.sonar('barrido', P(29) + .25, .6); v.sonar('golpe-1', P(31), .4); v.sonar('pop', P(32), .5); v.sonar('logro-2', P(33), .4);
-
-// Música: para en seco en la pregunta y vuelve con la solución
-v.musica('holizna/come.mp3', { desde: 3.545, a: P(9), volumen: .42, sale: .02 });
-v.musica('holizna/come.mp3', { desde: 3.545 + P(12), de: P(12), volumen: .42, sale: .8 });
+// Música: se corta cuando se apagan los caminos y vuelve con el producto, en el mismo punto donde iría
+v.musica('holizna/come.mp3', { desde: 3.545, a: P(5), volumen: 0.46, sale: 0.06 });
+v.musica('holizna/come.mp3', { desde: 3.545 + P(10), de: P(10), volumen: 0.46, sale: 1 });
 console.log(v.escribir());

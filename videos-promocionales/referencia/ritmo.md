@@ -1,67 +1,84 @@
-# Ritmo: qué hace dinámico y divertido un video
+# Ritmo: cómo se cuenta y qué lo hace dinámico
 
-Anexo de [../SKILL.md](../SKILL.md). Los números salen de medir un video de
-referencia y los propios ([../HISTORIAL.md](../HISTORIAL.md)).
+Anexo de [../SKILL.md](../SKILL.md). El estilo es el del video que Juan aprobó; los
+números salen de medirlo a él y a su referencia ([../HISTORIAL.md](../HISTORIAL.md)).
 
-## El guion
+## El estilo
 
-De 15 a 40 segundos. Una idea por video.
+**Profesional: el producto real es el protagonista.** Paleta sobria (noche azulada, crema
+y un color de la marca), movimientos de cámara suaves y una sola letra, en frases normales.
+
+- **No va:** personajes ni emojis en grande, colores planos chillones, rayos o puntos que
+  giran, confeti, rebotes, temblores ni textos en mayúscula sostenida. Parece un video
+  para niños y no vende.
+- **Tampoco soso:** un celular bonito girando en cámara lenta no dice nada. Si una escena
+  no explica algo, sobra.
+
+## La historia
+
+De 15 a 45 segundos. Una idea por video.
 
 | Parte | Cuánto | Qué hace |
 |---|---|---|
-| Gancho | 0 a 2,5 s | Un problema que la persona vivió hoy, ya en pantalla en el primer cuadro. Sin logo ni saludo |
-| Agrandarlo | 2 a 4 s | El mismo problema, exagerado: aquí va el primer chiste |
-| Silencio | 1 a 1,5 s | La música para, fondo oscuro, una pregunta. El contraste hace que lo que sigue pegue |
-| Solución | 4 a 10 s | El producto real haciendo una sola cosa, de principio a fin. Si pasa de 6 s, va en dos mundos |
-| Ráfaga | 3 a 5 s | Tres beneficios, uno por segundo, cada uno en su mundo |
-| Premio | 2 a 3 s | Cómo queda la persona, no el producto. Confeti, música arriba |
-| Cierre | 3 a 4 s | Precio, si va, y un solo pedido: «Escríbenos» |
+| Gancho | 0 a 3 s | Una pregunta o una situación que la persona reconoce, ya en pantalla en el primer cuadro. Sin logo ni saludo |
+| Lo que le cuesta | 2 a 4 s | El mismo problema visto desde arriba, en 3D: aquí se entiende por qué importa |
+| Así se usa | 10 a 15 s | El producto en el celular, de principio a fin: alguien toca, algo pasa. Lo que hace el cliente y lo que hace el negocio |
+| Lo que gana | 5 a 10 s | El premio, o los datos que el dueño ve, uno por uno |
+| Se resuelve | 3 a 4 s | La misma escena 3D del problema, ahora al revés: lo que se apagó se enciende |
+| Cierre | 5 a 9 s | Nombre, precio si va, un solo pedido y el producto moviéndose despacio |
 
-- Frases de hasta 6 palabras por renglón. Se habla como el cliente, no como folleto.
-- El humor sale de reconocer la situación («Bueno, voy a otro lado», después de seis
-  mensajes sin respuesta), no de un chiste pegado. Se ríe con el dueño del negocio,
-  nunca de su cliente.
+Se habla como el cliente, no como folleto: frases de hasta 8 palabras por pantalla.
 
 ## Las siete reglas
 
-1. **Un mundo por idea.** Cambia el fondo entero cada 1 a 4 s, y dos seguidos no se
-   parecen. Un solo fondo de principio a fin se siente como una presentación, aunque
-   se muevan las cosas.
-2. **Todo cae en un pulso.** Cortes, golpes y entradas van en `P(n)` o en la palabra
-   de la voz. Un personaje que salta fuera del pulso se siente descuidado.
-3. **Cada escena tiene un personaje.** Un emoji 3D grande que actúa: se asusta,
-   tiembla, mira a un lado, salta. Uno por escena, en 500 px o más si es el centro.
-4. **Entra, golpea, actúa, sale.** Lo que entra rebota una vez y se queda quieto; se
-   vuelve a mover por una razón (un pulso, una palabra). Flotar o latir sin parar se ve
-   como plantilla.
-5. **Contraste.** Después de una ráfaga, una pausa. Después de algo chico, algo que
-   llena la pantalla.
-6. **Un sonido por acción, y que cambie.** Se usan familias (`carta`, `gota`), que
-   turnan sus tomas. El mismo barrido en cada corte es lo que más delata.
-7. **El cierre también se mueve.** Es donde más se congela un video: el botón cae, algo
-   lo señala y vuelve a latir en el pulso siguiente.
+1. **El 3D explica, no adorna.** Muestra lo que la cámara no puede grabar: los clientes que
+   dejan de volver, el camino de un pedido, el dinero que se pierde. Se elige una imagen
+   que sirva para el problema y para la solución, y se repite cambiada.
+2. **El celular se usa.** Un dedo toca, algo se escribe, la pantalla cambia. Nunca una
+   captura quieta más de 2 s.
+3. **La cámara va a lo que se nombra.** Cuando la voz o el texto dicen un dato, se acerca a
+   ese dato (`va` con `scale`), lo enmarca (`foco`) o le pone nombre (`etiqueta`). En la
+   palabra, no después.
+4. **Cambia de fondo por capítulo.** Oscuro para el problema, claro para el uso, oscuro para
+   el premio. Dentro de un capítulo el fondo puede seguir hasta 12 s si algo nuevo entra a
+   cada rato.
+5. **Cada corte tiene una causa.** El celular se acerca hasta llenar la pantalla, o el botón
+   que se toca se abre y deja ver la ciudad (`cierra`). El corte seco queda para el pulso.
+6. **Un sonido por acción, discreto y distinto.** Se usan familias (`carta`, `gota`), que
+   turnan sus tomas. El silencio de la música antes de la solución hace que esta pegue.
+7. **El cierre también se mueve.** Es donde más se congela un video: el producto gira
+   despacio, una luz recorre el fondo y el botón late una vez.
 
 ## Recetas
 
 | Para | Cómo |
 |---|---|
-| Problema que se amontona | Mensajes que caen cada medio pulso, un contador que sube y un temblor al llegar |
-| Sorpresa | `corte` a fondo oscuro, música en silencio, `rasguno` y ojos que miran |
-| Entra la solución | `franjas`, `golpe` grave y el celular que sube con rebote |
-| Lista de beneficios | Un mundo de un segundo por beneficio, con una entrada distinta cada uno |
-| Premio | `iris`, `golpea`, `confeti` y la música más arriba |
-| Precio | `cuenta` hasta la cifra, `golpea` al llegar y sonido de `monedas` |
-| Antes y después | El mismo objeto en el mismo lugar, y cambia el mundo detrás |
+| Algo que se pierde o se acumula | Objetos reales en 3D que caen sobre un montón (tarjetas, papeles, facturas) y la cámara que sube |
+| Clientes que se van y vuelven | El barrio de `escena3d.mjs`: caminos que se apagan y después se encienden |
+| Varios negocios | Sus pantallas como edificios de la misma ciudad, y la cámara de uno a otro en cada palabra |
+| Presentar el celular | Entra desde abajo girado y se endereza: `de` con `rotationY` y `expo.out`, después `va` lento |
+| Dos personas | Dos aparatos: uno muestra y el otro lee. Después la cámara se queda con el que actúa |
+| Un dato del panel | `va` hasta el doble de tamaño, `foco` en la cifra y `etiqueta` con el nombre completo |
+| Un toque que tiene efecto | `toca`, clic y `cierra` desde el botón hacia la escena 3D |
+| Precio | `asienta` en la palabra que lo dice, con un golpe suave |
 
-Entradas de un mundo: `corte`, `barrido`, `sube`, `cae`, `iris`, `franjas`. En un video
-van tres o cuatro distintas, y ninguna dos veces seguidas. Texturas: `rayos`, `puntos`,
-`rayas`; en la pausa oscura, ninguna.
+Entradas de un mundo: `corte`, `barrido`, `sube`, `iris` y `cierra`.
+
+## La escena 3D
+
+- Un objeto protagonista por escena, y lo demás más oscuro. Una luz cálida donde se mira y
+  una fría de borde.
+- Materiales mates y niebla del color del fondo: los bordes de la ciudad no se ven. El
+  resplandor, poco y solo en lo más brillante.
+- Los movimientos de cámara van de un punto a otro con entrada y salida suaves, y en 2 a 4 s.
+- Un texto encima de la escena lleva detrás un `velo`.
+- Se exporta un borrador de la escena sola antes de armar el video: es lo que más se corrige.
 
 ## Qué no hacer
 
 - Más de dos cosas moviéndose a la vez con un texto nuevo por leer.
 - Un texto que se ve menos de 0,5 s más 0,3 s por palabra. El motor solo frena lo que de
   ninguna forma se alcanza a leer (0,2 s por palabra).
-- Personajes encima de un mensaje, un precio o la cara de alguien.
-- Emojis del sistema en grande: cambian según el aparato y se ven planos.
+- Una etiqueta o un acercamiento que tape el dato, el código o el subtítulo.
+- Subtítulos de tres renglones.
 - Alargar para que quepa todo: lo que no cabe es otro video.
