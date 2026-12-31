@@ -58,6 +58,7 @@ describe('videos: mundos', () => {
     assert.throws(con(6.1), /del segundo 0 al 6.1 no entra nada nuevo \(máximo 6 s\)/);
     assert.throws(con(12, (v) => v.hito(5.5, 'el precio')), /del segundo 5.5 al 12 /);
     assert.deepEqual(con(12, (v) => { v.hito(6, 'el precio'); })().hitos, [[6, 'el precio']]);
+    con(12, (v) => { v.hito(3.3, 'uno'); v.hito(9.3, 'dos'); })(); // 9.3 - 3.3 da 6.000000000000001
     con(12, (v) => v.subtitulo('UNO', { de: 6, a: 8 }))();
     con(12, (v) => v.mundo('b', { de: 6, fondo: 'blue' }))();
   });
@@ -145,7 +146,7 @@ describe('videos: escena 3D', () => {
     assert.throws(arma('escena', true, CLARO), /escena3d\(\) no se ve/);
     assert.throws(arma(null, true, VE), /falta escena3d.mjs/);
     for (const u of ["'https://x.invalid/a.glb'", '"http://x.invalid"', '`//x.invalid`']) assert.throws(arma(`carga(${u})`, true, VE), /carga algo de internet/, u);
-    for (const r of ['Math.random()', 'requestAnimationFrame(f)', 'new Date()', 'new THREE.Clock()']) assert.throws(arma(`const a = ${r}`, true, VE), /usa .*: cada cuadro sale solo/, r);
+    for (const r of ['Math.random()', 'requestAnimationFrame(f)', 'new Date()', 'new THREE.Clock()', 'new Timer()']) assert.throws(arma(`const a = ${r}`, true, VE), /usa .*: cada cuadro sale solo/, r);
     arma('// ver https://x.invalid\ncarga("assets/a.glb")', true, VE)();
     const { v } = con(); v.escena3d(); assert.throws(() => v.escena3d(), /ya está puesta/);
   });
@@ -189,7 +190,10 @@ describe('videos: subtítulos', () => {
   });
   test('una palabra larga achica el renglón y una de 17 letras no', () => {
     const { v, pagina } = nuevo(); dos(v);
-    v.subtitulo('desproporcionadamente', { de: 0, a: 2 }); v.subtitulo('*responsabilidades', { de: 2, a: 4 }); v.subtitulo('*desafortunadamente', { de: 4, a: 6 }); v.escribir();
+    v.subtitulo('desproporcionadamente', { de: 0, a: 2 }); v.subtitulo('*responsabilidades', { de: 2, a: 4 }); v.subtitulo('*desafortunadamente', { de: 4, a: 6 });
+    v.subtitulo('organizaciones', { de: 0, a: 2, sitio: 'abajo' }); v.subtitulo('automáticamente', { de: 2, a: 4, sitio: 'abajo' }); v.escribir();
+    assert.ok(pagina().includes('<div class="renglon"><span>organizaciones'));
+    assert.ok(pagina().includes('style="font-size:57px"><span>automáticamente'));
     assert.ok(pagina().includes('<div class="renglon" style="font-size:50px"><span>desproporcionadamente'));
     assert.ok(pagina().includes('style="font-size:58px"><b>desafortunadamente'));
     assert.ok(pagina().includes('<div class="renglon"><b>responsabilidades'));
@@ -268,6 +272,7 @@ describe('videos: licencias', () => {
     assert.throws(() => v.musica('suelto.mp3', {}), /«musica\/suelto.mp3» no tiene licencia/);
     assert.throws(() => v.musica('nc.mp3', {}), /«CC BY-NC 4.0» no sirve/);
     assert.throws(() => v.musica('sa.mp3', {}), /«CC BY-SA 4.0» no sirve/);
+    for (const x of ['modelos/../musica/nc.mp3', 'modelos\\..\\musica\\nc.mp3', '../fuera.mp3']) assert.throws(() => v.material(x), /la ruta va sin «\.\.»/, x);
     assert.throws(() => v.material('modelos/no-esta.glb'), /no existe el material «modelos\/no-esta.glb»/);
   });
 });

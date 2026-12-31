@@ -16,7 +16,7 @@ const SITIOS = ['arriba', 'medio', 'abajo'], TONOS = ['claro', 'oscuro'];
 const NOVEDAD_MAX = 6; // segundos: más tiempo sin que entre nada nuevo se siente quieto
 const LICENCIAS = /^(CC0|MIT|OFL|Pixabay|Propio|CC BY( \d\.\d)?)$/; // ni NC, ni ND, ni SA
 
-const LARGA = 17; // letras de una palabra que caben a lo ancho de un renglón
+const LARGA = { arriba: 17, medio: 17, abajo: 14 }; // letras de una palabra que caben a lo ancho de un renglón
 
 const una = (que, valor, lista) => { if (!lista.includes(valor)) falla(`${que}: «${valor}» no está entre ${lista.filter(Boolean).join(', ')}`); };
 
@@ -42,6 +42,7 @@ export function crearVideo({ titulo, dura, carpeta, materiales, estilo = '' }) {
 
   // Copia un material al video. Exige su licencia: una entrada vale para ese archivo o, si termina en /, para la carpeta.
   function material(ruta) {
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(ruta)) falla(`«${ruta}»: la ruta va sin «..», porque tomaría la licencia de otra carpeta`);
     const credito = CREDITOS.filter((c) => c.ruta === ruta || (c.ruta.endsWith('/') && ruta.startsWith(c.ruta)))
       .sort((a, b) => b.ruta.length - a.ruta.length)[0] ?? falla(`«${ruta}» no tiene licencia en creditos.json`);
     if (!LICENCIAS.test(credito.licencia)) falla(`«${ruta}»: la licencia «${credito.licencia}» no sirve para un video comercial`);
@@ -58,7 +59,7 @@ export function crearVideo({ titulo, dura, carpeta, materiales, estilo = '' }) {
     const entrada = path.join(carpeta, 'escena3d.mjs'), salida = path.join(carpeta, 'assets', 'escena3d.js');
     if (!fs.existsSync(entrada)) falla('falta escena3d.mjs en la carpeta del video');
     const codigo = fs.readFileSync(entrada, 'utf8');
-    const reloj = /\b(Math\.random|requestAnimationFrame|setAnimationLoop|setTimeout|setInterval|performance\.now|Date\.now|new Date|new THREE\.(Clock|Timer))\b/.exec(codigo);
+    const reloj = /\b(Math\.random|requestAnimationFrame|setAnimationLoop|setTimeout|setInterval|performance\.now|Date\.now|new Date|new (THREE\.)?(Clock|Timer))\b/.exec(codigo);
     if (reloj) falla(`escena3d.mjs usa ${reloj[0]}: cada cuadro sale solo del segundo que se pide, porque se exportan en desorden`);
     if (/["'`](https?:)?\/\//.test(codigo)) falla('escena3d.mjs carga algo de internet: va en materiales, con su licencia, y pasa por material()');
     fs.rmSync(salida, { force: true });
@@ -164,7 +165,7 @@ export function crearVideo({ titulo, dura, carpeta, materiales, estilo = '' }) {
     escribir() {
       if (!mundos.length) falla('el video no tiene mundos');
       const nuevo = [...mundos.map((m) => m.de), ...subs.map((s) => s.de), ...hitos.map(([t]) => t), dura].sort((a, b) => a - b);
-      nuevo.forEach((t, i) => { if (i && t - nuevo[i - 1] > NOVEDAD_MAX) falla(`del segundo ${r(nuevo[i - 1])} al ${r(t)} no entra nada nuevo (máximo ${NOVEDAD_MAX} s): cambia algo, y si ya cambia, dilo con hito(segundo, qué)`); });
+      nuevo.forEach((t, i) => { if (i && r(t - nuevo[i - 1]) > NOVEDAD_MAX) falla(`del segundo ${r(nuevo[i - 1])} al ${r(t)} no entra nada nuevo (máximo ${NOVEDAD_MAX} s): cambia algo, y si ya cambia, dilo con hito(segundo, qué)`); });
       const tramos = [];
       const capas = mundos.map((m, i) => {
         const sig = mundos[i + 1], fin = sig ? Math.min(dura, sig.de + ENTRADAS[sig.entra]) : dura;
@@ -181,7 +182,7 @@ export function crearVideo({ titulo, dura, carpeta, materiales, estilo = '' }) {
       const renglones = subs.map((s, i) => {
         const palabras = s.palabras.map((p) => (p.startsWith('*') ? `<b>${seguro(p.slice(1)).replaceAll('_', '&nbsp;')}</b>` : `<span>${seguro(p)}</span>`));
         const larga = Math.max(...s.palabras.map((p) => p.replace(/^\*/, '').length)); // una palabra larga achica el renglón
-        return `<div id="sub${i}" class="clip sub sub-${s.sitio} sub-${s.tono}" data-start="${r(s.de)}" data-duration="${r(s.a - s.de)}" data-track-index="3"><div class="renglon"${larga > LARGA ? ` style="font-size:${Math.floor((62 * LARGA) / larga)}px"` : ''}>${palabras.join(' ')}</div></div>`;
+        return `<div id="sub${i}" class="clip sub sub-${s.sitio} sub-${s.tono}" data-start="${r(s.de)}" data-duration="${r(s.a - s.de)}" data-track-index="3"><div class="renglon"${larga > LARGA[s.sitio] ? ` style="font-size:${Math.floor((62 * LARGA[s.sitio]) / larga)}px"` : ''}>${palabras.join(' ')}</div></div>`;
       });
       const lee = subs.map((s, i) => `renglon("#sub${i}",${r(s.de)},${r(s.a)},${JSON.stringify(s.tiempos?.map(r) ?? null)});`);
       const libre = [];

@@ -48,7 +48,7 @@ v.sonar('barrido', regresan + 0.12, 0.4); v.sonar('ping', regresan + 0.75, 0.35)
 v.mundo('m4', { de: cierre, entra: 'iris', y: 760, fondo: CLARO, html: `<div class="centro" id="marca" style="top:360px;font-weight:800;font-size:112px;letter-spacing:-.05em">Tu negocio</div><div class="centro" id="que" style="top:510px;font-weight:600;font-size:43px;color:#4a606c">Lo que haces, en una línea</div>
 <div class="centro boton" id="btn" style="top:640px">Escríbenos</div><div class="centro nota" id="nota" style="top:830px">Muestra con datos inventados</div><div class="plano">${v.aparato('fin', `<div class="barra">Volvieron<small>3 clientes</small></div>${['Laura', 'Andrés', 'Marta'].map((n) => `<div class="fila">${n}<small>Vino esta semana</small></div>`).join('')}`, { y: 960 })}</div>` });
 v.anima(`sube("#marca",${cierre + 0.3});sube("#que",${cierre + 0.45});asienta("#btn",${P(31)});sube("#nota",${P(31)},16);late("#btn",${P(34)});late("#btn",${P(36)});
-de("#fin",{y:1000,rotationY:-60},{y:0,rotationY:-32,duration:.9,ease:"expo.out",immediateRender:false},${cierre + 0.4});va("#fin",{rotationY:26},${cierre + 1.3},${19 - cierre - 1.3},"none");brillo("#fin",${P(33)},2);`);
+de("#fin",{y:1000,rotationY:-60},{y:0,rotationY:-32,duration:.9,ease:"expo.out"},${cierre + 0.4});va("#fin",{rotationY:26},${cierre + 1.3},${19 - cierre - 1.3},"none");brillo("#fin",${P(33)},2);`);
 v.sonar('barrido', cierre + 0.3, 0.45); v.sonar('golpe-2', P(31), 0.4); v.sonar('brillo', P(34), 0.25);
 
 // Música: se corta cuando se apagan los caminos y vuelve con el producto, en el mismo punto donde iría
