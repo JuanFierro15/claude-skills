@@ -228,6 +228,21 @@ reglas de delegación y de cuotas está en
   del gancho de la suite aceptaba `-R=a` por tres caminos y con 25
   repeticiones agotaba su tiempo. Los criterios traían entradas para
   engañar la forma, pero ninguna larga, y las pruebas pasaban.
+- **La imitación de un servicio se comporta como el real** (30-12-2026,
+  decisión de Juan): dos escapes del mismo tipo, los dos de nivel alto. En
+  K4 de Kairós (28-12), el Meta de las pruebas aceptaba cualquier
+  destinatario y el real rechaza los que no están en su lista (error
+  131030): nadie recibía respuesta, y lo encontró Juan con su celular. En B2
+  de `avisos-whatsapp` (30-12), el socket falso cerraba al instante; el real
+  avisa el cierre después, y ahí se perdían mensajes ya confirmados: lo
+  encontró la revisión del PR. Se descartó probar siempre con el servicio
+  real (es lento y en WhatsApp sube el riesgo de bloqueo) y dejarlo solo al
+  revisor, que lo encuentra tarde. El ataque al diseño mostró que la primera
+  versión dejaba pasar los dos casos: una imitación con `setTimeout(0)` «llegaba
+  después» sin nada en medio, y un plan que cree saberlo todo no probaba
+  nunca con el real. Costo aceptado: más trabajo al preparar
+  los bloques que usan servicios de afuera. Medición pendiente: si la
+  revisión del PR deja de encontrar este tipo.
 
 ## Preparar y lanzar (secciones 2 y 3)
 

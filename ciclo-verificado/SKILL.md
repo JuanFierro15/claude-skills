@@ -252,6 +252,45 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   criterio prueba que lo que el lector rechaza el bloque tampoco lo escribe,
   con los casos del lector escritos a mano. Si el lector cambia después, su
   validación y la del bloque cambian juntas.
+- Un bloque cuyas pruebas imitan un servicio de afuera (una API, o una
+  librería que habla con el servidor de otro: WhatsApp, Meta, Supabase, una
+  pasarela de pagos) no deja que la imitación sea más fácil que el real: ante
+  la misma entrada y en el mismo momento, no da nada que el real no daría. El
+  plan dice qué hace el real en cada operación que usa el bloque y en cada
+  aviso que el servicio manda solo:
+  1. Qué devuelve cuando sale bien, también cuando no hizo nada (un `update`
+     que RLS filtra vuelve sin error y con 0 filas).
+  2. Qué rechaza y con qué código, también por el estado de la cuenta (modo
+     de prueba, lista de permitidos, permisos).
+  3. En qué orden contesta, y qué pasa si no contesta, si se corta a la
+     mitad o si algo se repite.
+
+  Eso sale del código del servicio, de su documentación o de una respuesta
+  real sin datos personales, nunca de memoria. El extracto se guarda en la
+  carpeta del bloque, porque el verificador no puede abrir la web.
+
+  ```
+  - Cn: El <servicio> de las pruebas se comporta como el real en lo que usa
+    el bloque, según <extracto>.
+    No debe: aceptar algo que el real rechaza, ni juntar en un solo paso dos
+    momentos que en el real van separados.
+    Cómo comprobarlo: comparar la imitación con el extracto. Hay una prueba
+    por cada trato distinto que el código da a un rechazo o a un corte. Lo
+    que en el real llega después lo suelta la prueba a mano, y una prueba
+    hace la operación siguiente antes de soltarlo.
+  ```
+
+  Si la imitación ya existía, va en `permitidos`, y las pruebas que dejen de
+  pasar al volverla más estricta, en las ajustables.
+
+  Leer la documentación no alcanza: el plan lleva una lista, «Por probar con
+  el servicio real», con una llamada real de cada operación nueva, en la
+  cuenta y el modo en que se va a usar, y con lo que no se pudo averiguar o
+  imitar. La parte de cada bloque se copia al final de su extracto, que es
+  donde la ve el verificador, y la lista va en el encargo del revisor y en el
+  texto del PR. Se prueba antes de publicar o de dar la etapa
+  por terminada. La hace quien orquesta, nunca un agente del ciclo, y antes
+  le avisa a quien sea dueño de la cuenta.
 - Un bloque que agrega o cambia un control (código que vigila algo y avisa,
   como las señales del ciclo, una auditoría de accesos o un hook) lleva un
   criterio que responde dos preguntas:

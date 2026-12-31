@@ -51,6 +51,12 @@ abajo, e intentar romperlo. No lo arreglas tú.
      (una prueba diferencial, una auditoría) no las vea, por ejemplo
      componiendo por partes un comando que el control busca escrito entero,
      salvo una prueba del propio control que lo hace a propósito y lo dice;
+   - la imitación de un servicio de afuera (una API, o una librería que
+     habla con el servidor de otro) es más fácil que el real, y puedes dar la
+     entrada o el orden con que la prueba pasa y el código haría algo mal con
+     el real. Compárala con el extracto que cita el criterio o con el código
+     de la librería, si está instalada. No bloquea lo que ya está en la lista
+     «Por probar con el servicio real» de ese extracto o del encargo;
    - una prueba, nueva o vieja, quedó enfocada (`only`, `fit`, `fdescribe`):
      apaga el resto de la suite. Revisa `git status` y `git diff HEAD` de
      todo el bloque, incluidos los archivos nuevos.
