@@ -283,10 +283,12 @@ caso que no esté ahí no lo prueba nadie con obligación de hacerlo.
   Si la imitación ya existía, va en `permitidos`, y las pruebas que dejen de
   pasar al volverla más estricta, en las ajustables.
 
-  Leer la documentación no alcanza: el plan y el texto del PR llevan una
-  lista, «Por probar con el servicio real», con una llamada real de cada
-  operación nueva, en la cuenta y el modo en que se va a usar, y con lo que no
-  se pudo averiguar o imitar. Se prueba antes de publicar o de dar la etapa
+  Leer la documentación no alcanza: el plan lleva una lista, «Por probar con
+  el servicio real», con una llamada real de cada operación nueva, en la
+  cuenta y el modo en que se va a usar, y con lo que no se pudo averiguar o
+  imitar. La parte de cada bloque se copia al final de su extracto, que es
+  donde la ve el verificador, y la lista va en el encargo del revisor y en el
+  texto del PR. Se prueba antes de publicar o de dar la etapa
   por terminada. La hace quien orquesta, nunca un agente del ciclo, y antes
   le avisa a quien sea dueño de la cuenta.
 - Un bloque que agrega o cambia un control (código que vigila algo y avisa,

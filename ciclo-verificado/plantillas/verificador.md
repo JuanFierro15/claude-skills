@@ -56,7 +56,7 @@ abajo, e intentar romperlo. No lo arreglas tú.
      entrada o el orden con que la prueba pasa y el código haría algo mal con
      el real. Compárala con el extracto que cita el criterio o con el código
      de la librería, si está instalada. No bloquea lo que ya está en la lista
-     «Por probar con el servicio real»;
+     «Por probar con el servicio real» de ese extracto o del encargo;
    - una prueba, nueva o vieja, quedó enfocada (`only`, `fit`, `fdescribe`):
      apaga el resto de la suite. Revisa `git status` y `git diff HEAD` de
      todo el bloque, incluidos los archivos nuevos.
