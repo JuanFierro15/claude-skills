@@ -40,7 +40,8 @@ testing it against acceptance criteria written beforehand. `ciclo-verificado`
 runs that loop with a script, `planificacion-por-etapas` keeps the plans and
 the reports in a `planificacion/` folder outside the repository, `depurar`
 finds the cause of a bug, `interrogar` interviews you before a plan,
-`sitios-cliente` takes a client's website from the brief to a published demo, and the
+`sitios-cliente` takes a client's website from the brief to a published demo,
+`videos-promocionales` builds short vertical promo videos from code, and the
 git hooks in `hooks/` keep a Claude Code session from changing or pushing
 `main` and `master` directly.
 
@@ -56,6 +57,7 @@ and `~/.claude/referencias/` files not in this repository: read and adapt them.
 | [depurar](depurar/SKILL.md) | Busca la causa de un bug, de una prueba que falla o de algo que se volvió lento, con un comando que falla con ese bug, en un worktree temporal. |
 | [interrogar](interrogar/SKILL.md) | Entrevista por rondas, cada pregunta con su respuesta recomendada, hasta que no quede nada asumido antes de planear. |
 | [sitios-cliente](sitios-cliente/SKILL.md) | Lleva el sitio de un cliente del brief a la demo publicada: orden de los pasos, bloques ya definidos y revisión del encargo. Usa una plantilla y un portafolio privados, así que fuera de este equipo sirve como ejemplo. |
+| [videos-promocionales](videos-promocionales/SKILL.md) | Hace videos verticales de promoción con código, del guion al archivo exportado: historia con el producto en uso, escenas 3D, subtítulos, voz y sonido, los créditos de cada material y una medición del ritmo y del volumen. |
 | Ganchos de git ([hooks/](hooks/README.md)) | Impiden que una sesión de Claude Code mueva `main` o `master` a un commit que no está en el remoto o los empuje: todo cambio va en una rama y llega por un PR. Sus límites están en su README. |
 
 ## Cómo funciona el ciclo verificado
