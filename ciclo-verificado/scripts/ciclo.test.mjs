@@ -1907,6 +1907,9 @@ describe('Ciclo completo end-to-end con agy-falso', () => {
 
 const RUTA_CLAUDE_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'claude-falso.mjs');
 const MOTIVO_MISMO_MODELO = 'configuracion: el verificador no puede ser el mismo modelo que el implementador';
+// Lo unico que un turno de Claude Code recibe por --settings: su effort.
+const soloEffort = (argv) =>
+  assert.deepEqual(argv.filter((_, i) => argv[i - 1] === '--settings'), ['{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"medium"}}']);
 const VERIF_CLAUDE = { motor: 'claude', modelo: 'sonnet', effort: 'medium' };
 
 function leerJsonl(ruta) {
@@ -3823,7 +3826,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(res.resultado.permisosAgy, path.join(env.bloque, 'permisos.json'));
   });
 
-  test('A3. con verificador de Claude Code solo agy recibe --settings', (t) => {
+  test('A3. con verificador de Claude Code solo agy recibe los permisos por --settings', (t) => {
     const env = crearEntorno(t, {
       ciclo: { verificador: VERIF_CLAUDE, permisosAgy: 'permisos.json' },
       pasos: [pasoImpl('src/app.js', 'v0'), pasoImpl('src/app.js', 'v1')],
@@ -3837,7 +3840,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(res.llamadas.length, 2);
     for (const llamada of res.llamadas) sinAjustes(llamada.argv, rutaAjustes(env));
     assert.equal(res.llamadasClaude.length, 2);
-    for (const llamada of res.llamadasClaude) assert.equal(llamada.argv.includes('--settings'), false);
+    for (const llamada of res.llamadasClaude) soloEffort(llamada.argv);
     assert.equal(res.llamadasUsage.some((l) => l.argv.includes('--settings')), false);
     assert.deepStrictEqual(res.resultado.consumo.map((c) => c.accionesNegadas), [[], null, [], null]);
   });
@@ -4179,7 +4182,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(con.res.llamadas.length, 0);
     assert.equal(fs.existsSync(rutaAjustes(con.env)), false);
     assert.equal(con.argv.length, 2);
-    assert.equal(con.argv.some((a) => a.includes('--settings')), false);
+    for (const argv of con.argv) soloEffort(argv);
     assert.deepStrictEqual(con.argv, sin.argv);
     assert.equal(con.res.status, sin.res.status);
     for (const campo of ['estado', 'codigo', 'motivo', 'correcciones', 'criterios', 'parUsado', 'modelos']) {

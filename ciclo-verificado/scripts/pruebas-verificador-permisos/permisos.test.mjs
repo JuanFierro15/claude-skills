@@ -154,7 +154,10 @@ describe('Verificador permisosAgy', () => {
     }
     assert.ok(r.llamadas[1].argv.includes('--conversation'));
     assert.equal(r.claude.length, 2);
-    for (const l of r.claude) assert.equal(l.argv.includes('--settings'), false);
+    for (const l of r.claude) {
+      const ajustes = l.argv.filter((_, i) => l.argv[i - 1] === '--settings');
+      assert.deepEqual(ajustes, ['{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"medium"}}']);
+    }
     for (const l of r.usage) assert.equal(l.argv.includes('--settings'), false);
     assert.deepStrictEqual(
       r.resultado.consumo.map((c) => c.accionesNegadas),
