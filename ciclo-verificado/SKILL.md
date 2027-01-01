@@ -412,7 +412,7 @@ No hace falta en los arreglos baratos de una revisión.
    Máximo dos pasadas. Si la segunda encuentra algo que obliga a otro diseño, se
    consulta a Juan.
 
-Atacar el plan no es revisar el código: Sonnet puede después implementar o
+Atacar el plan no es revisar el código: Sonnet puede después
 verificar ese bloque. Si Opus cambió su diseño por otro que propuso Sonnet, Sonnet
 no revisa ese PR; corregir el plan por sus hallazgos no cuenta.
 
