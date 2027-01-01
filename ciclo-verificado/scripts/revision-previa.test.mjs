@@ -237,7 +237,7 @@ describe('rutas de los motores antes del primer turno', () => {
   });
 
   test('C3. CICLO_CLAUDE inexistente en el verificador escala antes del turno del implementador', (t) => {
-    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
+    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' } });
     const inexistente = path.join(env.raiz, 'no-existe-claude.mjs');
     const r = correr(env, { agy: [implAgy()], claude: [verifClaude()], extraEnv: { CICLO_CLAUDE: inexistente } });
     assert.equal(r.status, 1, r.stderr);
@@ -272,7 +272,7 @@ describe('rutas de los motores antes del primer turno', () => {
         motor: 'claude',
         variable: 'CICLO_CLAUDE',
         codigo: 'CLAUDE_NO_DISPONIBLE',
-        ciclo: { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } },
+        ciclo: { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' } },
         nombre: 'carpeta-claude',
       },
       {
@@ -308,7 +308,7 @@ describe('rutas de los motores antes del primer turno', () => {
   });
 
   test('C3. con las dos rutas malas escala primero la del implementador', (t) => {
-    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
+    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' } });
     const r = correr(env, {
       extraEnv: {
         CICLO_AGY: path.join(env.raiz, 'no-existe-agy.mjs'),
@@ -347,7 +347,7 @@ describe('comandoPrueba no se revisa antes del primer turno', () => {
   test('C4. con verificador claude, un comandoPrueba sin la carpeta de pruebasVerificador lanza sus turnos', (t) => {
     const env = entorno(t, {
       comandoPrueba: 'node verificar.mjs',
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
     });
     const r = correr(env, { agy: [implAgy()], claude: [verifClaude()] });
     assert.equal(r.status, 0, r.stderr);
@@ -381,7 +381,7 @@ describe('un bloque sano', () => {
   });
 
   test('C5. sin permisosAgy y con verificador claude arranca y termina igual', (t) => {
-    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
+    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' } });
     const r = correr(env, { agy: [implAgy()], claude: [verifClaude()] });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.resultado.estado, 'APROBADO');

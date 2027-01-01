@@ -26,7 +26,7 @@ const CUPO_NAN = {
 const AHORA_NAN = Date.UTC(2026, 11, 7, 12, 0, 0);
 const RESPALDO = {
   implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
-  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
 };
 
 function gitEn(repo, args) {

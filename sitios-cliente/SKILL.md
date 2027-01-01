@@ -159,8 +159,7 @@ revisa completo siempre.
 | | A fondo | Más ligero |
 |---|---|---|
 | Qué | bloques `datos` y `pieza`; siempre que haya formulario, servidor, consentimientos, textos legales o un cálculo | bloque `secciones`: muestra lo que ya calculó y probó `datos` |
-| Verificador en Claude Code | effort del bloque normal | `medium` |
-| Verificador en NaN | `#high` | `#high`: no se baja |
+| Effort del verificador | `medium` en Claude Code, `#high` en NaN | el mismo: no se baja |
 | Medidas (desborde, contraste, axe) | todos los tamaños del criterio | los mismos: las hace un script y cuestan poco |
 | Mirar capturas y opinar del diseño | donde lo pida el criterio | se deja a la revisión de diseño, una sola vez |
 

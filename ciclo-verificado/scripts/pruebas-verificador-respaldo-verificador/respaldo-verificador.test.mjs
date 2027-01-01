@@ -12,7 +12,7 @@ const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const falso = (n) => path.join(SCRIPTS, 'pruebas', n);
 const IMPL = { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' };
 const VERIF = { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' };
-const RV = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+const RV = { motor: 'claude', modelo: 'sonnet', effort: 'medium' };
 const RESPALDO = { implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' }, verificador: RV };
 const APROBADO = {
   veredicto: 'APROBADO',

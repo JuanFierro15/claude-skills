@@ -897,7 +897,11 @@ demás motores no cambian.
    verificador con el esquema `esquemas/veredicto.json`. Con motor `claude`
    usa `claude -p --model <modelo> --effort <effort> --strict-mcp-config
    --tools <lista> --permission-mode auto --output-format json
-   --append-system-prompt <modo ejecutor> --json-schema <esquema>`. El modo
+   --append-system-prompt <modo ejecutor> --json-schema <esquema>`. En Opus y
+   Sonnet, `<effort>` es siempre `medium`: otro valor en `ciclo.json` termina en
+   `CONFIGURACION`, y sin él se usa ese. El turno lleva además
+   `--settings` con `CLAUDE_CODE_EFFORT_LEVEL` en el mismo valor: esa variable le
+   gana a `--effort`, venga del entorno o del `env` de un `settings.json`. El modo
    ejecutor le dice que no delegue, que no use git para escribir y que no
    pregunte. `--strict-mcp-config` evita que arranque los servidores MCP de
    Juan. `--tools` deja solo las herramientas que la auditoría lee (`Bash`,

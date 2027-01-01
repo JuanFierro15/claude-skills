@@ -1907,7 +1907,10 @@ describe('Ciclo completo end-to-end con agy-falso', () => {
 
 const RUTA_CLAUDE_FALSO = path.join(DIR_SCRIPTS, 'pruebas', 'claude-falso.mjs');
 const MOTIVO_MISMO_MODELO = 'configuracion: el verificador no puede ser el mismo modelo que el implementador';
-const VERIF_CLAUDE = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+// Lo unico que un turno de Claude Code recibe por --settings: su effort.
+const soloEffort = (argv) =>
+  assert.deepEqual(argv.filter((_, i) => argv[i - 1] === '--settings'), ['{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"medium"}}']);
+const VERIF_CLAUDE = { motor: 'claude', modelo: 'sonnet', effort: 'medium' };
 
 function leerJsonl(ruta) {
   if (!fs.existsSync(ruta)) return [];
@@ -2068,7 +2071,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.equal(cwd, env.repo);
     assert.equal(valorFlag(argv, '-p'), `[MODO EJECUTOR] Lee el archivo ${path.join(env.bloque, 'verificacion.md')} (UTF-8) y ejecuta al pie de la letra la verificacion que contiene. Ese archivo es tu unica tarea.`);
     assert.equal(valorFlag(argv, '--model'), 'sonnet');
-    assert.equal(valorFlag(argv, '--effort'), 'high');
+    assert.equal(valorFlag(argv, '--effort'), 'medium');
     assert.equal(valorFlag(argv, '--permission-mode'), 'auto');
     assert.equal(valorFlag(argv, '--output-format'), 'json');
     assert.ok(valorFlag(argv, '--append-system-prompt').startsWith('Modo ejecutor: te lanzo el script del ciclo verificado.'));
@@ -2080,7 +2083,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.deepEqual(res.resultado.conversaciones, { implementador: 'ci-1', verificador: 'sess-v' });
     assert.deepEqual(res.resultado.modelos, {
       implementador: 'agy:gemini-4-hydrogen-high',
-      verificador: 'claude:sonnet@high',
+      verificador: 'claude:sonnet@medium',
     });
     assert.equal(res.resultado.consumo.length, 2);
     const [filaAgy, filaClaude] = res.resultado.consumo;
@@ -2096,7 +2099,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.equal(filaClaude.turno, 'r0-verificador');
     assert.equal(filaClaude.motor, 'claude');
     assert.equal(filaClaude.modelo, 'sonnet');
-    assert.equal(filaClaude.effort, 'high');
+    assert.equal(filaClaude.effort, 'medium');
     assert.equal(filaClaude.estado, 'SUCCESS');
     assert.equal(filaClaude.tokensEntrada, 49946);
     assert.equal(filaClaude.tokensCache, 7);
@@ -2345,8 +2348,8 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       [{ implementador: 'Gemini-X', verificador: 'gemini-x' }, MOTIVO_MISMO_MODELO],
       [
         {
-          implementador: { motor: 'claude', modelo: 'Sonnet', effort: 'low' },
-          verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+          implementador: { motor: 'claude', modelo: 'Haiku', effort: 'low' },
+          verificador: { motor: 'claude', modelo: 'haiku', effort: 'high' },
         },
         MOTIVO_MISMO_MODELO,
       ],
@@ -2378,7 +2381,7 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     }
   });
 
-  test('N11. ambos roles con claude no llaman a agy y el implementador no lleva json-schema ni effort', (t) => {
+  test('N11. ambos roles con claude no llaman a agy; el implementador no lleva json-schema y, sin effort, corre en medium', (t) => {
     const env = crearEntorno(t, {
       ciclo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: VERIF_CLAUDE },
     });
@@ -2395,10 +2398,29 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
     const impl = res.llamadasClaude[0].argv;
     assert.equal(valorFlag(impl, '--model'), 'opus');
-    assert.equal(impl.includes('--effort'), false);
+    assert.equal(valorFlag(impl, '--effort'), 'medium');
     assert.equal(impl.includes('--json-schema'), false);
     assert.equal(res.resultado.conversaciones.implementador, 'sess-i');
-    assert.equal(res.resultado.modelos.implementador, 'claude:opus');
+    assert.equal(res.resultado.modelos.implementador, 'claude:opus@medium');
+    assert.equal(res.resultado.consumo[0].effort, 'medium');
+  });
+
+  test('N11b. haiku sin effort corre sin --effort ni --settings', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'haiku' }, verificador: VERIF_CLAUDE },
+    });
+    const res = correrMixto(env, {
+      claude: [
+        { escribir: { 'src/app.js': 'ok\n' }, salida: salidaClaude({ session: 'sess-i' }) },
+        { salida: salidaClaude({ structured: hacerVeredicto('APROBADO') }) },
+      ],
+    });
+    assert.equal(res.status, 0);
+    const impl = res.llamadasClaude[0].argv;
+    assert.equal(valorFlag(impl, '--model'), 'haiku');
+    assert.equal(impl.includes('--effort'), false);
+    assert.equal(impl.includes('--settings'), false);
+    assert.equal(res.resultado.modelos.implementador, 'claude:haiku');
     assert.equal(res.resultado.consumo[0].effort, null);
   });
 
@@ -2612,10 +2634,10 @@ const HOY = '2026-12-03';
 const RESET = new Date(AHORA + 4 * DIA_MS).toISOString();
 const RESPALDO = {
   implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
-  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
 };
 const MODELOS_PRINCIPAL = { implementador: 'agy:gemini-4-hydrogen-high', verificador: 'agy:gemini-4-argon-high' };
-const MODELOS_RESPALDO = { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@high' };
+const MODELOS_RESPALDO = { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@medium' };
 
 function lecturaCuota({ semanal = 0.55, cinco = 1, reset = RESET } = {}) {
   return {
@@ -3823,7 +3845,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(res.resultado.permisosAgy, path.join(env.bloque, 'permisos.json'));
   });
 
-  test('A3. con verificador de Claude Code solo agy recibe --settings', (t) => {
+  test('A3. con verificador de Claude Code solo agy recibe los permisos por --settings', (t) => {
     const env = crearEntorno(t, {
       ciclo: { verificador: VERIF_CLAUDE, permisosAgy: 'permisos.json' },
       pasos: [pasoImpl('src/app.js', 'v0'), pasoImpl('src/app.js', 'v1')],
@@ -3837,7 +3859,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(res.llamadas.length, 2);
     for (const llamada of res.llamadas) sinAjustes(llamada.argv, rutaAjustes(env));
     assert.equal(res.llamadasClaude.length, 2);
-    for (const llamada of res.llamadasClaude) assert.equal(llamada.argv.includes('--settings'), false);
+    for (const llamada of res.llamadasClaude) soloEffort(llamada.argv);
     assert.equal(res.llamadasUsage.some((l) => l.argv.includes('--settings')), false);
     assert.deepStrictEqual(res.resultado.consumo.map((c) => c.accionesNegadas), [[], null, [], null]);
   });
@@ -4179,7 +4201,7 @@ describe('Permisos de agy por bloque', () => {
     assert.equal(con.res.llamadas.length, 0);
     assert.equal(fs.existsSync(rutaAjustes(con.env)), false);
     assert.equal(con.argv.length, 2);
-    assert.equal(con.argv.some((a) => a.includes('--settings')), false);
+    for (const argv of con.argv) soloEffort(argv);
     assert.deepStrictEqual(con.argv, sin.argv);
     assert.equal(con.res.status, sin.res.status);
     for (const campo of ['estado', 'codigo', 'motivo', 'correcciones', 'criterios', 'parUsado', 'modelos']) {
@@ -4615,7 +4637,7 @@ describe('opencode: C1 configuracion', () => {
         {
           respaldo: {
             implementador: { motor: 'opencode', modelo: 'nan/a' },
-            verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+            verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
           },
         },
         'configuracion: respaldo.implementador debe usar motor claude',
@@ -4965,7 +4987,7 @@ describe('opencode: C4, C5, C6 ciclo completo', () => {
     assert.equal(res.llamadasUsage.length, 0);
     assert.deepEqual(res.resultado.modelos, {
       implementador: 'opencode:nan/deepseek-v4-flash#high',
-      verificador: 'claude:sonnet@high',
+      verificador: 'claude:sonnet@medium',
     });
     assert.deepEqual(res.resultado.cuotaGemini, { inicio: null, fin: null });
   });
@@ -15301,10 +15323,10 @@ describe('V68: logs nuevos del verificador en salidas/ de la raiz', () => {
 });
 
 describe('V69: respaldoVerificador', () => {
-  const RESPALDO_VERIFICADOR = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+  const RESPALDO_VERIFICADOR = { motor: 'claude', modelo: 'sonnet', effort: 'medium' };
   const MODELOS_MIXTO = {
     implementador: 'opencode:nan/deepseek-v4-flash#high',
-    verificador: 'claude:sonnet@high',
+    verificador: 'claude:sonnet@medium',
   };
 
   test('V69 C1: acepta respaldoVerificador, lo guarda en la configuracion y sin el campo queda null', async (t) => {
@@ -15399,13 +15421,13 @@ describe('V69: respaldoVerificador', () => {
   test('V69 C2: rechaza respaldoVerificador igual al implementador principal aunque cambie el effort', (t) => {
     const motivo = 'configuracion: respaldoVerificador no puede ser el mismo modelo que el implementador';
     for (const respaldoVerificador of [
-      { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-      { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
-      { motor: 'claude', modelo: 'Sonnet', effort: 'high' },
+      { motor: 'claude', modelo: 'haiku', effort: 'high' },
+      { motor: 'claude', modelo: 'haiku', effort: 'medium' },
+      { motor: 'claude', modelo: 'Haiku', effort: 'high' },
     ]) {
       const env = crearEntorno(t, {
         ciclo: {
-          implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+          implementador: { motor: 'claude', modelo: 'haiku', effort: 'high' },
           verificador: ROL_OPENCODE_VERIF,
           respaldoVerificador,
         },
@@ -15479,7 +15501,7 @@ describe('V69: respaldoVerificador', () => {
     assert.equal(valorFlag(res.llamadasOpencode[0].argv, '-m'), 'nan/deepseek-v4-flash#high');
     assert.equal(res.llamadasClaude.length, 1);
     assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['sonnet']);
-    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')), ['high']);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')), ['medium']);
     assert.equal(servidor.peticiones.length, 1);
   });
 
@@ -15525,7 +15547,7 @@ describe('V69: respaldoVerificador', () => {
     );
     assert.equal(res.llamadasClaude.length, 2);
     assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')), ['sonnet', 'sonnet']);
-    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')), ['high', 'high']);
+    assert.deepEqual(res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')), ['medium', 'medium']);
     assert.equal(servidor.peticiones.length, 1);
   });
 
@@ -15770,7 +15792,7 @@ describe('V69: respaldoVerificador', () => {
   test('V69 C7: verificador de NaN bajo el margen con implementador Claude no NaN usa respaldoVerificador', async (t) => {
     const env = crearEntorno(t, {
       ciclo: {
-        implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+        implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
         verificador: ROL_OPENCODE_VERIF,
         respaldo: RESPALDO,
         respaldoVerificador: RESPALDO_VERIFICADOR,
@@ -15792,8 +15814,8 @@ describe('V69: respaldoVerificador', () => {
     assert.equal(res.resultado.estado, 'APROBADO');
     assert.equal(res.resultado.parUsado, 'respaldoVerificador');
     assert.deepEqual(res.resultado.modelos, {
-      implementador: 'claude:opus@high',
-      verificador: 'claude:sonnet@high',
+      implementador: 'claude:opus@medium',
+      verificador: 'claude:sonnet@medium',
     });
     assert.deepEqual(
       res.llamadasClaude.map((l) => valorFlag(l.argv, '--model')),
@@ -15801,7 +15823,7 @@ describe('V69: respaldoVerificador', () => {
     );
     assert.deepEqual(
       res.llamadasClaude.map((l) => valorFlag(l.argv, '--effort')),
-      ['high', 'high'],
+      ['medium', 'medium'],
     );
     assert.equal(res.llamadasOpencode.length, 0);
     assert.equal(res.resultado.cupoNan.usarRespaldo, false);
@@ -15911,10 +15933,10 @@ describe('V69: respaldoVerificador', () => {
   test('V69 C3: solo cuenta como NaN un modelo nan/ de OpenCode', async (t) => {
     const casos = [
       {
-        implementador: { motor: 'claude', modelo: 'nan/opus', effort: 'high' },
+        implementador: { motor: 'claude', modelo: 'nan/opus', effort: 'medium' },
         modelos: {
-          implementador: 'claude:nan/opus@high',
-          verificador: 'claude:sonnet@high',
+          implementador: 'claude:nan/opus@medium',
+          verificador: 'claude:sonnet@medium',
         },
         correr: { claude: [pasoClaudeImpl(), pasoClaudeVerif(hacerVeredicto('APROBADO'))] },
         modelosClaude: ['nan/opus', 'sonnet'],
@@ -15923,7 +15945,7 @@ describe('V69: respaldoVerificador', () => {
         implementador: { motor: 'opencode', modelo: 'abc/glm5.3-flash' },
         modelos: {
           implementador: 'opencode:abc/glm5.3-flash',
-          verificador: 'claude:sonnet@high',
+          verificador: 'claude:sonnet@medium',
         },
         correr: {
           opencode: [pasoOpencodeImpl()],
@@ -15960,7 +15982,7 @@ describe('V69: respaldoVerificador', () => {
 
 
 describe('V69 log del presupuesto de Gemini con el respaldo del verificador', () => {
-  const respaldoVerificador = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+  const respaldoVerificador = { motor: 'claude', modelo: 'sonnet', effort: 'medium' };
 
   for (const caso of [
     {
@@ -15996,7 +16018,7 @@ describe('V69 log del presupuesto de Gemini con el respaldo del verificador', ()
       assert.equal(res.resultado.parUsado, 'respaldoVerificador');
       assert.deepEqual(res.resultado.modelos, {
         implementador: 'agy:gemini-4-hydrogen-high',
-        verificador: 'claude:sonnet@high',
+        verificador: 'claude:sonnet@medium',
       });
       assert.ok(res.stderr.includes(caso.log), res.stderr);
       assert.equal(res.stderr.includes('uso el par principal'), false, res.stderr);

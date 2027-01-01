@@ -304,8 +304,8 @@ describe('verificador o6: C7 mismo modelo con otra variante de opencode', () => 
 
   test('C7: dos roles claude con el mismo modelo y distinto effort siguen rechazandose', (t) => {
     const env = crearBloque(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'low' },
+      implementador: { motor: 'claude', modelo: 'haiku', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'haiku', effort: 'low' },
     });
     const res = correrCicloConf(env.bloque, env.raiz);
     const salida = `${res.stdout}${res.stderr}`;
@@ -388,7 +388,7 @@ test('C8: con respaldo elegido por el cupo de NaN, el log no dice que el bloque 
     verificador: { motor: 'agy', modelo: 'gemini-numero-prueba' },
     respaldo: {
       implementador: { motor: 'claude', modelo: 'pasillo-opus', effort: 'medium' },
-      verificador: { motor: 'claude', modelo: 'pasillo-sonnet', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'pasillo-sonnet', effort: 'medium' },
     },
   };
   fs.writeFileSync(path.join(bloque, 'ciclo.json'), JSON.stringify(ciclo, null, 2), 'utf8');

@@ -1,5 +1,6 @@
 // Entre Opus y Sonnet, Opus implementa y Sonnet verifica: el par al reves no
 // corre nunca, en ninguno de los tres lugares de ciclo.json de donde sale un par.
+// Y los dos corren siempre en effort medium.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -111,6 +112,63 @@ describe('par de Opus y Sonnet', () => {
       const r = validar({ implementador: i, verificador: v });
       assert.equal(r.ok, true, `${JSON.stringify([i, v])}: ${r.motivo}`);
     }
+  });
+
+  // El campo de cada rol, como lo nombra el motivo.
+  const ROLES = [
+    ['implementador', (r) => ({ implementador: r, verificador: GLM })],
+    ['verificador', (r) => ({ implementador: DEEPSEEK, verificador: r })],
+    ['respaldo.implementador', (r) => ({ implementador: DEEPSEEK, verificador: GLM, respaldo: { implementador: r, verificador: claude('haiku') } })],
+    ['respaldo.verificador', (r) => ({ implementador: DEEPSEEK, verificador: GLM, respaldo: { implementador: claude('haiku'), verificador: r } })],
+    ['respaldoVerificador', (r) => ({ implementador: DEEPSEEK, verificador: GLM, respaldoVerificador: r })],
+  ];
+  const leer = (config, campo) => campo.split('.').reduce((o, c) => o[c], config);
+
+  for (const [campo, armar] of ROLES) {
+    test(`${campo}: Opus y Sonnet solo corren en medium`, () => {
+      for (const modelo of ['opus', 'sonnet', 'claude-opus-5-6', 'Claude-Sonnet-5-6[1m]']) {
+        for (const effort of ['low', 'high', 'xhigh', 'max']) {
+          assert.deepEqual(validar(armar({ motor: 'claude', modelo, effort })), {
+            ok: false,
+            motivo: `configuracion: effort de ${campo} debe ser medium: Opus y Sonnet no corren en otro`,
+          }, `${modelo} ${effort}`);
+        }
+        for (const rol of [{ effort: 'medium' }, { effort: null }, {}]) {
+          const r = validar(armar({ motor: 'claude', modelo, ...rol }));
+          assert.equal(r.ok, true, r.motivo);
+          assert.equal(leer(r.config, campo).effort, 'medium', `${modelo} ${JSON.stringify(rol)}`);
+        }
+      }
+    });
+
+    test(`${campo}: Haiku y Fable conservan el effort que se pida`, () => {
+      const otro = campo.startsWith('respaldo.') ? 'fable' : 'haiku';
+      const r = validar(armar({ motor: 'claude', modelo: otro, effort: 'high' }));
+      assert.equal(r.ok, true, r.motivo);
+      assert.equal(leer(r.config, campo).effort, 'high');
+      assert.equal(leer(validar(armar({ motor: 'claude', modelo: otro })).config, campo).effort, null);
+    });
+  }
+
+  test('cada turno fija su effort por encima del entorno y de los settings.json', () => {
+    const registro = path.join(raiz, 'turnos.jsonl');
+    const falso = path.join(raiz, 'registra.mjs');
+    fs.writeFileSync(falso, `import fs from 'node:fs';
+const a = process.argv;
+fs.appendFileSync(${JSON.stringify(registro)}, JSON.stringify([a[a.indexOf('--model') + 1], a[a.indexOf('--effort') + 1], JSON.parse(a[a.indexOf('--settings') + 1])]) + '\\n');
+const v = { veredicto: 'APROBADO', criterios: [{ id: 'C1', cumple: true, evidencia: 'e' }], hallazgos: [], resumen: 'r' };
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's', structured_output: v }));
+`);
+    escribir({ implementador: { motor: 'claude', modelo: 'opus' }, verificador: claude('sonnet') });
+    const r = spawnSync(process.execPath, [CICLO, bloque], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, CICLO_CLAUDE: falso, CICLO_ESTADO_CUOTA: path.join(raiz, 'cuota.json'), CICLO_PROCESOS_CMD: 'ninguno' },
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const turnos = fs.readFileSync(registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const ajustes = { env: { CLAUDE_CODE_EFFORT_LEVEL: 'medium' } };
+    assert.deepEqual(turnos, [['opus', 'medium', ajustes], ['sonnet', 'medium', ajustes]]);
   });
 
   test('el ciclo termina con codigo 2 y no lanza a nadie', () => {

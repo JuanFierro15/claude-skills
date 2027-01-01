@@ -24,7 +24,7 @@ const CRITERIOS_BASE = [
   '- C2: Valida entrada vacia.',
   '- C3: Pasa el comando de prueba.',
 ].join('\n');
-const VERIF_CLAUDE = { motor: 'claude', modelo: 'sonnet', effort: 'high' };
+const VERIF_CLAUDE = { motor: 'claude', modelo: 'sonnet', effort: 'medium' };
 const ROL_OPENCODE_IMPL = { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' };
 const ROL_OPENCODE_VERIF = { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' };
 

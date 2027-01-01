@@ -37,7 +37,7 @@ const ROL_OPENCODE_IMPL = { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#hi
 const ROL_OPENCODE_VERIF = { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' };
 const RESPALDO = {
   implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
-  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
 };
 
 const CRITERIOS_BASE = [

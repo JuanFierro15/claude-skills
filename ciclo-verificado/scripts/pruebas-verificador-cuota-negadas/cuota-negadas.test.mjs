@@ -287,7 +287,7 @@ describe('cuota y denied_actions: punta a punta (verificador)', () => {
     // En Claude Code no se aplica textoParaCuotaAgy: textoParaCuotaAgy solo filtra
     // denied_actions para agy. Con is_error y sin structured_output, el texto de
     // cuota dentro de denied_actions cuenta y el ciclo escala SIN_CUOTA.
-    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
+    const env = entorno(t, { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' } });
     const escC = path.join(env.raiz, 'claude.json');
     const CLAUDE = path.join(SCRIPTS, 'pruebas', 'claude-falso.mjs');
     const esc = path.join(env.raiz, 'agy.json');

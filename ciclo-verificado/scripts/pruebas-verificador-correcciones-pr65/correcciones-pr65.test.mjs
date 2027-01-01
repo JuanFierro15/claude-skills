@@ -161,8 +161,8 @@ describe('VC1 foto que no se puede armar', () => {
 
   test('con par claude/claude el supervisor como archivo no gasta llamada de claude', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: {},
     });
     fs.writeFileSync(path.join(env.bloque, 'supervisor'), 'archivo\n');
@@ -244,7 +244,7 @@ describe('VC5 validacion de supervisor', () => {
 
 describe('VC6 CICLO_* apuntando a una carpeta', () => {
   test('CICLO_CLAUDE carpeta con implementador claude y supervisor: escala sin turnos ni supervisor', (t) => {
-    const env = entorno(t, { implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' }, supervisor: {} });
+    const env = entorno(t, { implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' }, supervisor: {} });
     const carpeta = path.join(env.raiz, 'una carpeta');
     fs.mkdirSync(carpeta);
     const r = correr(env, { agy: [verifAgy()], claude: [sup('continuar'), implClaude()], extraEnv: { CICLO_CLAUDE: carpeta } });

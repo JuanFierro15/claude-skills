@@ -122,10 +122,10 @@ Anexos, que se leen solo cuando hacen falta:
   el resumen y las fallas, y leer los archivos grandes por rangos, y
   `opencode.jsonc` corta en 16 KB la salida de cada herramienta.
 - **Effort:** Opus y Sonnet van en `medium` cuando implementan o verifican, en
-  todos los bloques (decisión de Juan); quien
-  orquesta o coordina va en `high`. En `ciclo.json` se escribe siempre: sin
-  `effort`, Claude Code usa el que tenga guardado ese modelo. Los dos de NaN van
-  en `#high`. Nunca `xhigh` ni `#max`.
+  todos los bloques y sin excepción (decisión de Juan); quien
+  orquesta o coordina va en `high`. El script lo hace cumplir en los roles con motor
+  `claude`: rechaza otro `effort`, pone `medium` si falta y no deja que el entorno ni
+  un `settings.json` lo cambien. Los dos de NaN van en `#high`. Nunca `xhigh` ni `#max`.
 
 ## 1. Escribir los criterios (`criterios.md`)
 

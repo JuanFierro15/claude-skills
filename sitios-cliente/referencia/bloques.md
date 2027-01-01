@@ -162,9 +162,6 @@ de su lógica.
 
 - `comandoPrueba`: `npm run check && npm test -- <pruebas de lo que cambia>
   <carpeta del verificador>`. La suite completa la corre el CI.
-- Effort `medium` en `secciones`: solo en el rol verificador que corra en Claude
-  Code (`verificador`, `respaldo.verificador` o `respaldoVerificador`, con `motor`
-  `claude`). El campo `effort` no vale con OpenCode.
 - `supervisor`: si se usa, sirve para las preguntas del implementador. Su revisión
   previa no reemplaza la revisión del encargo.
 

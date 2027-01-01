@@ -127,9 +127,9 @@ function contarSettings(argv) {
 }
 
 describe('Verificador permisosAgy', () => {
-  test('V1 (C2/C6). implementador Claude y verificador agy con correccion: solo agy lleva --settings', (t) => {
+  test('V1 (C2/C6). implementador Claude y verificador agy con correccion: solo agy lleva los permisos por --settings', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       verificador: 'gemini-4-neon-high',
       permisosAgy: 'permisos.json',
     });
@@ -154,7 +154,10 @@ describe('Verificador permisosAgy', () => {
     }
     assert.ok(r.llamadas[1].argv.includes('--conversation'));
     assert.equal(r.claude.length, 2);
-    for (const l of r.claude) assert.equal(l.argv.includes('--settings'), false);
+    for (const l of r.claude) {
+      const ajustes = l.argv.filter((_, i) => l.argv[i - 1] === '--settings');
+      assert.deepEqual(ajustes, ['{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"medium"}}']);
+    }
     for (const l of r.usage) assert.equal(l.argv.includes('--settings'), false);
     assert.deepStrictEqual(
       r.resultado.consumo.map((c) => c.accionesNegadas),

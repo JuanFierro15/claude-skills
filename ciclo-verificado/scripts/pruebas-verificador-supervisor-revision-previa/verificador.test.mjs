@@ -98,7 +98,7 @@ describe('V: el prompt de la foto es el que recibe de verdad el implementador', 
   for (const [nombre, impl, verif, escenario] of [
     ['agy', 'gemini-4-hydrogen-high', 'gemini-4-neon-high', { agy: [agyImpl, agyVerif] }],
     ['opencode', { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' }, { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' }, { opencode: [ocImpl, ocVerif] }],
-    ['claude', { motor: 'claude', modelo: 'opus', effort: 'high' }, { motor: 'claude', modelo: 'sonnet', effort: 'high' }, { claude: [sup(), clImpl, clVerif] }],
+    ['claude', { motor: 'claude', modelo: 'opus', effort: 'medium' }, { motor: 'claude', modelo: 'sonnet', effort: 'medium' }, { claude: [sup(), clImpl, clVerif] }],
   ]) {
     test(`par ${nombre}: detalleEvento contiene el prompt del primer turno tal como lo recibio el motor`, (t) => {
       const env = entorno(t, { implementador: impl, verificador: verif, supervisor: {} });
@@ -178,7 +178,7 @@ describe('V: log y resultado', () => {
 
 describe('V: agy solo en el implementador', () => {
   test('implementador agy y verificador claude con permisosAgy: la foto trae agy-settings.json', (t) => {
-    const env = entorno(t, { supervisor: {}, permisosAgy: 'permisos.json', verificador: { motor: 'claude', modelo: 'opus', effort: 'high' } });
+    const env = entorno(t, { supervisor: {}, permisosAgy: 'permisos.json', verificador: { motor: 'claude', modelo: 'opus', effort: 'medium' } });
     fs.writeFileSync(path.join(env.bloque, 'permisos.json'), JSON.stringify({ toolPermission: 'request-review', permissions: { allow: ALLOW } }));
     const r = correr(env, { agy: [agyImpl], claude: [sup(), clVerif] });
     assert.equal(r.status, 0, r.stderr);

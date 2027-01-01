@@ -1032,7 +1032,7 @@ describe('Evento veredicto-invalido', () => {
 
     // 1) Cambia session_id -> reinicia lineasAntes a 0
     const env = crearEntorno(t, {
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: {},
     });
     const r = correr(env, {
@@ -1078,7 +1078,7 @@ describe('Evento veredicto-invalido', () => {
 
     // 2) Mismo session_id en reintento -> conserva lineasAntes (no relee llamadas anteriores)
     const envIgual = crearEntorno(t, {
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: {},
     });
     const ri = correr(envIgual, {
@@ -1123,7 +1123,7 @@ describe('Evento veredicto-invalido', () => {
 
     // 3) session_id vacio en reintento -> conserva el previo y lineasAntes
     const envVacio = crearEntorno(t, {
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: {},
     });
     const rv = correr(envVacio, {

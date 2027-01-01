@@ -43,6 +43,13 @@ function parsearRol(valor, campo) {
     }
     effort = valor.effort;
   }
+  // Opus y Sonnet implementan y verifican siempre en `medium` (decision de Juan).
+  if (motor === 'claude' && ['opus', 'sonnet'].includes(familiasDeClaude(valor.modelo)[0])) {
+    effort ??= 'medium';
+    if (effort !== 'medium') {
+      return { ok: false, motivo: `configuracion: effort de ${campo} debe ser medium: Opus y Sonnet no corren en otro` };
+    }
+  }
   return { ok: true, rol: { motor, modelo: valor.modelo, effort } };
 }
 
