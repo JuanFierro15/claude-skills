@@ -65,8 +65,8 @@ Anexos, que se leen solo cuando hacen falta:
 | Bloque | Par principal (OpenCode, NaN) | Respaldo, sin cupo de NaN (Claude Code) |
 |---|---|---|
 | Mecánico: docs, CSS, textos, config, cambios con receta exacta | `nan/deepseek-v4-flash#high` implementa, `nan/glm5.3-flash#high` verifica | Sonnet `medium` implementa, Opus `medium` verifica |
-| Normal: implementar y escribir pruebas | igual | Sonnet `high` implementa, Opus `high` verifica |
-| Delicado: alto riesgo o lógica enredada (ver el `CLAUDE.md` global) | igual | Sonnet `high` implementa, Opus `high` verifica |
+| Normal: implementar y escribir pruebas | igual | igual |
+| Delicado: alto riesgo o lógica enredada (ver el `CLAUDE.md` global) | igual | igual |
 
 - Implementador y verificador son siempre modelos distintos; el script
   rechaza un par con el mismo motor y modelo. El revisor del PR es un
@@ -87,10 +87,10 @@ Anexos, que se leen solo cuando hacen falta:
   no pudo leerlo. Sin `respaldo`, corre con el par principal aunque no haya
   cupo (el log lo dice).
   - **Sin cupo de GLM, con cupo de DeepSeek** (decisión de Juan): DeepSeek
-    sigue implementando y Sonnet `high` verifica en Claude Code (`medium` en
-    los bloques mecánicos). Todo bloque con GLM de verificador lleva ese
-    Sonnet en `respaldoVerificador`: si al empezar a GLM le queda menos del
-    margen y a DeepSeek no, el script cambia solo el verificador
+    sigue implementando y Sonnet `medium` verifica en Claude Code. Todo
+    bloque con GLM de verificador lleva ese Sonnet en `respaldoVerificador`:
+    si al empezar a GLM le queda menos del margen y a DeepSeek no, el script
+    cambia solo el verificador
     (`parUsado` `"respaldoVerificador"`); si el que no tiene cupo es
     DeepSeek, usa el `respaldo` entero. Cuando a GLM le queda más del
     margen pero tan poco que el bloque no alcanzaría (un turno del
@@ -117,8 +117,11 @@ Anexos, que se leen solo cuando hacen falta:
   (`~/.config/opencode/AGENTS.md`) pide mandar las pruebas a un archivo, leer
   el resumen y las fallas, y leer los archivos grandes por rangos, y
   `opencode.jsonc` corta en 16 KB la salida de cada herramienta.
-- El effort sigue el `CLAUDE.md` global ("Modelos y effort"): `#high` en
-  los dos de NaN, nunca `xhigh` ni `#max`, y no se baja para ahorrar.
+- **Effort:** Opus y Sonnet van en `medium` cuando implementan o verifican, en
+  todos los bloques y en cualquier orden del par (decisión de Juan); quien
+  orquesta o coordina va en `high`. En `ciclo.json` se escribe siempre: sin
+  `effort`, Claude Code usa el que tenga guardado ese modelo. Los dos de NaN van
+  en `#high`. Nunca `xhigh` ni `#max`.
 - Pendiente de medir: el costo de Opus verificando en el respaldo. Con tres o
   cuatro bloques más con el respaldo, además del primero (ver
   [HISTORIAL.md](HISTORIAL.md)), Opus compara sus `consumo` (la tabla
@@ -443,10 +446,10 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
   "implementador": { "motor": "opencode", "modelo": "nan/deepseek-v4-flash#high" },
   "verificador": { "motor": "opencode", "modelo": "nan/glm5.3-flash#high" },
   "respaldo": {
-    "implementador": { "motor": "claude", "modelo": "sonnet", "effort": "high" },
-    "verificador": { "motor": "claude", "modelo": "opus", "effort": "high" }
+    "implementador": { "motor": "claude", "modelo": "sonnet", "effort": "medium" },
+    "verificador": { "motor": "claude", "modelo": "opus", "effort": "medium" }
   },
-  "respaldoVerificador": { "motor": "claude", "modelo": "sonnet", "effort": "high" },
+  "respaldoVerificador": { "motor": "claude", "modelo": "sonnet", "effort": "medium" },
   "permitidos": ["src/auth/**", "tests/auth/**"],
   "pruebasVerificador": "tests/verificacion/login-back",
   "comandoPrueba": "npm test -- tests/auth tests/verificacion/login-back",
@@ -650,10 +653,9 @@ las líneas `AVISO supervisor:` con `Monitor`):
 
     | Implementaba | Siguiente par |
     |---|---|
-    | DeepSeek `#high` (par principal) | Sonnet `high` implementa y Opus `high` verifica, en Claude Code |
-    | Sonnet `medium` (respaldo mecánico) | Sonnet `high` con Opus `high` |
-    | Sonnet `high` | Opus `high` implementa y Sonnet `high` verifica, los dos en Claude Code |
-    | Opus `high` | Lo toma el orquestador o se consulta a Juan |
+    | DeepSeek `#high` (par principal) | Sonnet `medium` implementa y Opus `medium` verifica, en Claude Code |
+    | Sonnet `medium` | Opus `medium` implementa y Sonnet `medium` verifica, los dos en Claude Code |
+    | Opus `medium` | Lo toma el orquestador o se consulta a Juan |
 
     El escalón siguiente al de NaN ya es de Claude Code, así que no pasa por
     el cupo: en `ciclo.json` va como par principal, sin `respaldo`. Los
