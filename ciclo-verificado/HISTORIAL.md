@@ -51,13 +51,23 @@ reglas de delegación y de cuotas está en
   Juan): implementando y verificando, en todos los bloques; antes, `high` salvo
   en los mecánicos. Con eso sale el escalón de Sonnet `medium` a Sonnet `high`.
   Quien orquesta o coordina, el ataque al diseño, depurar y la revisión de PR
-  no cambian. Lo medido hasta ese día es en `medium`; la comparación con `high`
-  en los mismos casos quedó corriendo. En
+  no cambian. En
   la prueba del 01-01-2027, Opus implementó un bloque de servidor con 95,1 de
   100, y verificando tres bloques con fallas conocidas Sonnet vio 7 y Opus 5, de
   21 ocasiones. Una señal en contra: atacando planes, Sonnet bajó de 16 fallas a
   12 al pasar de `high` a `medium` (26-12-2026); Opus no bajó. Si suben los
   escapes, lo primero que se revisa es el effort de quien verifica.
+- **`medium` obligatorio, también en el script** (01-01-2027, decisión de Juan, después
+  de medir `high` en los mismos casos: 21 corridas nuevas, 21 de `medium` juzgadas otra
+  vez y 18 juicios a ciegas). Opus implementando: 96,3 contra 95,8. Sonnet verificando:
+  64,9 contra 58,3; vio 7 fallas conocidas de 21 con los dos, aprobó 0 de 9 bloques con
+  fallas contra 2, y tardó un 45 % más. Opus verificando, que ya no es un puesto: 63,4
+  contra 54,6, y 9 fallas contra 5. Con los criterios fijados antes de medir, `high` no
+  alcanzó en ninguno. El script rechaza otro `effort` en Opus y Sonnet, pone
+  `medium` si falta y fija `CLAUDE_CODE_EFFORT_LEVEL` con `--settings`: probado con
+  Claude Code, esa variable en el `settings.json` del proyecto le ganaba a `--effort` y
+  a la heredada, y con `--settings` manda la del turno. Haiku, Fable y el `supervisor` no cambian. Límite: con motor `opencode` o
+  `agy`, donde Opus y Sonnet no se usan, no lo mira.
 - **En Claude Code, Opus implementa y Sonnet verifica, nunca al revés**
   (01-01-2027, decisión de Juan: «ni que por error caiga»). Antes, el respaldo, el
   par sin NaN y el primer escalón eran Sonnet implementando y Opus verificando. En la

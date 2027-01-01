@@ -26,7 +26,7 @@ const AVISO_CANDADO = 'presupuesto de Gemini: no se pudo tomar el candado del es
 const AVISO_SIN_RESPALDO = 'sin respaldo: este bloque no cuenta en el presupuesto diario de Gemini';
 const RESPALDO = {
   implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
-  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
 };
 
 function estadoDe(extras = {}) {
@@ -866,8 +866,8 @@ describe('V-C9 aviso sin respaldo', () => {
   test('solo claude no aparece el aviso', (t) => {
     const env = crearEntorno(t, {
       ciclo: {
-        implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
-        verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+        implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+        verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       },
     });
     const r = correr(env);

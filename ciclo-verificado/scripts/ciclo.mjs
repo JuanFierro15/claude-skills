@@ -967,7 +967,12 @@ export async function main() {
       let args;
       if (esClaude) {
         args = ['-p', promptTurno, '--model', motorCfg.modelo];
-        if (motorCfg.effort) args.push('--effort', motorCfg.effort);
+        if (motorCfg.effort) {
+          args.push('--effort', motorCfg.effort);
+          // Esta variable le gana a --effort, y la del `env` de un settings.json a la
+          // heredada: por --settings manda la del turno sobre las dos.
+          args.push('--settings', JSON.stringify({ env: { CLAUDE_CODE_EFFORT_LEVEL: motorCfg.effort } }));
+        }
         // Sin --mcp-config, --strict-mcp-config evita que Claude Code arranque
         // los servidores MCP del usuario, que el turno no necesita.
         args.push('--strict-mcp-config');

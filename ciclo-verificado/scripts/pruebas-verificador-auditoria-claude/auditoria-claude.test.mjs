@@ -207,7 +207,7 @@ function entorno(t, ciclo = {}) {
     JSON.stringify({
       repo,
       implementador: { motor: 'claude', modelo: 'opus' },
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       permitidos: ['src/**'],
       pruebasVerificador: 'tests/verif',
       comandoPrueba: 'node verificar.mjs',

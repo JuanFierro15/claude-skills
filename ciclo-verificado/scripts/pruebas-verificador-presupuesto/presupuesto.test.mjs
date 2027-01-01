@@ -20,7 +20,7 @@ const AHORA = new Date(2026, 11, 3, 12, 0, 0).getTime();
 const RESET = new Date(AHORA + 4 * DIA).toISOString();
 const RESPALDO = {
   implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
-  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
 };
 
 function lectura({ semanal = 0.55, cinco = 1, reset = RESET } = {}) {
@@ -246,7 +246,7 @@ describe('V-C1/C2 configuracion', () => {
       'configuracion: effort de respaldo.verificador debe ser uno de low, medium, high, xhigh, max',
     ],
     [
-      { respaldo: { implementador: { motor: 'claude', modelo: 'opus', effort: 'low' }, verificador: { motor: 'claude', modelo: 'OPUS', effort: 'high' } } },
+      { respaldo: { implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' }, verificador: { motor: 'claude', modelo: 'OPUS', effort: 'medium' } } },
       'configuracion: el verificador de respaldo no puede ser el mismo modelo que el implementador de respaldo',
     ],
     [{ reservaRevision: 0 }, 'configuracion: reservaRevision debe ser un numero > 0 y < 1'],
@@ -304,7 +304,7 @@ describe('V-C5/C7 flujo con respaldo', () => {
     );
     assert.equal(r.resultado.correcciones, 2);
     assert.equal(r.resultado.parUsado, 'respaldo');
-    assert.deepEqual(r.resultado.modelos, { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@high' });
+    assert.deepEqual(r.resultado.modelos, { implementador: 'claude:opus@medium', verificador: 'claude:sonnet@medium' });
     assert.ok(r.stderr.includes('uso el par de respaldo: cuota semanal de Gemini en 10 %, dentro de la reserva de 15 % para revisar PR'));
     const claves = Object.keys(r.resultado);
     assert.deepEqual(claves.slice(-10), [

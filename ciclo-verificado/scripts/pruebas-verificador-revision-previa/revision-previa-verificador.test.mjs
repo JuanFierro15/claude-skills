@@ -213,7 +213,7 @@ describe('V-C2 modelo invalido en rondas posteriores', () => {
   });
 
   test('claude con un result que empieza con invalid model selection no escala AGY_NO_DISPONIBLE', (t) => {
-    const env = entorno(t, { implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } });
+    const env = entorno(t, { implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' } });
     const impl = claudeOk({ is_error: true, subtype: 'error', result: 'invalid model selection (x)' });
     const r = correr(env, { agy: [verifAgy()], claude: [impl] });
     assert.equal(r.status, 0, r.stderr);
@@ -357,7 +357,7 @@ describe('V-C8 un bloque sano termina igual que en HEAD', () => {
     { nombre: 'agy con permisosAgy', ciclo: { permisosAgy: 'permisos.json' }, permisos: true, esperado: { agy: 2, claude: 0 }, pasos: () => ({ agy: [implAgy(), verifAgy()] }) },
     {
       nombre: 'verificador claude',
-      ciclo: { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' } },
+      ciclo: { verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' } },
       permisos: false,
       esperado: { agy: 1, claude: 1 },
       pasos: () => ({ agy: [implAgy()], claude: [verifClaude()] }),

@@ -129,7 +129,7 @@ function contarSettings(argv) {
 describe('Verificador permisosAgy', () => {
   test('V1 (C2/C6). implementador Claude y verificador agy con correccion: solo agy lleva --settings', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       verificador: 'gemini-4-neon-high',
       permisosAgy: 'permisos.json',
     });

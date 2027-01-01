@@ -427,14 +427,14 @@ describe('C4. armado de la foto de revision-previa', () => {
       rutaCriterios,
       rutaCiclo,
       promptImplementador: promptBaseEsperado,
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       verificador: { motor: 'claude', modelo: 'opus', effort: null },
       ajustesAgy,
     });
     assert.equal(fs.existsSync(path.join(fotoDir, 'agy-settings.json')), false);
     const fotoSinAgy = validarFoto(fotoDir).foto;
     assert.ok(fotoSinAgy.detalleEvento.includes(promptBaseEsperado));
-    assert.ok(fotoSinAgy.detalleEvento.includes('claude:sonnet@high'));
+    assert.ok(fotoSinAgy.detalleEvento.includes('claude:sonnet@medium'));
     assert.ok(fotoSinAgy.detalleEvento.includes('claude:opus'));
     assert.equal(fotoSinAgy.detalleEvento.includes('claude:opus@'), false);
     assert.equal(fotoSinAgy.detalleEvento.includes(TEXTO_TERMINAL_OPENCODE), false);
@@ -530,8 +530,8 @@ describe('C4. armado de la foto de revision-previa', () => {
       permisosAgy: 'permisos.json',
       supervisor: {},
       respaldo: {
-        implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
-        verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+        implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+        verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       },
     });
     escribirPermisos(env, ALLOW_SANO);
@@ -573,16 +573,16 @@ describe('C4. armado de la foto de revision-previa', () => {
     assert.equal(r.resultado.parUsado, 'respaldo');
     assert.equal(fs.existsSync(path.join(env.fotoDir, 'agy-settings.json')), false);
     const foto = validarFoto(env.fotoDir).foto;
-    assert.ok(foto.detalleEvento.includes('claude:sonnet@high'));
-    assert.ok(foto.detalleEvento.includes('claude:opus@high'));
+    assert.ok(foto.detalleEvento.includes('claude:sonnet@medium'));
+    assert.ok(foto.detalleEvento.includes('claude:opus@medium'));
   });
 });
 
 describe('C5. veredicto continuar', () => {
   test('con continuar corre sus turnos, guarda llamada en supervisor.llamadas y no mezcla consumo', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: { modelo: 'sonnet', effort: 'low' },
     });
     const veredictoSup = {
@@ -661,8 +661,8 @@ describe('C6. veredicto avisar', () => {
 
   test('con avisar y par claude registra solo la llamada del supervisor y ningun turno', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: {},
     });
     const veredictoSup = {
@@ -944,8 +944,8 @@ await import(${JSON.stringify(pathToFileURL(CLAUDE_FALSO).href)});
 }
 
 const PAR_CLAUDE = {
-  implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
-  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+  implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
 };
 
 const PRUEBA_MENU = "test('menu', () => {\n  igual(opciones.length, 4);\n});\n";

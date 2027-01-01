@@ -413,7 +413,7 @@ describe('o10 verificador: TEXTO_TERMINAL_OPENCODE en los turnos', () => {
       JSON.stringify(
         {
           repo: env.repo,
-          implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+          implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
           verificador: ROL_VERIF,
           permitidos: ['src/**'],
           pruebasVerificador: 'tests/verif',

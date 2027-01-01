@@ -285,7 +285,7 @@ describe('C1 y C2: configuracion permisosEnVivo y motores sin cambios', () => {
 
     // Con permisosEnVivo: true, el implementador claude y el verificador agy siguen igual.
     const envClaude = crearEntorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       verificador: 'gemini-4-neon-high',
       supervisor: { permisosEnVivo: true },
     });
@@ -306,7 +306,7 @@ describe('C1 y C2: configuracion permisosEnVivo y motores sin cambios', () => {
     // Con permisosEnVivo: true e implementador opencode tampoco usa acp.
     const envOp = crearEntorno(t, {
       implementador: { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' },
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: { permisosEnVivo: true },
     });
     const rOp = correr(envOp, {
