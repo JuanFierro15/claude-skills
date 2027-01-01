@@ -47,6 +47,16 @@ reglas de delegación y de cuotas está en
 - **Effort:** el razonamiento es apenas del 1 al 15 % de los tokens de un
   turno. Con `#high`, GLM atrapó 4 de 5 errores, contra 3 de 5 con la
   variante por defecto.
+- **Opus y Sonnet en `medium` dentro del ciclo** (01-01-2027, decisión de
+  Juan): implementando y verificando, en todos los bloques; antes, `high` salvo
+  en los mecánicos. Con eso sale el escalón de Sonnet `medium` a Sonnet `high`.
+  Quien orquesta o coordina, el ataque al diseño, depurar y la revisión de PR
+  no cambian. Lo que hay medido es en `medium` y sin compararlo con `high`: en
+  la prueba del 01-01-2027, Opus implementó un bloque de servidor con 95,1 de
+  100, y verificando tres bloques con fallas conocidas Sonnet vio 7 y Opus 5, de
+  21 ocasiones. Una señal en contra: atacando planes, Sonnet bajó de 16 fallas a
+  12 al pasar de `high` a `medium` (26-12-2026); Opus no bajó. Si suben los
+  escapes, lo primero que se revisa es el effort de quien verifica.
 - **Sin límite diario de NaN** (decisión de Juan, 07-12-2026). El
   presupuesto diario se agregó y se quitó ese mismo día (`1d9fe03`).
 
