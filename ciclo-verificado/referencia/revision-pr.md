@@ -192,7 +192,7 @@ de Juan).
 |---|---|---|---|---|
 | Con bloques de DeepSeek y GLM | Neon | Neon | Neon y Carbon | Sonnet |
 | Con bloques de DeepSeek verificados por Sonnet | Neon | Neon | Neon y Carbon | Espera |
-| Con bloques de Sonnet y Opus (el par sin NaN, que usa Miguel, y el respaldo) | Neon | Neon y DeepSeek | Neon y Carbon | Espera |
+| Con bloques de Opus y Sonnet (el par sin NaN, que usa Miguel, y el respaldo) | Neon | Neon y DeepSeek | Neon y Carbon | Espera |
 | Hecho por Opus, sin bloques | Neon | Neon y DeepSeek | Neon y Carbon | Sonnet |
 
 La tabla es para proyectos comerciales: en los demás, donde dice «Neon y DeepSeek» o «Neon

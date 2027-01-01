@@ -224,7 +224,7 @@ describe('Verificador PERMISO_NEGADO', () => {
 
   test('respaldo activo (Claude + Claude) nunca escala por permisos', (t) => {
     const env = entorno(t, {
-      respaldo: { implementador: { motor: 'claude', modelo: 'sonnet' }, verificador: { motor: 'claude', modelo: 'opus' } },
+      respaldo: { implementador: { motor: 'claude', modelo: 'opus' }, verificador: { motor: 'claude', modelo: 'sonnet' } },
       costoEstimadoBloque: 0.99,
     });
     const r = correr(env, {

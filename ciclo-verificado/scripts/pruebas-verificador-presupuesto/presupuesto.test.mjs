@@ -242,7 +242,7 @@ describe('V-C1/C2 configuracion', () => {
       'configuracion: respaldo.implementador debe usar motor claude',
     ],
     [
-      { respaldo: { implementador: RESPALDO.implementador, verificador: { motor: 'claude', modelo: 'x', effort: 'turbo' } } },
+      { respaldo: { implementador: RESPALDO.implementador, verificador: { motor: 'claude', modelo: 'sonnet', effort: 'turbo' } } },
       'configuracion: effort de respaldo.verificador debe ser uno de low, medium, high, xhigh, max',
     ],
     [

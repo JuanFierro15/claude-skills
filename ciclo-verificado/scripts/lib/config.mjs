@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { COSTO_ESTIMADO_BLOQUE_DEFECTO, CUOTA_MINIMA_DEFECTO, EFFORTS_CLAUDE, ESPERA_CUOTA_MAX_MINUTOS_DEFECTO, MOTIVO_COSTO_INVALIDO, MOTIVO_RESERVA_INVALIDA, RESERVA_REVISION_DEFECTO, RUTA_PLANTILLA_VERIFICADOR, TOOL_PERMISSIONS_AGY, TOOL_PERMISSION_AGY_DEFECTO, esFraccionValida, esObjetoPlano, normalizarRuta, quitarBom } from './comun.mjs';
+import { COSTO_ESTIMADO_BLOQUE_DEFECTO, CUOTA_MINIMA_DEFECTO, EFFORTS_CLAUDE, ESPERA_CUOTA_MAX_MINUTOS_DEFECTO, MOTIVO_COSTO_INVALIDO, MOTIVO_RESERVA_INVALIDA, RESERVA_REVISION_DEFECTO, RUTA_PLANTILLA_VERIFICADOR, TOOL_PERMISSIONS_AGY, TOOL_PERMISSION_AGY_DEFECTO, esFraccionValida, esObjetoPlano, familiasDeClaude, normalizarRuta, quitarBom } from './comun.mjs';
 import { ejecutarGit } from './archivos.mjs';
 import { extraerIdsCriterios, extraerTextoCriterios, generarVerificacionMd } from './veredicto.mjs';
 
@@ -25,6 +25,10 @@ function parsearRol(valor, campo) {
   }
   if (typeof valor.modelo !== 'string' || valor.modelo.trim().length === 0) {
     return { ok: false, motivo: `configuracion: modelo de ${campo} debe ser un texto no vacio` };
+  }
+  // Un alias como `opusplan` o `default` no dice que modelo corre.
+  if (motor === 'claude' && familiasDeClaude(valor.modelo).length !== 1) {
+    return { ok: false, motivo: `configuracion: modelo de ${campo} debe nombrar opus, sonnet, haiku o fable` };
   }
   let effort = null;
   if (valor.effort !== undefined && valor.effort !== null) {
@@ -68,6 +72,18 @@ function mismoModelo({ implementador, verificador }) {
   );
 }
 
+// Entre Opus y Sonnet, Opus implementa y Sonnet verifica, con cualquier motor:
+// el par al reves no corre nunca, ni como respaldo (decision de Juan).
+function parAlReves({ implementador, verificador }) {
+  return (
+    familiasDeClaude(implementador.modelo).includes('sonnet') && familiasDeClaude(verificador.modelo).includes('opus')
+  );
+}
+
+function motivoParAlReves(campos) {
+  return `configuracion: ${campos}: Sonnet no implementa con Opus verificando; Opus implementa y Sonnet verifica`;
+}
+
 /**
  * Valida el par de respaldo de ciclo.json: dos roles con motor claude y distinto modelo.
  */
@@ -91,6 +107,7 @@ function parsearRespaldo(valor) {
       motivo: 'configuracion: el verificador de respaldo no puede ser el mismo modelo que el implementador de respaldo',
     };
   }
+  if (parAlReves(par)) return { ok: false, motivo: motivoParAlReves('respaldo') };
   return { ok: true, par };
 }
 
@@ -276,6 +293,7 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre, vigente = nul
       motivo: 'configuracion: el verificador no puede ser el mismo modelo que el implementador',
     };
   }
+  if (parAlReves(roles)) return { ok: false, motivo: motivoParAlReves('implementador y verificador') };
 
   if (
     !Array.isArray(cfg.permitidos) ||
@@ -317,6 +335,9 @@ export function validarYLeerConfiguracion(bloqueDir, bloqueNombre, vigente = nul
         ok: false,
         motivo: 'configuracion: respaldoVerificador no puede ser el mismo modelo que el implementador',
       };
+    }
+    if (parAlReves({ implementador: roles.implementador, verificador: parseado.rol })) {
+      return { ok: false, motivo: motivoParAlReves('implementador y respaldoVerificador') };
     }
     respaldoVerificador = parseado.rol;
   }

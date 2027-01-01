@@ -1,6 +1,6 @@
 ---
 name: ciclo-verificado
-description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet verificando sin cupo de GLM; Sonnet y Opus en Claude Code sin cupo de DeepSeek) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
+description: "Usar en cualquier proyecto de Juan cada vez que se delega un bloque que escribe o corrige código, pruebas, docs o config del repositorio: lo ejecuta un par implementador + verificador independiente (DeepSeek y GLM con OpenCode; Sonnet verificando sin cupo de GLM; Opus y Sonnet en Claude Code sin cupo de DeepSeek) contra criterios de aceptación, en un ciclo automático (implementar, verificar, corregir) que corre un script, y solo escala al orquestador lo que no converge."
 ---
 
 # Ciclo verificado
@@ -56,15 +56,15 @@ Anexos, que se leen solo cuando hacen falta:
 | Rol | Quién | Qué hace |
 |---|---|---|
 | Orquestador | Opus | Plan, criterios, `ciclo.json`, lanzar, leer resultados, commits |
-| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de DeepSeek | Implementa con `instruccion.md`; corrige con los hallazgos |
-| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de GLM, cuando implementa DeepSeek; Opus de Claude Code cuando implementa Sonnet | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
+| Implementador | DeepSeek V4 Flash de NaN, con OpenCode; Opus de Claude Code sin cupo de DeepSeek | Implementa con `instruccion.md`; corrige con los hallazgos |
+| Verificador | GLM 5.3 Flash de NaN, con OpenCode; Sonnet de Claude Code sin cupo de GLM o cuando implementa Opus | Prueba contra los criterios intentando romperlo; solo escribe en su carpeta de pruebas; devuelve un veredicto JSON |
 | Script | `scripts/ciclo.mjs` y sus módulos de `scripts/lib/` | Corre el ciclo, elige el par según el cupo de NaN, controla git, archivos y procesos, confirma la prueba con el código de salida |
 
 ### Modelos del par
 
 | Bloque | Par principal (OpenCode, NaN) | Respaldo, sin cupo de NaN (Claude Code) |
 |---|---|---|
-| Mecánico: docs, CSS, textos, config, cambios con receta exacta | `nan/deepseek-v4-flash#high` implementa, `nan/glm5.3-flash#high` verifica | Sonnet `medium` implementa, Opus `medium` verifica |
+| Mecánico: docs, CSS, textos, config, cambios con receta exacta | `nan/deepseek-v4-flash#high` implementa, `nan/glm5.3-flash#high` verifica | Opus `medium` implementa, Sonnet `medium` verifica |
 | Normal: implementar y escribir pruebas | igual | igual |
 | Delicado: alto riesgo o lógica enredada (ver el `CLAUDE.md` global) | igual | igual |
 
@@ -73,6 +73,10 @@ Anexos, que se leen solo cuando hacen falta:
   modelo distinto de los dos (sección 6). Lo que cuenta es el modelo, no la
   familia (decisión de Juan): el revisor puede ser de la misma familia que
   quien implementó o verificó, mientras no sea ninguno de esos dos modelos.
+- **En Claude Code, Opus implementa y Sonnet verifica, nunca al revés** (decisión
+  de Juan): ni de par principal, ni de respaldo, ni de escalón. El script rechaza a
+  Sonnet implementando con Opus verificando, con cualquier motor, y un nombre de
+  Claude que no diga qué modelo corre (`opusplan`, `default`).
 - Implementa DeepSeek y verifica GLM, aunque DeepSeek sea el más capaz de
   los dos (decisión de Juan): lo que más pesa es que el bloque salga, y así cada uno gasta su cupo en proporción a su
   tamaño. Detrás siguen las pruebas sobre la fusión y la revisión del PR.
@@ -103,14 +107,14 @@ Anexos, que se leen solo cuando hacen falta:
     credencial de NaN, y nunca pasa por el chat ni por un archivo del bloque.
   - La configuración del cupo (`estado/cupo-nan.json`):
     [referencia/script.md](referencia/script.md).
-- **Si Juan pide otro par** (por ejemplo, Sonnet y Opus porque le sobra
+- **Si Juan pide otro par** (por ejemplo, Opus y Sonnet porque le sobra
   cuota de Claude), ese par va como principal en el `ciclo.json` de los
   bloques que diga. Si no usa modelos de NaN, el script no consulta el cupo.
   La regla global no cambia: aplica a lo que Juan pidió (una etapa, o un
   proyecto, y entonces va en el `CLAUDE.md` del proyecto).
 - **Sin NaN** (Miguel, o quien no tenga OpenCode con la key de NaN): no
   existe `estado/cupo-nan.json` en esta skill. Su par es el de la columna
-  "Respaldo": Sonnet implementa y Opus verifica, en Claude Code. En `ciclo.json`
+  "Respaldo": Opus implementa y Sonnet verifica, en Claude Code. En `ciclo.json`
   va como par principal, sin `respaldo` ni `respaldoVerificador`.
 - **Lo que cuesta un bloque en NaN** es casi todo contexto reenviado (pasos
   × contexto); la salida y el razonamiento no llegan al 1 %. Por eso el `AGENTS.md` de OpenCode
@@ -118,15 +122,10 @@ Anexos, que se leen solo cuando hacen falta:
   el resumen y las fallas, y leer los archivos grandes por rangos, y
   `opencode.jsonc` corta en 16 KB la salida de cada herramienta.
 - **Effort:** Opus y Sonnet van en `medium` cuando implementan o verifican, en
-  todos los bloques y en cualquier orden del par (decisión de Juan); quien
+  todos los bloques (decisión de Juan); quien
   orquesta o coordina va en `high`. En `ciclo.json` se escribe siempre: sin
   `effort`, Claude Code usa el que tenga guardado ese modelo. Los dos de NaN van
   en `#high`. Nunca `xhigh` ni `#max`.
-- Pendiente de medir: el costo de Opus verificando en el respaldo. Con tres o
-  cuatro bloques más con el respaldo, además del primero (ver
-  [HISTORIAL.md](HISTORIAL.md)), Opus compara sus `consumo` (la tabla
-  por modelo de `--metricas`, sección 6) y le propone a Juan si conviene
-  cambiar ese par.
 
 ## 1. Escribir los criterios (`criterios.md`)
 
@@ -413,7 +412,7 @@ No hace falta en los arreglos baratos de una revisión.
    Máximo dos pasadas. Si la segunda encuentra algo que obliga a otro diseño, se
    consulta a Juan.
 
-Atacar el plan no es revisar el código: Sonnet puede después implementar o
+Atacar el plan no es revisar el código: Sonnet puede después
 verificar ese bloque. Si Opus cambió su diseño por otro que propuso Sonnet, Sonnet
 no revisa ese PR; corregir el plan por sus hallazgos no cuenta.
 
@@ -446,8 +445,8 @@ En la carpeta del bloque (`planificacion/etapas/<n>/bloques/<id>-<nombre>/`):
   "implementador": { "motor": "opencode", "modelo": "nan/deepseek-v4-flash#high" },
   "verificador": { "motor": "opencode", "modelo": "nan/glm5.3-flash#high" },
   "respaldo": {
-    "implementador": { "motor": "claude", "modelo": "sonnet", "effort": "medium" },
-    "verificador": { "motor": "claude", "modelo": "opus", "effort": "medium" }
+    "implementador": { "motor": "claude", "modelo": "opus", "effort": "medium" },
+    "verificador": { "motor": "claude", "modelo": "sonnet", "effort": "medium" }
   },
   "respaldoVerificador": { "motor": "claude", "modelo": "sonnet", "effort": "medium" },
   "permitidos": ["src/auth/**", "tests/auth/**"],
@@ -653,13 +652,12 @@ las líneas `AVISO supervisor:` con `Monitor`):
 
     | Implementaba | Siguiente par |
     |---|---|
-    | DeepSeek `#high` (par principal) | Sonnet `medium` implementa y Opus `medium` verifica, en Claude Code |
-    | Sonnet `medium` | Opus `medium` implementa y Sonnet `medium` verifica, los dos en Claude Code |
+    | DeepSeek `#high` (par principal) | Opus `medium` implementa y Sonnet `medium` verifica, en Claude Code |
     | Opus `medium` | Lo toma el orquestador o se consulta a Juan |
 
     El escalón siguiente al de NaN ya es de Claude Code, así que no pasa por
-    el cupo: en `ciclo.json` va como par principal, sin `respaldo`. Los
-    escalones del par sin NaN son los mismos, desde Sonnet.
+    el cupo: en `ciclo.json` va como par principal, sin `respaldo`. El par
+    sin NaN empieza en el de Opus.
   - `REVISION_PREVIA`: el supervisor encontró un error de armado del bloque
     antes del primer turno. Leer la causa en el `motivo`, corregir
     `ciclo.json`, `instruccion.md` o la lista de permisos (`permisosAgy`), y

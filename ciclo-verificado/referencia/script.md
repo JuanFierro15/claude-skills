@@ -715,7 +715,10 @@ demás motores no cambian.
 
 ## Paso a paso
 
-1. Valida la configuración (sin lanzar nada si algo falta).
+1. Valida la configuración (sin lanzar nada si algo falta). También rechaza a
+   Sonnet implementando con Opus verificando, en el par principal, en `respaldo` y
+   en el que daría `respaldoVerificador`, y un rol de `claude` cuyo `modelo` no
+   nombre una sola familia (`opus`, `sonnet`, `haiku` o `fable`).
 2. Si el par principal usa modelos de NaN, lee `estado/cupo-nan.json`, la key
    (`opencode auth export`) y `/v1/usage` desde el inicio del periodo. Si la
    lectura es válida, el bloque trae `respaldoVerificador`, el verificador
@@ -1351,7 +1354,7 @@ una carpeta:
   `scripts/supervisor-tiempo.test.mjs`, `scripts/supervisor-eventos.test.mjs`,
   `scripts/preguntas.test.mjs`, `scripts/supervisor-preguntas.test.mjs`,
   `scripts/permisos-vivo.test.mjs`,
-  `scripts/revision-previa.test.mjs`,
+  `scripts/revision-previa.test.mjs`, `scripts/par-claude.test.mjs`,
   `scripts/veredicto.test.mjs` y `scripts/salidas.test.mjs`, y las de los
   verificadores que aprobaron cambios en `scripts/pruebas-verificador*/` (una
   carpeta por bloque). La suite completa corre en GitHub en cada PR
