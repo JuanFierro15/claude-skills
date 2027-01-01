@@ -304,8 +304,8 @@ describe('verificador o6: C7 mismo modelo con otra variante de opencode', () => 
 
   test('C7: dos roles claude con el mismo modelo y distinto effort siguen rechazandose', (t) => {
     const env = crearBloque(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
-      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
+      implementador: { motor: 'claude', modelo: 'haiku', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'haiku', effort: 'low' },
     });
     const res = correrCicloConf(env.bloque, env.raiz);
     const salida = `${res.stdout}${res.stderr}`;

@@ -160,14 +160,15 @@ const v = { veredicto: 'APROBADO', criterios: [{ id: 'C1', cumple: true, evidenc
 console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's', structured_output: v }));
 `);
     escribir({ implementador: { motor: 'claude', modelo: 'opus' }, verificador: claude('sonnet') });
-    spawnSync(process.execPath, [CICLO, bloque], {
+    const r = spawnSync(process.execPath, [CICLO, bloque], {
       encoding: 'utf8',
       windowsHide: true,
       env: { ...process.env, CICLO_CLAUDE: falso, CICLO_ESTADO_CUOTA: path.join(raiz, 'cuota.json'), CICLO_PROCESOS_CMD: 'ninguno' },
     });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
     const turnos = fs.readFileSync(registro, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const ajustes = { env: { CLAUDE_CODE_EFFORT_LEVEL: 'medium' } };
-    assert.deepEqual(turnos.slice(0, 2), [['opus', 'medium', ajustes], ['sonnet', 'medium', ajustes]]);
+    assert.deepEqual(turnos, [['opus', 'medium', ajustes], ['sonnet', 'medium', ajustes]]);
   });
 
   test('el ciclo termina con codigo 2 y no lanza a nadie', () => {

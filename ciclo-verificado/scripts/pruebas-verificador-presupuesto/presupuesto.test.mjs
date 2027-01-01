@@ -246,7 +246,7 @@ describe('V-C1/C2 configuracion', () => {
       'configuracion: effort de respaldo.verificador debe ser uno de low, medium, high, xhigh, max',
     ],
     [
-      { respaldo: { implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' }, verificador: { motor: 'claude', modelo: 'OPUS', effort: 'medium' } } },
+      { respaldo: { implementador: { motor: 'claude', modelo: 'haiku', effort: 'low' }, verificador: { motor: 'claude', modelo: 'HAIKU', effort: 'high' } } },
       'configuracion: el verificador de respaldo no puede ser el mismo modelo que el implementador de respaldo',
     ],
     [{ reservaRevision: 0 }, 'configuracion: reservaRevision debe ser un numero > 0 y < 1'],

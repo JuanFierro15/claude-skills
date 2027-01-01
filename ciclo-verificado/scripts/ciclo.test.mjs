@@ -2348,8 +2348,8 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
       [{ implementador: 'Gemini-X', verificador: 'gemini-x' }, MOTIVO_MISMO_MODELO],
       [
         {
-          implementador: { motor: 'claude', modelo: 'Sonnet', effort: 'medium' },
-          verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
+          implementador: { motor: 'claude', modelo: 'Haiku', effort: 'low' },
+          verificador: { motor: 'claude', modelo: 'haiku', effort: 'high' },
         },
         MOTIVO_MISMO_MODELO,
       ],
@@ -2403,6 +2403,25 @@ describe('Motor claude, re-verificacion acotada, cuota previa y consumo', () => 
     assert.equal(res.resultado.conversaciones.implementador, 'sess-i');
     assert.equal(res.resultado.modelos.implementador, 'claude:opus@medium');
     assert.equal(res.resultado.consumo[0].effort, 'medium');
+  });
+
+  test('N11b. haiku sin effort corre sin --effort ni --settings', (t) => {
+    const env = crearEntorno(t, {
+      ciclo: { implementador: { motor: 'claude', modelo: 'haiku' }, verificador: VERIF_CLAUDE },
+    });
+    const res = correrMixto(env, {
+      claude: [
+        { escribir: { 'src/app.js': 'ok\n' }, salida: salidaClaude({ session: 'sess-i' }) },
+        { salida: salidaClaude({ structured: hacerVeredicto('APROBADO') }) },
+      ],
+    });
+    assert.equal(res.status, 0);
+    const impl = res.llamadasClaude[0].argv;
+    assert.equal(valorFlag(impl, '--model'), 'haiku');
+    assert.equal(impl.includes('--effort'), false);
+    assert.equal(impl.includes('--settings'), false);
+    assert.equal(res.resultado.modelos.implementador, 'claude:haiku');
+    assert.equal(res.resultado.consumo[0].effort, null);
   });
 
   test('N12. claude sin cuota (is_error y 429) escala SIN_CUOTA tras una sola llamada', (t) => {
@@ -15399,16 +15418,16 @@ describe('V69: respaldoVerificador', () => {
     }
   });
 
-  test('V69 C2: rechaza respaldoVerificador igual al implementador principal, con effort o sin él', (t) => {
+  test('V69 C2: rechaza respaldoVerificador igual al implementador principal aunque cambie el effort', (t) => {
     const motivo = 'configuracion: respaldoVerificador no puede ser el mismo modelo que el implementador';
     for (const respaldoVerificador of [
-      { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
-      { motor: 'claude', modelo: 'sonnet' },
-      { motor: 'claude', modelo: 'Sonnet', effort: 'medium' },
+      { motor: 'claude', modelo: 'haiku', effort: 'high' },
+      { motor: 'claude', modelo: 'haiku', effort: 'medium' },
+      { motor: 'claude', modelo: 'Haiku', effort: 'high' },
     ]) {
       const env = crearEntorno(t, {
         ciclo: {
-          implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
+          implementador: { motor: 'claude', modelo: 'haiku', effort: 'high' },
           verificador: ROL_OPENCODE_VERIF,
           respaldoVerificador,
         },
