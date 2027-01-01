@@ -51,12 +51,23 @@ reglas de delegación y de cuotas está en
   Juan): implementando y verificando, en todos los bloques; antes, `high` salvo
   en los mecánicos. Con eso sale el escalón de Sonnet `medium` a Sonnet `high`.
   Quien orquesta o coordina, el ataque al diseño, depurar y la revisión de PR
-  no cambian. Lo que hay medido es en `medium` y sin compararlo con `high`: en
+  no cambian. Lo medido hasta ese día es en `medium`; la comparación con `high`
+  en los mismos casos quedó corriendo. En
   la prueba del 01-01-2027, Opus implementó un bloque de servidor con 95,1 de
   100, y verificando tres bloques con fallas conocidas Sonnet vio 7 y Opus 5, de
   21 ocasiones. Una señal en contra: atacando planes, Sonnet bajó de 16 fallas a
   12 al pasar de `high` a `medium` (26-12-2026); Opus no bajó. Si suben los
   escapes, lo primero que se revisa es el effort de quien verifica.
+- **En Claude Code, Opus implementa y Sonnet verifica, nunca al revés**
+  (01-01-2027, decisión de Juan: «ni que por error caiga»). Antes, el respaldo, el
+  par sin NaN y el primer escalón eran Sonnet implementando y Opus verificando. En la
+  prueba a ciegas de ese día, Opus implementó un bloque con 95,1 de 100; verificando
+  nueve veces bloques con fallas conocidas, aprobó 4 y Sonnet 2. Sonnet no se midió
+  implementando. El script lo hace cumplir en los tres lugares de donde sale un
+  par, y pide que el nombre del modelo de Claude Code diga su familia: con
+  `opusplan` o `default` no se sabe qué modelo corre. Límite: no ve si una
+  variable del entorno (`ANTHROPIC_DEFAULT_OPUS_MODEL`) cambia a qué modelo apunta
+  un alias.
 - **Sin límite diario de NaN** (decisión de Juan, 07-12-2026). El
   presupuesto diario se agregó y se quitó ese mismo día (`1d9fe03`).
 

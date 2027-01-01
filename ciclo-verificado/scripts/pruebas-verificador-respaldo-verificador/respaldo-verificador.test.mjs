@@ -157,7 +157,7 @@ describe('verificador issue 69', () => {
 
   test("implementador claude con modelo que empieza por nan/ no cuenta como NaN", async (t) => {
     const r = await correr(t, {
-      ciclo: { ...ciclo, implementador: { motor: "claude", modelo: "nan/glm5.3-flash" } },
+      ciclo: { ...ciclo, implementador: { motor: "claude", modelo: "nan/opus" } },
       usados: { "glm5.3-flash": 999 },
       claude: [clImpl, clVerif],
     });

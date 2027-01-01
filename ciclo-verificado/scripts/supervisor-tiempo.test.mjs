@@ -617,8 +617,8 @@ describe('C1. sin supervisor no cambia nada', () => {
     }
 
     const envCl = crearEntorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
-      verificador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
     });
     const rCl = correr(envCl, {
       claude: [implClaude({ esperarMs: 200 }), verifClaude()],
@@ -1651,8 +1651,8 @@ describe('C9. relanzar, tope de un relanzar y motores claude/opencode/agy', () =
   test('e2e con claude y agy en r1: verifica carpetaRepoClaude, lineasAntes y pasosAntes', (t) => {
     // 1) Claude en r0 (nueva sesion via carpetaRepo) + r1 (continuada via lineasAntes).
     const envCl = crearEntorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
-      verificador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
       supervisor: {},
     });
     const lineaTool = (id, cmd) => ({

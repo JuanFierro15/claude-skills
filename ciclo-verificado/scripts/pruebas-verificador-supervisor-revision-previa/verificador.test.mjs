@@ -98,7 +98,7 @@ describe('V: el prompt de la foto es el que recibe de verdad el implementador', 
   for (const [nombre, impl, verif, escenario] of [
     ['agy', 'gemini-4-hydrogen-high', 'gemini-4-neon-high', { agy: [agyImpl, agyVerif] }],
     ['opencode', { motor: 'opencode', modelo: 'nan/deepseek-v4-flash#high' }, { motor: 'opencode', modelo: 'nan/glm5.3-flash#high' }, { opencode: [ocImpl, ocVerif] }],
-    ['claude', { motor: 'claude', modelo: 'sonnet', effort: 'high' }, { motor: 'claude', modelo: 'opus', effort: 'high' }, { claude: [sup(), clImpl, clVerif] }],
+    ['claude', { motor: 'claude', modelo: 'opus', effort: 'high' }, { motor: 'claude', modelo: 'sonnet', effort: 'high' }, { claude: [sup(), clImpl, clVerif] }],
   ]) {
     test(`par ${nombre}: detalleEvento contiene el prompt del primer turno tal como lo recibio el motor`, (t) => {
       const env = entorno(t, { implementador: impl, verificador: verif, supervisor: {} });
@@ -148,7 +148,7 @@ describe('V: ruta mala escala antes del supervisor', () => {
   });
 
   test('par claude con CICLO_CLAUDE inexistente escala CLAUDE_NO_DISPONIBLE y no hay foto', (t) => {
-    const env = entorno(t, { supervisor: {}, implementador: { motor: 'claude', modelo: 'sonnet' }, verificador: { motor: 'claude', modelo: 'opus' } });
+    const env = entorno(t, { supervisor: {}, implementador: { motor: 'claude', modelo: 'opus' }, verificador: { motor: 'claude', modelo: 'sonnet' } });
     const r = correr(env, { extraEnv: { CICLO_CLAUDE: path.join(env.raiz, 'no.mjs') } });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(r.resultado.codigo, 'CLAUDE_NO_DISPONIBLE');

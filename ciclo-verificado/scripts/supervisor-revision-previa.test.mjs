@@ -227,8 +227,8 @@ describe('C1. sin supervisor configurado', () => {
 
   test('sin supervisor con claude corre igual y resultado.json no trae supervisor', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
-      verificador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
     });
     const r = correr(env, { claude: [implClaude(), verifClaude()] });
     assert.equal(r.status, 0, r.stderr);
@@ -530,8 +530,8 @@ describe('C4. armado de la foto de revision-previa', () => {
       permisosAgy: 'permisos.json',
       supervisor: {},
       respaldo: {
-        implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-        verificador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+        implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+        verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
       },
     });
     escribirPermisos(env, ALLOW_SANO);
@@ -581,8 +581,8 @@ describe('C4. armado de la foto de revision-previa', () => {
 describe('C5. veredicto continuar', () => {
   test('con continuar corre sus turnos, guarda llamada en supervisor.llamadas y no mezcla consumo', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-      verificador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
       supervisor: { modelo: 'sonnet', effort: 'low' },
     });
     const veredictoSup = {
@@ -661,8 +661,8 @@ describe('C6. veredicto avisar', () => {
 
   test('con avisar y par claude registra solo la llamada del supervisor y ningun turno', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-      verificador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
       supervisor: {},
     });
     const veredictoSup = {
@@ -944,8 +944,8 @@ await import(${JSON.stringify(pathToFileURL(CLAUDE_FALSO).href)});
 }
 
 const PAR_CLAUDE = {
-  implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-  verificador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+  implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+  verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
 };
 
 const PRUEBA_MENU = "test('menu', () => {\n  igual(opciones.length, 4);\n});\n";

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { TEXTO_TERMINAL_OPENCODE, esObjetoPlano, quitarBom } from './comun.mjs';
+import { FAMILIAS_CLAUDE, TEXTO_TERMINAL_OPENCODE, esObjetoPlano, familiasDeClaude, quitarBom } from './comun.mjs';
 import { ejecutarMotor, extraerConsumo, normalizarSalidaClaude } from './motores.mjs';
 import { parsearSalidaAgy } from './veredicto.mjs';
 
@@ -47,7 +47,6 @@ export const ACCIONES_POR_EVENTO = {
 // que reviso alguna ronda.
 const ARCHIVOS_REVISION_PR = ['ronda-1.md', 'ronda-2.md', 'propuesta.md', 'diff.patch'];
 const EVENTOS_SIN_TURNO = ['revision-previa', 'revision-pr'];
-const FAMILIAS_CLAUDE = ['opus', 'sonnet', 'haiku', 'fable'];
 
 // Lista cerrada de formas de un nombre de modelo en revision-pr (ya sin blancos
 // de los lados y en minusculas): Claude, Gemini, NaN o una persona. No queda
@@ -802,13 +801,6 @@ export async function ejecutarSupervisor(opciones) {
 
 function configuracionInvalida(requisito) {
   return { ok: false, motivo: `configuracion: ${requisito}` };
-}
-
-// Familias de Claude que nombra un texto, como palabra entera: `sonnet5` y
-// `claude-sonnet-5-6` nombran sonnet; `sonnets` y `opusplan`, ninguna.
-function familiasDeClaude(nombre) {
-  const minusculas = nombre.toLowerCase();
-  return FAMILIAS_CLAUDE.filter((familia) => new RegExp(`(?<!\\p{L})${familia}(?!\\p{L})`, 'u').test(minusculas));
 }
 
 // En revision-pr el supervisor no puede ser el autor del arreglo ni un revisor.

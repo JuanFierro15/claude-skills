@@ -15911,13 +15911,13 @@ describe('V69: respaldoVerificador', () => {
   test('V69 C3: solo cuenta como NaN un modelo nan/ de OpenCode', async (t) => {
     const casos = [
       {
-        implementador: { motor: 'claude', modelo: 'nan/glm5.3-flash', effort: 'high' },
+        implementador: { motor: 'claude', modelo: 'nan/opus', effort: 'high' },
         modelos: {
-          implementador: 'claude:nan/glm5.3-flash@high',
+          implementador: 'claude:nan/opus@high',
           verificador: 'claude:sonnet@high',
         },
         correr: { claude: [pasoClaudeImpl(), pasoClaudeVerif(hacerVeredicto('APROBADO'))] },
-        modelosClaude: ['nan/glm5.3-flash', 'sonnet'],
+        modelosClaude: ['nan/opus', 'sonnet'],
       },
       {
         implementador: { motor: 'opencode', modelo: 'abc/glm5.3-flash' },

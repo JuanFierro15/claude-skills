@@ -866,8 +866,8 @@ describe('V-C9 aviso sin respaldo', () => {
   test('solo claude no aparece el aviso', (t) => {
     const env = crearEntorno(t, {
       ciclo: {
-        implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-        verificador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+        implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+        verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
       },
     });
     const r = correr(env);

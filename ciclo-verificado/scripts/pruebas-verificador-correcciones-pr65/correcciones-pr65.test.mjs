@@ -161,8 +161,8 @@ describe('VC1 foto que no se puede armar', () => {
 
   test('con par claude/claude el supervisor como archivo no gasta llamada de claude', (t) => {
     const env = entorno(t, {
-      implementador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
-      verificador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+      implementador: { motor: 'claude', modelo: 'opus', effort: 'high' },
+      verificador: { motor: 'claude', modelo: 'sonnet', effort: 'high' },
       supervisor: {},
     });
     fs.writeFileSync(path.join(env.bloque, 'supervisor'), 'archivo\n');

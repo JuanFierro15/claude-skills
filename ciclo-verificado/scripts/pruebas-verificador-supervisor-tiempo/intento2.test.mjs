@@ -234,8 +234,8 @@ test('C12: implementador extendido una vez y verificador sin aviso termina APROB
 
 test('C6 claude: la foto del verificador no trae llamadas de la sesion del implementador', (t) => {
   const env = crearEntorno(t, {
-    implementador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
-    verificador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+    implementador: { motor: 'claude', modelo: 'opus', effort: 'medium' },
+    verificador: { motor: 'claude', modelo: 'sonnet', effort: 'medium' },
   });
   const tool = (id, cmd) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: cmd } }] } });
   const salida = (id, extra = {}) => ({

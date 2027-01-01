@@ -16,6 +16,15 @@ export const REGEX_CRITERIO_ID = /^\s*-\s+(C\d+):/;
 
 export const EFFORTS_CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max'];
 
+export const FAMILIAS_CLAUDE = ['opus', 'sonnet', 'haiku', 'fable'];
+
+// Familias de Claude que nombra un texto, como palabra entera: `sonnet5` y
+// `claude-sonnet-5-6` nombran sonnet; `sonnets` y `opusplan`, ninguna.
+export function familiasDeClaude(nombre) {
+  const minusculas = nombre.toLowerCase();
+  return FAMILIAS_CLAUDE.filter((familia) => new RegExp(`(?<!\\p{L})${familia}(?!\\p{L})`, 'u').test(minusculas));
+}
+
 export const CUOTA_MINIMA_DEFECTO = 0.1;
 
 export const ESPERA_CUOTA_MAX_MINUTOS_DEFECTO = 300;
